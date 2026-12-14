@@ -1,0 +1,247 @@
+extends RefCounted
+
+# Optional offline layer, compiled on top of the shared preview command.
+const METHODS := """
+func _bf_has_anchor() -> bool:
+	return (_bf_local_input() and _bf_placement._command == self
+		and tool == _bf_placement._tool and _bf_placement._anchor.is_finite())
+
+func _area_at() -> Vector3:
+	if tool not in [Tool.TANKPIT, Tool.OUTPOST] and build_mode and not (_dragging and _erasing) and _bf_has_anchor():
+		return _bf_placement._anchor
+	return super._area_at()
+
+func _take_input(event: InputEvent) -> void:
+	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT
+			and event.shift_pressed and not (event.alt_pressed or event.ctrl_pressed or event.meta_pressed)
+			and is_instance_valid(_bf_placement) and _bf_placement._radar.move_selected(self)):
+		get_viewport().set_input_as_handled()
+		return
+	super._take_input(event)
+
+func _bf_local_pit() -> bool:
+	return tool == Tool.TANKPIT and _bf_has_anchor()
+
+func _bf_oblique_pit(yaw: float) -> bool:
+	return is_finite(yaw) and not is_zero_approx(sin(yaw)) and not is_zero_approx(cos(yaw))
+
+func _area_error(at: Vector3, pit_yaw := INF, bk_flip := -1) -> String:
+	if _bf_local_pit() and _bf_oblique_pit(pit_yaw):
+		return _bf_placement._pit.check_site(self, at, pit_yaw, _bf_placement._collision.solid_boxes)
+	return super._area_error(at, pit_yaw, bk_flip)
+
+func _commit_area() -> void:
+	var yaw := _pit_yaw() if _bf_local_pit() else INF
+	if not _bf_oblique_pit(yaw):
+		super._commit_area()
+		return
+	var at := _area_at()
+	_pit_press = Vector3.INF
+	_pit_face = Vector3.ZERO
+	if at.is_finite() and not _erasing:
+		var why := _area_error(at, yaw)
+		if why.is_empty():
+			var before := budget()
+			var pit: TankPit = _bf_placement._pit.new().place(game, team, at, yaw, _bf_placement._collision.solid_boxes)
+			charge(int(RtsSettings.cost(tool)))
+			pit.set_meta("paid", float(before - budget()))
+			_last_click = {"node": weakref(pit), "t": Time.get_ticks_msec()}
+			build_mode = false
+			_dragging = false
+			PlayLog.note("SITED", "%s at %.0f,%.0f  %d supply" % [TOOL_NAME[tool], at.x, at.z, before - budget()])
+		else:
+			PlayLog.note("REFUSED", "%s at %.0f,%.0f  %s" % [TOOL_NAME[tool], at.x, at.z, why])
+	_refresh_ghost()
+
+func _pit_motion() -> void:
+	if not _bf_has_anchor() or tool == Tool.OUTPOST:
+		super._pit_motion()
+
+func _pit_yaw() -> float:
+	if _bf_local_pit() and _pit_face != Vector3.ZERO:
+		return atan2(_pit_face.x, _pit_face.z)
+	return super._pit_yaw()
+
+func _ghost_pit(vertices: PackedVector3Array, normals: PackedVector3Array,
+		colours: PackedColorArray, at: Vector3, why: String) -> void:
+	var press: Vector3 = _pit_press
+	if _bf_local_pit():
+		_pit_press = Vector3.INF
+	super._ghost_pit(vertices, normals, colours, at, why)
+	_pit_press = press
+
+func _bf_managed(target: Node) -> bool:
+	if not target.has_method("_bf_begin_setup"):
+		return false
+	if target is Fob:
+		return target.house == null and target.outpost == null
+	return target is Facility and target.kind != Facility.Kind.DOCKS
+
+func _bf_contains(building: Node3D, point: Vector3) -> bool:
+	var local := building.to_local(point)
+	var radius := Fob.PAD * 0.5 if building is Fob else float(Facility.PAD[(building as Facility).kind]) * 0.5
+	return absf(local.x) <= radius and absf(local.z) <= radius
+
+func _bf_erase_managed(target: Node) -> bool:
+	return target is TankPit or target.has_meta("_bf_work_site") or _bf_managed(target)
+
+func _bf_erase_rect(building: Node3D) -> Rect2:
+	if building is TankPit:
+		return TankPit.footprint(Vector3.ZERO, 0.0, building.dims())
+	var rect := _structure_rect(building)
+	var pivot := building.global_position
+	rect.position -= Vector2(pivot.x, pivot.z)
+	return rect
+
+func _bf_erase_contains(building: Node3D, point: Vector3) -> bool:
+	var local := building.to_local(point)
+	return _bf_erase_rect(building).has_point(Vector2(local.x, local.z))
+
+func _fob_under_mouse() -> Fob:
+	return _bf_pick(super._fob_under_mouse(), true) as Fob
+
+func _facility_under_mouse() -> Facility:
+	return _bf_pick(super._facility_under_mouse(), false) as Facility
+
+func _bf_pick(original: Node3D, base: bool) -> Node3D:
+	if original != null and not _bf_managed(original):
+		return original
+	if game == null or game.supply == null:
+		return null
+	var ground: Vector3 = _ground_under_mouse()
+	if not ground.is_finite():
+		return original
+	if original != null and (_bf_contains(original, ground) or _bf_screen_hit(original)):
+		return original
+	var candidates: Array = game.supply.fobs if base else game.supply.facilities
+	for item in candidates:
+		if not is_instance_valid(item) or item == original or item.team != team or item.hp <= 0:
+			continue
+		if _bf_managed(item) and _bf_contains(item, ground):
+			return item
+	return null
+
+func _bf_screen_hit(building: Node3D) -> bool:
+	var camera: Camera3D = game.view_camera()
+	if camera == null:
+		return false
+	var cursor: Vector2 = pointer()
+	var pixels := get_viewport().get_visible_rect().size.y / maxf(camera.size, 1.0)
+	var middle: Vector3
+	var radius: float
+	if building is Fob:
+		middle = building.global_position + Vector3.UP * 2.5
+		radius = Fob.PAD * 0.4
+	else:
+		var facility := building as Facility
+		middle = facility.target_centre() + Vector3.UP * 3.0
+		radius = float(Facility.PAD[facility.kind]) * 0.5 * 0.7
+	if not camera.is_position_behind(middle) and camera.unproject_position(middle).distance_to(cursor) <= radius * pixels:
+		return true
+	if building is Fob and BASE_CLICK.on and building.dug != null and net_mouse == null:
+		return building.dug.pick(camera.project_ray_origin(cursor), camera.project_ray_normal(cursor)) != Vector3.INF
+	return false
+
+func _structure_under(point: Vector3) -> Node:
+	var original := super._structure_under(point)
+	if original != null and not _bf_erase_managed(original):
+		return original
+	if original != null and _bf_erase_contains(original as Node3D, point):
+		return original
+	if game == null:
+		return null
+	for tower: Tower in game.towers:
+		if is_instance_valid(tower) and tower.team == team and tower != original and tower.has_meta("_bf_work_site") and _bf_erase_contains(tower, point):
+			return tower
+	if original is TankPit:
+		for pit: TankPit in game.pits:
+			if is_instance_valid(pit) and pit.team == team and pit != original and _bf_erase_contains(pit, point):
+				return pit
+	if game.supply == null:
+		return null
+	for facility: Facility in game.supply.facilities:
+		if not is_instance_valid(facility) or facility.team != team or facility == original:
+			continue
+		if _bf_managed(facility) and _bf_erase_contains(facility, point):
+			return facility
+	for base: Fob in game.supply.dug_hosts():
+		if not is_instance_valid(base) or base.team != team or base == original:
+			continue
+		if _bf_erase_managed(base) and _bf_erase_contains(base, point):
+			return base
+	return null
+
+func _ghost_structure(vertices: PackedVector3Array, normals: PackedVector3Array,
+		colours: PackedColorArray, target: Node) -> void:
+	if not _bf_erase_managed(target):
+		super._ghost_structure(vertices, normals, colours, target)
+		return
+	var building := target as Node3D
+	var rect := _bf_erase_rect(building)
+	var mid := rect.get_center()
+	var centre := building.to_global(Vector3(mid.x, 0, mid.y))
+	centre.y = 0.2
+	trench._push_box(vertices, normals, colours, centre, Vector3(rect.size.x, 0.18, rect.size.y),
+		ERASE_COL if _may_erase(target) else ERASE_KEEP, building.global_basis.orthonormalized())
+
+func _draw_rally() -> void:
+	var facility: Facility = selected_facility
+	if not is_instance_valid(facility) or not _bf_managed(facility):
+		super._draw_rally()
+		return
+	_draw_radar_rally()
+	_draw_casualty_points()
+	if facility.hp <= 0 or game == null:
+		return
+	var point := "CASUALTY POINT" if facility.kind == Facility.Kind.MEDIC_TENT else "RALLY POINT"
+	var hint := "RIGHT-CLICK THE GROUND: %s" if facility.rally == Vector3.INF else "RIGHT-CLICK IT AGAIN: NO %s"
+	var lines := [String(Facility.KIND_NAME[facility.kind]), hint % point]
+	var door := Vector3.ZERO
+	if facility.rally != Vector3.INF:
+		door = facility.vehicle_exit_point() if facility.kind == Facility.Kind.FACTORY else facility.spawn_point()
+	_bf_draw_selection(facility, float(Facility.PAD[facility.kind]) * 0.5, 7.0, lines, door, facility.rally)
+
+func _draw_radar_rally() -> void:
+	var truck: Vehicle = selected_radar
+	if not is_instance_valid(truck) or truck.dead or truck.radar == null or game == null or not truck.radar.standing():
+		super._draw_radar_rally()
+		return
+	var rally: Vector3 = truck.radar.rally
+	var lines := ["RADAR TRUCK",
+		"RIGHT-CLICK THE GROUND: RALLY POINT" if rally == Vector3.INF else "RIGHT-CLICK IT AGAIN: NO RALLY POINT",
+		"SHIFT + RIGHT-CLICK: PACK UP AND MOVE"]
+	_bf_draw_selection(truck, RadarTruck.PAD * 0.5, 7.4, lines, truck.global_position, rally)
+
+func _bf_draw_selection(building: Node3D, radius: float, height: float, lines: Array,
+		door: Vector3, rally: Vector3) -> void:
+	var camera: Camera3D = game.view_camera()
+	if camera == null:
+		return
+	var orientation := Basis(Vector3.UP, building.global_rotation.y)
+	var ring := PackedVector2Array()
+	for corner: Vector2 in [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]:
+		var world := building.global_position + orientation * Vector3(corner.x * radius, 0.1, corner.y * radius)
+		if not _has_place(camera, world):
+			return
+		ring.append(camera.unproject_position(world))
+	ring.append(ring[0])
+	var green := Color(0.56, 0.92, 0.56, 0.95)
+	var shade := Color(0, 0, 0, 0.6)
+	var top := camera.unproject_position(building.global_position + Vector3.UP * height)
+	if WORLD_WORDS.on:
+		WORLD_WORDS.held_mark(_overlay, ring, _men_gold())
+		WORLD_WORDS.held_words(_overlay, WORLD_WORDS.held_foot(camera, building, top), lines)
+	else:
+		_overlay.draw_polyline(ring, Color(green, 0.75), 2.0, true)
+		var font := ThemeDB.fallback_font
+		for index in lines.size():
+			var size := 15 if index == 0 else 12
+			var label := tr(lines[index])
+			var width := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+			var at := top + Vector2(-width * 0.5, float(index) * 16.0)
+			_overlay.draw_string(font, at + Vector2.ONE, label, HORIZONTAL_ALIGNMENT_LEFT, -1, size, shade)
+			_overlay.draw_string(font, at, label, HORIZONTAL_ALIGNMENT_LEFT, -1, size,
+				green if index == 0 else Color(0.9, 0.92, 0.88, 0.95))
+	if rally != Vector3.INF:
+		_draw_rally_line(camera, door, rally, green, shade)
+"""

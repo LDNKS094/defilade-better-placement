@@ -1,0 +1,286 @@
+extends Node
+
+const Tool = CommandLayer.Tool
+const RANGE_PREVIEW := "preview/range_preview.gd"
+
+var _api
+var _tools: GDScript
+var _facility: GDScript
+var _collision: GDScript
+var _fortification: GDScript
+var _pit: GDScript
+var _hesco_script: GDScript
+var _vanilla_fixes: GDScript
+var _locale
+var _preview
+var _extensions
+var _command: Node
+var _tool := -1
+var _anchor := Vector3.INF
+var _direction := Vector3.ZERO
+var _last_drag := Vector3.ZERO
+var _radar
+var _compat: GDScript
+
+func _mod_init(api) -> void:
+	_api = api
+	_extensions = api.load_script("extensions.gd").new(api)
+	_tools = api.load_script("tools.gd")
+	_compat = api.load_script("compat/multiplayer.gd")
+	_radar = api.load_script("placement/radar.gd").new()
+	_facility = api.load_script("buildings/facility.gd")
+	_collision = api.load_script("world/collision.gd")
+	_fortification = api.load_script("buildings/fortification.gd")
+	_pit = api.load_script("buildings/pit.gd")
+	_hesco_script = api.load_script("buildings/hesco.gd")
+	_vanilla_fixes = api.load_script("vanilla_fixes.gd")
+	_preview = api.load_script("preview/preview.gd").new(_tools)
+	_locale = api.load_script("localization.gd").new(get_tree())
+	api.register_setting("free_rotation", {
+		"type": "bool", "label": _locale.text(_locale.ROTATION), "default": false,
+		"description": _locale.text(_locale.ROTATION_HELP)
+	})
+	api.register_setting("building_ghost", {
+		"type": "bool", "label": _locale.text(_locale.MODELS), "default": true,
+		"description": _locale.text(_locale.MODELS_HELP)
+	})
+	api.register_setting("placement_range", {
+		"type": "bool", "label": _locale.text(_locale.RANGE_LABEL), "default": true,
+		"description": _locale.text(_locale.RANGE_HELP)
+	})
+	process_priority = 100
+	get_tree().node_added.connect(_on_layer_added)
+	api.log_info("Better Placement loaded (0.1.0)")
+
+func _on_layer_added(node: Node) -> void:
+	if node is CommandLayer and not node.has_method("_bf_local_input"):
+		var extra := ""
+		if not _compat.active():
+			extra = _extensions.script_for("placement/command.gd").METHODS
+		extra += _preview.command_methods(_api)
+		if _api.get_setting("placement_range", true):
+			extra += _extensions.script_for(RANGE_PREVIEW).COMMAND_RANGE
+		if _extensions.attach_script(node, "preview/command.gd", extra) != null:
+			node.set("_bf_placement", self)
+	elif node is BuildMask and node.command != null and node.command.get("_bf_placement") == self:
+		var extra := ""
+		if "_bf_sampling" in node.command:
+			extra = _extensions.methods(RANGE_PREVIEW)
+		_extensions.attach(node, _vanilla_fixes.PAUSED_MASK, extra)
+	elif node is WorkFootprint or node is CoverSystem or node is TacticalMap or node is TrenchNet or node is SupplyNet:
+		if not _compat.active():
+			_attach_world(node)
+
+func _attach_world(node: Node) -> void:
+	if node is WorkFootprint and not node.has_method("_bf_pits"):
+		if not _preview.is_outline(node):
+			_extensions.attach_script(node, "buildings/construction.gd")
+	elif node is CoverSystem or node is TacticalMap or node is TrenchNet:
+		# Game creates these three layers together, before the first build command.
+		if not _api.get_setting("free_rotation", false):
+			return
+		if node is CoverSystem:
+			_extensions.attach_script(node, "world/cover.gd")
+		elif node is TrenchNet:
+			_extensions.attach_script(node, "world/trench.gd")
+		elif _extensions.attach_script(node, "world/navigation.gd") != null:
+			node.set("_bf_slice", _collision.solid_boxes)
+	elif node is SupplyNet:
+		if _extensions.attach_script(node, "world/roads.gd") != null:
+			node.set("_bf_slice", _collision.solid_boxes)
+
+func _mod_unload() -> void:
+	get_tree().node_added.disconnect(_on_layer_added)
+	set_process(false)
+	set_process_input(false)
+	_extensions.clear()
+	_radar.clear()
+	_cancel()
+	if is_instance_valid(_command) and _command.has_method("_bf_local_input"):
+		_command._bf_placement = null
+		_preview.release(_command, _tool)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_cancel()
+
+func _end_drag() -> void:
+	_anchor = Vector3.INF
+	_direction = Vector3.ZERO
+	_last_drag = Vector3.ZERO
+
+func _cancel() -> void:
+	_preview.clear()
+	if is_instance_valid(_command) and _command.has_method("_bf_managed") and _command.get("tool") == _tool:
+		if _anchor.is_finite():
+			_command.set("_dragging", false)
+			_command.set("_pit_press", Vector3.INF)
+		if _tool in [Tool.OUTPOST, Tool.TANKPIT]:
+			_command.set("_pit_face", Vector3.ZERO)
+	_end_drag()
+
+func _active_tool(command: Node) -> int:
+	if not is_instance_valid(command) or not command.is_inside_tree() or not command.can_process():
+		return -1
+	if not command.get("build_mode") or (command.get("_dragging") and command.get("_erasing")):
+		return -1
+	if command.get("net_mouse") != null or command.get("net_says") != null:
+		return -1
+	var tool := int(command.get("tool"))
+	if tool == Tool.FOB and FobHouse.enabled and not _anchor.is_finite():
+		var under: Vector3 = command.call("_ground_under_mouse")
+		if under.is_finite() and FobHouse.site_of(command.get("game"), under) != null:
+			return -1
+	return tool if _tools.rotates(tool) else -1
+
+func _sync() -> bool:
+	if _api == null:
+		return false
+	var game: Node = _api.get_game()
+	var command: Node = game.get("command") if is_instance_valid(game) else null
+	var tool := _active_tool(command)
+	if command != _command or tool != _tool:
+		_cancel()
+		_command = command
+		_tool = tool
+		_preview.select_tool(command, tool, _api)
+	return tool >= 0
+
+func _input(event: InputEvent) -> void:
+	if _compat.active():
+		return
+	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		_cancel()
+		return
+	if not event is InputEventMouseButton or event.button_index not in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+		return
+	if not _sync():
+		return
+	if event.button_index == MOUSE_BUTTON_RIGHT:
+		if event.pressed:
+			_cancel()
+		return
+	if event.pressed:
+		_anchor = _command.call("_area_at")
+		_last_drag = Vector3.ZERO
+		_direction = Vector3.ZERO
+		return
+	if not _anchor.is_finite() or not _command.get("_dragging"):
+		_end_drag()
+		return
+	get_viewport().set_input_as_handled()
+	_update_direction(event.ctrl_pressed)
+	_commit()
+
+func _update_direction(ctrl_held: bool) -> void:
+	if _tool == Tool.OUTPOST:
+		_command.set("_pit_face", _direction)
+		_command.call("_pit_motion")
+		_direction = _command.get("_pit_face")
+		return
+	var cursor: Vector3 = _command.call("_ground_under_mouse")
+	if cursor.is_finite():
+		var drag := cursor - _anchor
+		drag.y = 0.0
+		if drag.length() >= CommandLayer.PIT_AIM_MIN:
+			_last_drag = drag
+	if _last_drag == Vector3.ZERO:
+		return
+	if ctrl_held and _command.game.map.has_method("_bf_solid"):
+		_direction = _last_drag.normalized()
+	elif absf(_last_drag.x) > absf(_last_drag.z):
+		_direction = Vector3(signf(_last_drag.x), 0.0, 0.0)
+	else:
+		_direction = Vector3(0.0, 0.0, signf(_last_drag.z))
+
+func _axis(at: Vector3) -> Vector3:
+	if _direction != Vector3.ZERO:
+		return _direction
+	if _tool == Tool.TANKPIT:
+		var yaw: float = TankPit._yaw_for(_command.get("game"), at, _command.get("team"))
+		return Basis(Vector3.UP, yaw).z
+	return Vector3.BACK
+
+func _on_added(node: Node, supply: Node, axis: Vector3) -> void:
+	if node.get_parent() != supply:
+		return
+	var is_base: bool = _tools.is_base(_tool)
+	if is_base:
+		if not node is Fob or node.get("post") != (_tool == Tool.BUNKER_FORT):
+			return
+	elif not node is Facility:
+		return
+	var methods: String = _facility.FACING_STATE + (_fortification.FOB_SETUP if is_base else _facility.FACILITY_SETUP)
+	if _tool == Tool.FACTORY:
+		methods += _facility.FACTORY_EXIT
+	elif _tool == Tool.BARRACKS:
+		methods += _facility.BARRACKS_EXIT
+	elif _tool == Tool.HELIPAD:
+		methods += _vanilla_fixes.HELIPAD_MARK
+	if _extensions.attach(node, methods) == null:
+		return
+	if is_base:
+		node.set("_bf_slice", _collision.solid_boxes)
+		node.set("_bf_bunker", _fortification)
+		node.set("_bf_hesco", _hesco_script)
+	if _tool == Tool.FACTORY:
+		node.set("_bf_register", _register_vehicle)
+	node.set("_bf_direction", axis)
+
+func _register_vehicle(factory: Facility, unit: Vehicle) -> void:
+	if _extensions.attach(unit, _facility.VEHICLE_EXIT) == null:
+		return
+	unit.call("_bf_align", factory)
+
+func _commit() -> void:
+	# Offline setup supplies the direction. Do not also submit a native grid turn.
+	if _tool not in [Tool.TANKPIT, Tool.OUTPOST]:
+		_command.set("_pit_face", Vector3.ZERO)
+	match _tool:
+		Tool.RADAR:
+			_radar.commit(_command, _axis(_anchor), _submit, _api)
+			return
+		Tool.TOWER:
+			var before: Dictionary = _command.get("_last_click")
+			var axis := _axis(_anchor)
+			_submit()
+			var after: Dictionary = _command.get("_last_click")
+			if after != before and after.has("node"):
+				var building: Node3D = after.node.get_ref()
+				if is_instance_valid(building):
+					building.rotation.y = atan2(axis.x, axis.z)
+					building.set_meta("_bf_work_site", true)
+		Tool.OUTPOST, Tool.TANKPIT:
+			_command.set("_pit_face", _direction)
+			_submit()
+		_:
+			_submit(_on_added.bind(_command.get("game").get("supply"), _axis(_anchor)))
+	_command.call("_refresh_ghost")
+
+func _submit(listener := Callable()) -> void:
+	if not listener.is_null():
+		get_tree().node_added.connect(listener)
+	_command.call("_commit")
+	if not listener.is_null():
+		get_tree().node_added.disconnect(listener)
+	_preview.clear()
+	_end_drag()
+
+func _process(_delta: float) -> void:
+	if _compat.active():
+		if _sync():
+			_compat.draw(self)
+		return
+	_radar.update()
+	if not _sync():
+		return
+	if _anchor.is_finite():
+		if not _command.get("_dragging") or not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+			_end_drag()
+		else:
+			_update_direction(Input.is_key_pressed(KEY_CTRL))
+	if _tool in [Tool.TANKPIT, Tool.OUTPOST]:
+		_command.set("_pit_face", _direction)
+	var at: Vector3 = _anchor if _anchor.is_finite() else _command.call("_area_at")
+	var axis := _axis(at) if at.is_finite() else Vector3.BACK
+	_preview.draw(self, at, _anchor.is_finite(), axis, axis)
