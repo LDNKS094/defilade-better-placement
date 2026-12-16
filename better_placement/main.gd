@@ -47,7 +47,7 @@ func _mod_init(api) -> void:
 	})
 	process_priority = 100
 	get_tree().node_added.connect(_on_layer_added)
-	api.log_info("Better Placement loaded (0.1.0)")
+	api.log_info("Better Placement loaded (0.2.0)")
 
 func _single_process_game() -> bool:
 	return not _api.is_online_mp() and not _api.is_solo_split_active()

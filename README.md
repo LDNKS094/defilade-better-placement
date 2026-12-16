@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Adds building rotation, translucent model previews and a placement range indicator around the cursor to **Defilade**. Requires **DefiladeSE 1.1.3**.
+Adds building rotation, translucent model previews and a placement range indicator around the cursor to **Defilade**. Requires **DefiladeSE**.
 
 ## Features
 
@@ -18,13 +18,14 @@ Adds building rotation, translucent model previews and a placement range indicat
 | :---: | :---: |
 | [![Tank pits at different angles](screenshots/tank-pit-rotation.png)](screenshots/tank-pit-rotation.png) | [![Buildings arranged around trenches](screenshots/base-layout.png)](screenshots/base-layout.png) |
 
+## Limitations
+
+- After you rotate a factory, the game still checks the exit lane in its original direction. It may block construction near the old exit and allow buildings to obstruct the actual exit. This limitation remains for now because fixing it would require extensive changes to the game's placement rules.
+
 ## Installation
 
 1. Install DefiladeSE.
-2. Copy the entire `better_placement` folder into `SteamLibrary\steamapps\common\Defilade\mods\`.
-3. Start the game, select **Better Placement** in the SE mod menu and make sure it's enabled.
-
-The installed path should end in `mods\better_placement\mod.json`.
+2. Extract the ZIP into the game folder containing `Defilade.exe`, usually `SteamLibrary\steamapps\common\Defilade\`.
 
 ## Controls
 

@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-为 **Defilade** 增加建筑旋转、半透明模型预览和鼠标周围的可建范围提示。需要 **DefiladeSE 1.1.3**。
+为 **Defilade** 增加建筑旋转、半透明模型预览和鼠标周围的可建范围提示。需要 **DefiladeSE**。
 
 ## 特性
 
@@ -11,20 +11,20 @@
 - 绿区标出附近可建范围，不再需要猜测。
 - 尽量复用原版逻辑，减少额外性能开销。
 
-
 [![](screenshots/placement-preview.png)](screenshots/placement-preview.png)
 
 | 不同朝向的坦克掩体 | 沿壕沟布置的建筑 |
 | :---: | :---: |
 | [![不同朝向的坦克掩体](screenshots/tank-pit-rotation.png)](screenshots/tank-pit-rotation.png) | [![沿壕沟布置建筑](screenshots/base-layout.png)](screenshots/base-layout.png) |
 
+## 限制
+
+- 当前版本旋转工厂后，游戏仍按默认朝向检查位置占用。原出口附近可能无法建造，实际出口也可能被其他建筑堵住。要修正这个问题需要过多干涉游戏本身机制，所以暂时保留这个限制。
+
 ## 安装
 
 1. 安装 DefiladeSE。
-2. 将整个 `better_placement` 文件夹复制到 `SteamLibrary\steamapps\common\Defilade\mods\`。
-3. 启动游戏，在 SE 模组菜单中选择 **Better Placement**，确认已启用。
-
-安装后的路径应以 `mods\better_placement\mod.json` 结尾。
+2. 将压缩包解压到含有 `Defilade.exe` 的游戏根目录，通常为 `SteamLibrary\steamapps\common\Defilade\`。
 
 ## 操作
 
