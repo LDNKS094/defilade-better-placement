@@ -20,14 +20,11 @@ var _anchor := Vector3.INF
 var _direction := Vector3.ZERO
 var _last_drag := Vector3.ZERO
 var _radar
-var _compat: GDScript
-var _preview_only := false
 
 func _mod_init(api) -> void:
 	_api = api
 	_extensions = api.load_script("extensions.gd").new(api)
 	_tools = api.load_script("tools.gd")
-	_compat = api.load_script("compat/multiplayer.gd")
 	_radar = api.load_script("placement/radar.gd").new()
 	_facility = api.load_script("buildings/facility.gd")
 	_collision = api.load_script("world/collision.gd")
@@ -53,12 +50,14 @@ func _mod_init(api) -> void:
 	get_tree().node_added.connect(_on_layer_added)
 	api.log_info("Better Placement loaded (0.1.0)")
 
+func _single_process_game() -> bool:
+	return not _api.is_online_mp() and not _api.is_solo_split_active()
+
 func _on_layer_added(node: Node) -> void:
 	if node is CommandLayer and not node.has_method("_bf_local_input"):
-		_preview_only = _compat.preview_only(_api)
-		var extra := ""
-		if not _preview_only:
-			extra = _extensions.script_for("placement/command.gd").METHODS
+		if not _single_process_game():
+			return
+		var extra: String = _extensions.script_for("placement/command.gd").METHODS
 		extra += _preview.command_methods(_api)
 		if _api.get_setting("placement_range", true):
 			extra += _extensions.script_for(RANGE_PREVIEW).COMMAND_RANGE
@@ -70,7 +69,7 @@ func _on_layer_added(node: Node) -> void:
 			extra = _extensions.methods(RANGE_PREVIEW)
 		_extensions.attach(node, _vanilla_fixes.PAUSED_MASK, extra)
 	elif node is WorkFootprint or node is CoverSystem or node is TacticalMap or node is TrenchNet or node is SupplyNet:
-		if not _compat.preview_only(_api):
+		if _single_process_game():
 			_attach_world(node)
 
 func _attach_world(node: Node) -> void:
@@ -140,6 +139,8 @@ func _sync() -> bool:
 		return false
 	var game: Node = _api.get_game()
 	var command: Node = game.get("command") if is_instance_valid(game) else null
+	if command != null and command.get("_bf_placement") != self:
+		command = null
 	var tool := _active_tool(command)
 	if command != _command or tool != _tool:
 		_cancel()
@@ -149,8 +150,6 @@ func _sync() -> bool:
 	return tool >= 0
 
 func _input(event: InputEvent) -> void:
-	if _preview_only:
-		return
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		_cancel()
 		return
@@ -269,10 +268,6 @@ func _submit(listener := Callable()) -> void:
 	_end_drag()
 
 func _process(_delta: float) -> void:
-	if _preview_only:
-		if _sync():
-			_compat.draw(self)
-		return
 	_radar.update()
 	if not _sync():
 		return
