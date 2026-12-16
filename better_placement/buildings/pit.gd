@@ -1,5 +1,39 @@
 extends TankPit
 
+# Only free rotation needs a custom oblique placement and commit.
+const COMMAND := """
+func _bf_oblique_pit(yaw: float) -> bool:
+	return is_finite(yaw) and not is_zero_approx(sin(yaw)) and not is_zero_approx(cos(yaw))
+
+func _area_error(at: Vector3, pit_yaw := INF, bk_flip := -1) -> String:
+	if _bf_local_pit() and _bf_oblique_pit(pit_yaw):
+		return _bf_placement._pit.check_site(self, at, pit_yaw, _bf_placement._collision.solid_boxes)
+	return super._area_error(at, pit_yaw, bk_flip)
+
+func _commit_area() -> void:
+	var yaw := _pit_yaw() if _bf_local_pit() else INF
+	if not _bf_oblique_pit(yaw):
+		super._commit_area()
+		return
+	var at := _area_at()
+	_pit_press = Vector3.INF
+	_pit_face = Vector3.ZERO
+	if at.is_finite() and not _erasing:
+		var why := _area_error(at, yaw)
+		if why.is_empty():
+			var before := budget()
+			var pit: TankPit = _bf_placement._pit.new().place(game, team, at, yaw, _bf_placement._collision.solid_boxes)
+			charge(int(RtsSettings.cost(tool)))
+			pit.set_meta("paid", float(before - budget()))
+			_last_click = {"node": weakref(pit), "t": Time.get_ticks_msec()}
+			build_mode = false
+			_dragging = false
+			PlayLog.note("SITED", "%s at %.0f,%.0f  %d supply" % [TOOL_NAME[tool], at.x, at.z, before - budget()])
+		else:
+			PlayLog.note("REFUSED", "%s at %.0f,%.0f  %s" % [TOOL_NAME[tool], at.x, at.z, why])
+	_refresh_ghost()
+"""
+
 # Only local oblique placements enter here. Keep TankPit.setup, _stake and construction.
 static func check_site(c: CommandLayer, at: Vector3, yaw: float, slices: Callable) -> String:
 	var g = c.game

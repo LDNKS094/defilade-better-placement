@@ -2,8 +2,9 @@ extends RefCounted
 
 const Tool = CommandLayer.Tool
 
-# Extend the shared rotation script only when model previews are enabled.
+# Installed only for matches with model previews.
 const COMMAND_PREVIEW := """
+var _bf_grid_checks: Variant
 var _bf_models := {}
 var _bf_site_model: Node3D
 var _bf_lines
@@ -13,13 +14,27 @@ func setup(g: Node) -> void:
 	super.setup(g)
 	_bf_placement._preview.warm(self, _bf_placement._api)
 
-func _bf_refresh_ghost() -> void:
+func _can_place(cell: Vector2i) -> bool:
+	if _bf_grid_checks == null:
+		return super._can_place(cell)
+	if not _bf_grid_checks.has(cell):
+		_bf_grid_checks[cell] = _bf_grid_clear(cell)
+	return _bf_grid_checks[cell]
+
+func _refresh_ghost() -> void:
 	if _bf_lines != null:
 		_bf_lines.clear()
 	if is_instance_valid(_bf_site_model):
 		_bf_site_model.visible = false
 		_bf_site_model = null
-	super._bf_refresh_ghost()
+	# Reuse each cell across the native ghost and the model overlay only.
+	if tool in [Tool.MINE, Tool.CWALL] and _bf_placing():
+		_bf_grid_checks = {}
+	super._refresh_ghost()
+	_bf_draw_models()
+	_bf_grid_checks = null
+
+func _bf_draw_models() -> void:
 	if not _bf_placing():
 		return
 	if tool in [Tool.CWALL, Tool.MINE] and _hover.x > -9000:
@@ -97,8 +112,6 @@ func _init(tools: GDScript) -> void:
 	_tools = tools
 
 func command_methods(api) -> String:
-	if not api.get_setting("building_ghost", true):
-		return ""
 	if _line_script == null:
 		_line_script = api.load_script("preview/line_preview.gd")
 		_model_script = api.load_script("preview/ghost.gd")

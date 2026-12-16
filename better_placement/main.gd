@@ -29,7 +29,6 @@ func _mod_init(api) -> void:
 	_facility = api.load_script("buildings/facility.gd")
 	_collision = api.load_script("world/collision.gd")
 	_fortification = api.load_script("buildings/fortification.gd")
-	_pit = api.load_script("buildings/pit.gd")
 	_hesco_script = api.load_script("buildings/hesco.gd")
 	_vanilla_fixes = api.load_script("vanilla_fixes.gd")
 	_preview = api.load_script("preview/preview.gd").new(_tools)
@@ -57,12 +56,7 @@ func _on_layer_added(node: Node) -> void:
 	if node is CommandLayer and not node.has_method("_bf_local_input"):
 		if not _single_process_game():
 			return
-		var extra: String = _extensions.script_for("placement/command.gd").METHODS
-		extra += _preview.command_methods(_api)
-		if _api.get_setting("placement_range", true):
-			extra += _extensions.script_for(RANGE_PREVIEW).COMMAND_RANGE
-		if _extensions.attach_script(node, "preview/command.gd", extra) != null:
-			node.set("_bf_placement", self)
+		_attach_command(node)
 	elif node is BuildMask and node.command != null and node.command.get("_bf_placement") == self:
 		var extra := ""
 		if "_bf_sampling" in node.command:
@@ -71,6 +65,22 @@ func _on_layer_added(node: Node) -> void:
 	elif node is WorkFootprint or node is CoverSystem or node is TacticalMap or node is TrenchNet or node is SupplyNet:
 		if _single_process_game():
 			_attach_world(node)
+
+func _attach_command(command: CommandLayer) -> void:
+	var models: bool = _api.get_setting("building_ghost", true)
+	var ranges: bool = _api.get_setting("placement_range", true)
+	var extra := ""
+	if _api.get_setting("free_rotation", false):
+		_pit = _extensions.script_for("buildings/pit.gd")
+		extra += _pit.COMMAND
+	if models or ranges:
+		extra += _extensions.methods("preview/grid.gd")
+	if models:
+		extra += _preview.command_methods(_api)
+	if ranges:
+		extra += _extensions.script_for(RANGE_PREVIEW).COMMAND_RANGE
+	if _extensions.attach_script(command, "placement/command.gd", extra) != null:
+		command.set("_bf_placement", self)
 
 func _attach_world(node: Node) -> void:
 	if node is WorkFootprint and not node.has_method("_bf_pits"):

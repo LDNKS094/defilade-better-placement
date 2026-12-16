@@ -1,7 +1,15 @@
-extends RefCounted
+extends CommandLayer
+var _bf_placement: Node
 
-# Optional offline layer, compiled on top of the shared preview command.
-const METHODS := """
+func _bf_local_input() -> bool:
+	return net_mouse == null and net_says == null and is_instance_valid(_bf_placement)
+
+func _bf_preview_active() -> bool:
+	return not (_dragging and _erasing) and _bf_local_input()
+
+func _bf_placing() -> bool:
+	return build_mode and _unstake_press == Vector2.INF and _bf_preview_active()
+
 func _bf_has_anchor() -> bool:
 	return (_bf_local_input() and _bf_placement._command == self
 		and tool == _bf_placement._tool and _bf_placement._anchor.is_finite())
@@ -21,37 +29,6 @@ func _take_input(event: InputEvent) -> void:
 
 func _bf_local_pit() -> bool:
 	return tool == Tool.TANKPIT and _bf_has_anchor()
-
-func _bf_oblique_pit(yaw: float) -> bool:
-	return is_finite(yaw) and not is_zero_approx(sin(yaw)) and not is_zero_approx(cos(yaw))
-
-func _area_error(at: Vector3, pit_yaw := INF, bk_flip := -1) -> String:
-	if _bf_local_pit() and _bf_oblique_pit(pit_yaw):
-		return _bf_placement._pit.check_site(self, at, pit_yaw, _bf_placement._collision.solid_boxes)
-	return super._area_error(at, pit_yaw, bk_flip)
-
-func _commit_area() -> void:
-	var yaw := _pit_yaw() if _bf_local_pit() else INF
-	if not _bf_oblique_pit(yaw):
-		super._commit_area()
-		return
-	var at := _area_at()
-	_pit_press = Vector3.INF
-	_pit_face = Vector3.ZERO
-	if at.is_finite() and not _erasing:
-		var why := _area_error(at, yaw)
-		if why.is_empty():
-			var before := budget()
-			var pit: TankPit = _bf_placement._pit.new().place(game, team, at, yaw, _bf_placement._collision.solid_boxes)
-			charge(int(RtsSettings.cost(tool)))
-			pit.set_meta("paid", float(before - budget()))
-			_last_click = {"node": weakref(pit), "t": Time.get_ticks_msec()}
-			build_mode = false
-			_dragging = false
-			PlayLog.note("SITED", "%s at %.0f,%.0f  %d supply" % [TOOL_NAME[tool], at.x, at.z, before - budget()])
-		else:
-			PlayLog.note("REFUSED", "%s at %.0f,%.0f  %s" % [TOOL_NAME[tool], at.x, at.z, why])
-	_refresh_ghost()
 
 func _pit_motion() -> void:
 	if not _bf_has_anchor() or tool == Tool.OUTPOST:
@@ -244,4 +221,3 @@ func _bf_draw_selection(building: Node3D, radius: float, height: float, lines: A
 				green if index == 0 else Color(0.9, 0.92, 0.88, 0.95))
 	if rally != Vector3.INF:
 		_draw_rally_line(camera, door, rally, green, shade)
-"""

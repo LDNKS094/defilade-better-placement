@@ -87,7 +87,8 @@ func _bf_align(gate: Facility) -> void:
 	_factory_after_own = _factory_exit + gate.global_basis * offset
 	if own_order:
 		_factory_after = _factory_after_own
-	_factory_floor_z = gate.global_position.dot(forward) + Facility.FAC_D * 0.5
+	# Project the native door plane onto the new travel axis.
+	_factory_floor_z += gate.global_position.dot(forward) - gate.global_position.z
 
 func _factory_lane_blocker() -> Vehicle:
 	var forward := -global_basis.z.normalized()
@@ -133,7 +134,7 @@ func _step_factory_departure(delta: float) -> void:
 	var travel := minf(remaining, _speed * delta)
 	var next_position := before + forward * travel
 	var outside := next_position.dot(forward) - _factory_floor_z
-	ride_y = _factory_base_y + lerpf(0.34, 0.0, clampf(outside / 4.3, 0.0, 1.0))
+	ride_y = _factory_base_y + lerpf(_factory_sill, 0.0, clampf(outside / 4.3, 0.0, 1.0))
 	next_position.y = ride_y
 	global_position = next_position
 	velocity = forward * (travel / maxf(delta, 0.0001))
