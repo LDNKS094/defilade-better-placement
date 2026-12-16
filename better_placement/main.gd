@@ -21,6 +21,7 @@ var _direction := Vector3.ZERO
 var _last_drag := Vector3.ZERO
 var _radar
 var _compat: GDScript
+var _preview_only := false
 
 func _mod_init(api) -> void:
 	_api = api
@@ -35,7 +36,7 @@ func _mod_init(api) -> void:
 	_hesco_script = api.load_script("buildings/hesco.gd")
 	_vanilla_fixes = api.load_script("vanilla_fixes.gd")
 	_preview = api.load_script("preview/preview.gd").new(_tools)
-	_locale = api.load_script("localization.gd").new(get_tree())
+	_locale = api.load_script("localization.gd")
 	api.register_setting("free_rotation", {
 		"type": "bool", "label": _locale.text(_locale.ROTATION), "default": false,
 		"description": _locale.text(_locale.ROTATION_HELP)
@@ -54,8 +55,9 @@ func _mod_init(api) -> void:
 
 func _on_layer_added(node: Node) -> void:
 	if node is CommandLayer and not node.has_method("_bf_local_input"):
+		_preview_only = _compat.preview_only(_api)
 		var extra := ""
-		if not _compat.active():
+		if not _preview_only:
 			extra = _extensions.script_for("placement/command.gd").METHODS
 		extra += _preview.command_methods(_api)
 		if _api.get_setting("placement_range", true):
@@ -68,7 +70,7 @@ func _on_layer_added(node: Node) -> void:
 			extra = _extensions.methods(RANGE_PREVIEW)
 		_extensions.attach(node, _vanilla_fixes.PAUSED_MASK, extra)
 	elif node is WorkFootprint or node is CoverSystem or node is TacticalMap or node is TrenchNet or node is SupplyNet:
-		if not _compat.active():
+		if not _compat.preview_only(_api):
 			_attach_world(node)
 
 func _attach_world(node: Node) -> void:
@@ -147,7 +149,7 @@ func _sync() -> bool:
 	return tool >= 0
 
 func _input(event: InputEvent) -> void:
-	if _compat.active():
+	if _preview_only:
 		return
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		_cancel()
@@ -267,7 +269,7 @@ func _submit(listener := Callable()) -> void:
 	_end_drag()
 
 func _process(_delta: float) -> void:
-	if _compat.active():
+	if _preview_only:
 		if _sync():
 			_compat.draw(self)
 		return

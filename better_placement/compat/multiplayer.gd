@@ -2,8 +2,8 @@ extends RefCounted
 
 const Tool = CommandLayer.Tool
 
-static func active() -> bool:
-	return Net.role != Net.Role.OFF
+static func preview_only(api) -> bool:
+	return api.is_online_mp() or api.is_solo_split_active()
 
 static func _grid_facing(tool: int) -> bool:
 	return Engine.has_meta("community_build_rotation") and Engine.get_meta("community_build_rotation").uses_grid_facing(tool)

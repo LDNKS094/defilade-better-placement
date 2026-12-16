@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Adds building rotation, translucent model previews and a placement range indicator around the cursor to **Defilade Demo**. Requires **DefiladeSE**.
+Adds building rotation, translucent model previews and a placement range indicator around the cursor to **Defilade**. Requires **DefiladeSE 1.1.3**.
 
 ## Features
 
@@ -21,7 +21,7 @@ Adds building rotation, translucent model previews and a placement range indicat
 ## Installation
 
 1. Install DefiladeSE.
-2. Copy the entire `better_placement` folder into `SteamLibrary\steamapps\common\Defilade Demo\mods\`.
+2. Copy the entire `better_placement` folder into `SteamLibrary\steamapps\common\Defilade\mods\`.
 3. Start the game, select **Better Placement** in the SE mod menu and make sure it's enabled.
 
 The installed path should end in `mods\better_placement\mod.json`.

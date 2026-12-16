@@ -21,17 +21,7 @@ const ZH_CN := {
 	"TOO NEAR THE EDGE": "距离地图边缘过近",
 }
 
-var _zh
-
-func _init(tree: SceneTree) -> void:
-	var patch := tree.root.get_node_or_null("DefiladeZhCn")
-	if patch != null:
-		_zh = patch.get_script().Z
-
-func text(english: String) -> String:
-	if _zh == null or not _zh.enabled:
-		return english
-	if english in [ROTATION, ROTATION_HELP, MODELS, MODELS_HELP, RANGE_LABEL, RANGE_HELP]:
+static func text(english: String) -> String:
+	if Language.current == "zh_CN" and ZH_CN.has(english):
 		return ZH_CN[english]
-	var translated: String = _zh.t(english)
-	return ZH_CN.get(english, english) if translated == english else translated
+	return Language.look(english)
