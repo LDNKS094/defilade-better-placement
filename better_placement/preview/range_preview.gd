@@ -17,7 +17,7 @@ func mask_tool() -> int:
 
 func ground_error(t: int, at: Vector3, side: int) -> String:
 	# Only redirect the mask's idle samples. Placement and native zones use the original query.
-	if _bf_sampling != null and t == _bf_sampling._tool:
+	if _bf_sampling != null and t == _bf_sampling._tool and _bf_sampling._custom_sample():
 		return "" if _bf_sampling._bf_sample(at) else "NO ROOM"
 	return super.ground_error(t, at, side)
 """
@@ -30,9 +30,10 @@ var _grid := {}
 # fills, so only _asked survives a tool switch.
 var _answers := {}
 var _angles
+var _ranges
 
 func _save_answers() -> void:
-	if _tool >= 0:
+	if _tool >= 0 and _tool not in _ranges.QUICK:
 		var coverage = _angles.values if _tool == Tool.FACTORY else null
 		_answers[Vector2i(_tool, _team)] = [_key, _asked.duplicate(), coverage]
 
@@ -49,8 +50,10 @@ func _new_round(fresh: bool) -> void:
 	var saved: Array = _answers.get(slot, [])
 	_answers.erase(slot)
 	var changes: Array[Rect2] = []
-	if _tool == Tool.FACTORY:
-		changes = _angles.changes(_team)
+	if _managed(_tool):
+		if not _warm_started and (not fresh or saved.is_empty() or saved[0] != _key):
+			_ranges.warmed.erase(slot)
+		changes = _ranges.changes(slot)
 		if not fresh and not changes.is_empty():
 			_clear_regions(changes)
 			_restart_walk()
@@ -60,7 +63,7 @@ func _new_round(fresh: bool) -> void:
 		_asked = saved[1]
 		if _tool == Tool.FACTORY:
 			_angles.values = saved[2]
-			_clear_regions(changes)
+		_clear_regions(changes)
 		_restore_pixels(_cells)
 	elif _tool == Tool.FACTORY:
 		_angles.values = PackedByteArray()
@@ -76,7 +79,8 @@ func _clear_regions(regions: Array[Rect2]) -> void:
 				var k := j * _n + i
 				_asked[k] = 0
 				_px[k] = 0
-				_angles.values[k] = 0
+				if _tool == Tool.FACTORY:
+					_angles.values[k] = 0
 	_dirty = true
 
 func _restore_pixels(boxes: Array) -> void:
@@ -94,7 +98,13 @@ func _extend(more: Array[Vector3]) -> void:
 	_restore_pixels(_cells.slice(first))
 
 func tick(delta: float) -> void:
-	_warm = false
+	if _ranges == null:
+		_ranges = command._bf_placement._range_cache.new()
+	if _warm_tool >= 0 and (command.build_mode or command.spectating or get_tree().paused
+			or (_warm_started and command.team != _team)):
+		_finish_warm(false)
+	if _tool == Tool.OUTPOST and command.tool == _tool and _ranges.picked_id(command) != _ranges.selected:
+		_key_t = 0.0
 	var was_local := _cursor.is_finite()
 	_cursor = Vector2.INF
 	if command._bf_has_anchor() and command._bf_placement._direction != Vector3.ZERO:
@@ -136,6 +146,10 @@ func _disc() -> Vector3:
 	return Vector3(_cursor.x, _cursor.y, RADIUS_M)
 
 func _regions() -> Array[Vector3]:
+	if _warm_started:
+		var discs: Array[Vector3] = _ranges.warm_regions(_tool, _warm_centre, PTR_R + RADIUS_M if _tool == Tool.FOB else RADIUS_M * 2.0)
+		if not discs.is_empty() or _tool == Tool.OUTPOST:
+			return discs
 	if _cursor.is_finite():
 		return [_disc()]
 	return super._regions()
@@ -173,57 +187,82 @@ func _push_bounds() -> void:
 		super._push_bounds()
 
 func _upload() -> void:
+	if _warm_started:
+		_dirty = false
+		return
 	if _tool == Tool.FACTORY:
 		_angles.upload()
 	super._upload()
 	if _cursor.is_finite() or (_tool == Tool.FOB and _stake_free()):
 		super._push_bounds()
 
+func _managed(t: int) -> bool:
+	return t in _ranges.BASE or t in _ranges.FOLLOW
+
 func _key_now() -> int:
-	if _tool == Tool.FACTORY:
-		return _angles.cache_key(_team)
+	if _managed(_tool):
+		_ranges.capture(command, _tool)
+		return _ranges.key(_tool)
 	var key := super._key_now()
 	return hash([key, _brush_kind if _cursor.is_finite() else -1, game.trench.works.size(), game.arena.boxes.size()])
 
-# Reuse the native idle queue and its per-slice budget. Never change player input.
-var _warm := false
+# Share the native walker only while it has no visible work. Re-entering
+# build mode saves the partial answers and starts the player's own regions.
+var _warm_tool := -1
+var _warm_started := false
 var _warm_timer := KEY_EVERY
+var _warm_centre := Vector2.ZERO
+var _warm_signature := 0
+
+func _finish_warm(complete: bool) -> void:
+	if _warm_started:
+		if complete:
+			_ranges.warmed[Vector2i(_tool, _team)] = _warm_signature
+		_save_answers()
+		_tool = -1
+		_walking = false
+	_warm_started = false
+	_warm_tool = -1
 
 func _schedule_warm(delta: float) -> void:
-	if _active or _fade > 0.0 or command.build_mode or command.spectating or get_tree().paused:
+	if _warm_tool >= 0 or _active or _fade > 0.0 or command.build_mode or command.spectating or get_tree().paused:
 		return
 	_warm_timer -= delta
-	if _warm_timer <= 0.0:
-		_warm_timer = KEY_EVERY
-		if not command.tool_available(Tool.FACTORY):
-			return
-		if _tool != Tool.FACTORY or command.team != _team:
-			_warm = true
-			return
-		var key := _key_now()
-		if key != _key:
-			_key = key
-			_new_round(false)
-	_warm = _tool == Tool.FACTORY and _walking
+	if _warm_timer > 0.0:
+		return
+	_warm_timer = KEY_EVERY
+	var cam: Camera3D = game.camera
+	var eye := cam.global_position
+	var back := cam.global_basis.z
+	var focus := eye - back * (eye.y / back.y)
+	_warm_centre = Vector2(focus.x, focus.z).snapped(Vector2.ONE * RADIUS_M)
+	var men := _merge(game.supply.stakers(command.team), (MEN_PAD - 0.5) * 0.7) if not _stake_free() else PackedVector2Array()
+	_warm_tool = _ranges.next_tool(command, _warm_centre, men)
 
 func due() -> bool:
-	return _warm or super.due()
+	return _warm_tool >= 0 or super.due()
 
 func _warm_step() -> bool:
 	if command.build_mode or get_tree().paused or game._idle_spent():
 		return false
-	if _n <= 0:
-		_alloc()
-	if _tool != Tool.FACTORY or _team != command.team:
-		_begin(Tool.FACTORY, command.team)
+	if not _warm_started:
+		if _n <= 0:
+			_alloc()
+		_warm_started = true
+		_begin(_warm_tool, command.team)
+		var men := _men_centres() if _tool == Tool.FOB and not _stake_free() else PackedVector2Array()
+		_warm_signature = _ranges.signature(_tool, _key, _warm_centre, men)
+		if game._idle_spent():
+			return true
 	_active = true
 	var worked := _sample_step(false)
 	_active = false
-	_warm = _walking
+	if not _walking:
+		_finish_warm(true)
 	return worked
 
 func idle_step(paused := false) -> bool:
-	if _warm:
+	if _warm_tool >= 0:
 		return _warm_step()
 	if _tool != Tool.FACTORY and not _cursor.is_finite():
 		return super.idle_step(paused)
@@ -242,6 +281,9 @@ func _sample_step(paused: bool) -> bool:
 	command._bf_sampling = null
 	return worked
 
+func _custom_sample() -> bool:
+	return _cursor.is_finite() or _tool in [Tool.FACTORY, Tool.TANKPIT, Tool.OUTPOST]
+
 func _bf_sample(at: Vector3) -> bool:
 	if _tool == Tool.FACTORY:
 		_dirty = true
@@ -258,9 +300,9 @@ func _bf_sample(at: Vector3) -> bool:
 		return _grid[cell]
 	if _tool == Tool.TANKPIT:
 		return _pit_clear(at)
+	if _tool == Tool.OUTPOST:
+		return _ranges.outpost_clear(c, at)
 	if c.area_tool():
-		if _tool == Tool.OUTPOST:
-			at = c.op_place().snap(at)
 		return c._area_error(at) in ["", "NOT ENOUGH SUPPLY"]
 
 	# Check ground only. The live stroke still owns its path, overlaps and cost.

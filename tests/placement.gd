@@ -87,6 +87,7 @@ func range_cache(c):
 	b.tick(0.016)
 	finish_mask(b)
 	check(not b._mat.get_shader_parameter("bp_factory"), "factory tint leaked")
+	check(not b._answers.has(Vector2i(Tool.MINE, c.team)), "quick tool retained")
 	var start = b.asked
 	c.tool = Tool.FACTORY
 	b.tick(0.016)
@@ -258,6 +259,8 @@ func base_exits():
 		f.setup(g, supply, g.command.team, Vector3(80 if post else -80, 0, -25))
 		supply.fobs.append(f)
 		f.on_cell_built(Vector2i.ZERO)
+		if not post:
+			outpost_range(g.command, f)
 		var head = OutpostLink.heads(f)[0]
 		if post:
 			var tip = f.dug._pieces[4][0][-1]
@@ -276,6 +279,26 @@ func base_exits():
 		check(f._bf_spacing(Rect2(centre + Vector2(h*1.2,0), Vector2.ONE*0.1), 0), "rotated tip")
 		check(not f._bf_spacing(Rect2(centre + Vector2.ONE*h*0.9, Vector2.ONE*0.1), 0), "old corner")
 	bp._tool = -1
+
+func outpost_range(c, f):
+	var b = c.build_mask
+	c.build_mode = true
+	c.tool = Tool.OUTPOST
+	b.tick(0.31)
+	var near = f.global_position + Vector3(0, 0, -60)
+	check(b._ranges._reachable(near), "missing outpost parent")
+	c._op_base = f
+	b.tick(0.016)
+	check(b._ranges.selected == f.get_instance_id(), "manual parent selection")
+	c._op_base = null
+	b.tick(0.016)
+	check(b._ranges.selected == 0, "automatic parent selection")
+	for dz in range(-40, 41, 4):
+		var at = near + Vector3(0, 0, dz)
+		var expected = c._area_error(c.op_place().snap(at)) in ["", "NOT ENOUGH SUPPLY"]
+		check(b._bf_sample(at) == expected, "outpost prefilter")
+	c.build_mode = false
+	b.tick(0.016)
 
 func probe():
 	bp = g.command.get("_bf_placement")
