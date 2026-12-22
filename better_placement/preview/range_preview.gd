@@ -100,14 +100,14 @@ func _key_now() -> int:
 		return key
 	return hash([key, game.trench.works.size(), game.arena.boxes.size()])
 
-func idle_step() -> bool:
+func idle_step(paused := false) -> bool:
 	if not _cursor.is_finite():
-		return super.idle_step()
+		return super.idle_step(paused)
 	# Input can switch tools between tick() and the game's idle work.
 	if not command.build_mode or command.tool != _tool or not is_instance_valid(command._bf_placement):
 		return false
 	command._bf_sampling = self
-	var worked := super.idle_step()
+	var worked := super.idle_step(paused)
 	command._bf_sampling = null
 	return worked
 

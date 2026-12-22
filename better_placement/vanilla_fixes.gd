@@ -8,7 +8,7 @@ func tick(delta: float) -> void:
 	if not get_tree().paused or game.can_process() or not due():
 		return
 	var stop := Time.get_ticks_usec() + IDLE_US
-	while Time.get_ticks_usec() < stop and idle_step():
+	while Time.get_ticks_usec() < stop and idle_step(true):
 		pass
 """
 

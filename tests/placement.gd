@@ -11,7 +11,7 @@ func check(ok, label):
 func contracts():
 	var methods = {
 		CommandLayer: {"_area_error":3, "_commit_area":0, "_ghost_area":3, "ground_error":3, "_can_place":1},
-		BuildMask: {"idle_step":0, "tick":1, "_regions":0},
+		BuildMask: {"idle_step":1, "tick":1, "_regions":0},
 		SupplyNet: {"_road_between":3, "_way_back":3, "build_facility":3},
 		Facility: {"setup":5, "register_departure":1, "vehicle_exit_point":0},
 		Vehicle: {"_step_factory_departure":1}, TrenchBrush: {"check_line":7},
@@ -21,6 +21,8 @@ func contracts():
 		var signature = {}
 		for m in script.get_script_method_list():
 			signature[m.name] = m.args.size()
+			if script == BuildMask and m.name == "idle_step":
+				check(m.args.size() == 1 and m.args[0].type == TYPE_BOOL and m.default_args == [false], "BuildMask.idle_step(paused=false)")
 		for key in methods[script]:
 			check(signature.get(key,-1) == methods[script][key], "%s.%s args=%s" % [script.get_global_name(),key,signature.get(key,"missing")])
 	for key in ["_pit_face","_pit_press","_dragging","_ghost","_erasing","build_mask"]:
@@ -42,6 +44,19 @@ func combinations():
 		check(("_bf_sampling" in c) == bool(bits & 4), "range %d" % bits)
 		c.free()
 	print("PROBE checked 8 command configurations")
+
+func paused_range(c):
+	c.build_mode = true
+	var b = c.build_mask
+	get_tree().paused = true
+	for tool in [Tool.FACTORY, Tool.MINE]:
+		c.tool = tool
+		b.tick(0.016)
+		print("PROBE paused tool=", tool, " samples=", b.asked)
+		check(b._active and b._tool == tool and b.asked > 0, "paused samples " + str(tool))
+		check(c._bf_sampling == null, "sampling context leaked")
+	get_tree().paused = false
+	c.build_mode = false
 
 func previews(c):
 	c.build_mode = true
@@ -124,6 +139,7 @@ func probe():
 	contracts()
 	if failures.is_empty():
 		combinations()
+		paused_range(g.command)
 		previews(g.command)
 		collision()
 		factory()
