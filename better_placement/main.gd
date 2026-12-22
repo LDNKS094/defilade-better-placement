@@ -28,8 +28,8 @@ func _mod_init(api) -> void:
 	_radar = api.load_script("placement/radar.gd").new()
 	_facility = api.load_script("buildings/facility.gd")
 	_collision = api.load_script("world/collision.gd")
-	_fortification = api.load_script("buildings/fortification.gd")
-	_hesco_script = api.load_script("buildings/hesco.gd")
+	_fortification = _extensions.persistent_script("buildings/fortification.gd")
+	_hesco_script = _extensions.persistent_script("buildings/hesco.gd")
 	_vanilla_fixes = api.load_script("vanilla_fixes.gd")
 	_preview = api.load_script("preview/preview.gd").new(_tools)
 	_locale = api.load_script("localization.gd")
@@ -57,6 +57,8 @@ func _on_layer_added(node: Node) -> void:
 		if not _single_process_game():
 			return
 		_attach_command(node)
+	elif node is TankPit or node is Vehicle:
+		_restore_unit.call_deferred(node)
 	elif (node is Facility or node is Fob) and node.get_parent() is SupplyNet:
 		# SaveWorld applies metadata after adding the node to SupplyNet.
 		_restore_building.call_deferred(node)
@@ -74,7 +76,7 @@ func _attach_command(command: CommandLayer) -> void:
 	var ranges: bool = _api.get_setting("placement_range", true)
 	var extra := ""
 	if _api.get_setting("free_rotation", false):
-		_pit = _extensions.script_for("buildings/pit.gd")
+		_pit = _extensions.persistent_script("buildings/pit.gd")
 		extra += _pit.COMMAND
 	if models or ranges:
 		extra += _extensions.methods("preview/grid.gd")
@@ -230,8 +232,37 @@ func _on_added(node: Node, supply: Node, axis: Vector3) -> void:
 func _restore_building(node) -> void:
 	if not is_instance_valid(node) or not node.has_meta("bp_tool") or "_bf_direction" in node:
 		return
-	if _single_process_game():
-		_attach_building(node, node.get_meta("bp_tool"), node.basis.z)
+	if not _single_process_game():
+		return
+	_attach_building(node, node.get_meta("bp_tool"), node.basis.z)
+	if node is Fob:
+		if node.hesco != null:
+			node._bf_offsets = FobDoors.offs(node)
+			node.hesco = _restore_part(node.hesco, _hesco_script.new(node, node.og))
+			var groups = node.get_meta("bp_walls")
+			node.hesco._groups = groups[0]
+			node.hesco._local_boxes = groups[1]
+		elif node.dug != null:
+			node.dug = _restore_part(node.dug, _fortification.new(node))
+
+func _restore_part(part, replacement):
+	for prop in part.get_property_list():
+		if (prop.usage & PROPERTY_USAGE_SCRIPT_VARIABLE) and not (prop.usage & PROPERTY_USAGE_READ_ONLY):
+			replacement.set(prop.name, part.get(prop.name))
+	return replacement
+
+func _restore_unit(node) -> void:
+	if not is_instance_valid(node) or not node.has_meta("bp_rotation") or not _single_process_game():
+		return
+	if node is Vehicle and node.factory_departing() and not node.has_method("_bf_align"):
+		_extensions.attach(node, _facility.VEHICLE_EXIT)
+	elif node is TankPit and not node.has_method("_bf_opening"):
+		var script = _extensions.persistent_script("buildings/pit.gd")
+		_extensions.install(node, script)
+		node._bf_yaw = node.rotation.y
+		node._bf_slice = _collision.solid_boxes
+		node._bf_cuts.assign(node.get_meta("bp_rotation"))
+		node.set_meta("bp_rotation", node._bf_cuts)
 
 func _attach_building(node: Node, tool: int, axis: Vector3) -> void:
 	var is_base := node is Fob
@@ -256,6 +287,7 @@ func _attach_building(node: Node, tool: int, axis: Vector3) -> void:
 func _register_vehicle(factory: Facility, unit: Vehicle) -> void:
 	if _extensions.attach(unit, _facility.VEHICLE_EXIT) == null:
 		return
+	unit.set_meta("bp_rotation", true)
 	unit.call("_bf_align", factory)
 
 func _commit() -> void:

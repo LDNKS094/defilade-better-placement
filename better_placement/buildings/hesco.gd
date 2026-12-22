@@ -7,6 +7,8 @@ var _planning := false
 
 func _init(base: Node3D, main: bool) -> void:
 	super(base, main)
+	if not base.has_meta("bp_walls"):
+		base.set_meta("bp_walls", [_groups, _local_boxes])
 	_turn = base.global_basis.orthonormalized()
 
 func _build_root() -> void:

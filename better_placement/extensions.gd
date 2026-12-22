@@ -20,6 +20,11 @@ func script_for(path: String) -> GDScript:
 		_scripts[path] = _api.load_script(path)
 	return _scripts[path]
 
+func persistent_script(path: String) -> GDScript:
+	var script := script_for(path)
+	script.set_path_cache(script.get_base_script().resource_path)
+	return script
+
 func methods(path: String) -> String:
 	var source: String = script_for(path).source_code
 	return source.substr(source.find("\n") + 1)
@@ -40,6 +45,9 @@ func attach(node: Node, methods: String, extra := "") -> GDScript:
 	# SaveGraph identifies live nodes by script path. Keep ResourceLoader's original binding.
 	if parent.resource_path.begins_with("res://"):
 		extension.set_path_cache(parent.resource_path)
+	return install(node, extension)
+
+func install(node: Node, extension: GDScript) -> GDScript:
 	var saved := {}
 	for prop in node.get_property_list():
 		if (int(prop.usage) & PROPERTY_USAGE_SCRIPT_VARIABLE) and not (int(prop.usage) & PROPERTY_USAGE_READ_ONLY):

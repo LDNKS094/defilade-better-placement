@@ -181,6 +181,7 @@ func place(g: Node, who: int, at: Vector3, yaw: float, slices: Callable) -> Tank
 
 func _place(g: Node, who: int, at: Vector3, kind: int) -> TankPit:
 	name = "TankPit"
+	set_meta("bp_rotation", _bf_cuts)
 	g.add_child(self)
 	setup(g, who, at, _bf_yaw, kind)
 	g.pits.append(self)
@@ -224,7 +225,7 @@ func carve_pieces() -> Array:
 	return pieces
 
 func _build_pit() -> void:
-	_bf_cuts = _bf_opening(-bay_len * 0.5 - ramp_len, bay_len * 0.5)
+	_bf_cuts.assign(_bf_opening(-bay_len * 0.5 - ramp_len, bay_len * 0.5))
 	game.trench.carves.erase(carve)
 	game.trench.carves.append_array(_bf_cuts)
 	super._build_pit()

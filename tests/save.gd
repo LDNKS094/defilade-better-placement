@@ -20,6 +20,8 @@ func probe():
 			var hook = building.get("_bf_register")
 			if building.get_parent() != g.supply or not hook is Callable or not hook.is_valid():
 				return "Factory departure hook missing"
+			for check in [check_world(saved), check_pit(saved)]:
+				if check != "": return check
 			print("PROBE restored factory ", saved.at)
 			return ""
 		return "Factory missing after load"
@@ -46,13 +48,90 @@ func probe():
 	if not fac or not is_equal_approx(fac.rotation.y, PI / 2):
 		return "Rotated factory setup failed"
 	await wait_frames(12)
+	var yaw = PI / 4
+	var axis = Basis(Vector3.UP, yaw).z
+	var pit
+	for i in 200:
+		var pt = place + Vector3(12 * (i % 10 - 5), 0, -48 - 12 * (i / 10))
+		if bp._pit.check_site(c, pt, yaw, bp._collision.solid_boxes) == "":
+			pit = bp._pit.new().place(g, c.team, pt, yaw, bp._collision.solid_boxes)
+			pit.finish_now()
+			break
+	if not pit or pit._bf_cuts.is_empty(): return "No finished pit"
+
+	# Exercise both native component types without depending on faction purchase limits.
+	var groups = 0
+	for post in [false, true]:
+		var f = Fob.new()
+		f.post = post
+		bp._tool = CommandLayer.Tool.BUNKER_FORT if post else CommandLayer.Tool.FOB
+		s.add_child(f)
+		bp._on_added(f, s, axis)
+		f.setup(g, s, c.team, place + Vector3(80 if post else -80, 0, -25))
+		s.fobs.append(f)
+		f.on_cell_built(Vector2i.ZERO)
+		if post and not f.dug: return "Bunker setup failed"
+		if f.hesco: groups = f.hesco._groups.size()
+	if not groups: return "No FOB wall groups"
+
+	fac.on_cell_built(Vector2i.ZERO)
+	fac._door_t = 1
+	g.spawn_rts_vehicle(c.team, fac.global_position, Vehicle.Kind.TANK, fac)
+	var departing = ""
+	for v in g.vehicles:
+		if v.factory_departing() and v.has_method("_bf_align"):
+			departing = str(v.name)
+	if departing.is_empty(): return "No departing vehicle"
 	var id = SaveStore.new_slot_id()
 	var result = await SaveGame.save_now(g, id, "Better Placement")
 	if not result.ok:
 		return "Save failed"
 	var out = FileAccess.open(file, FileAccess.WRITE)
 	out.store_var({"id": id, "count": s.facilities.size(), "at": fac.global_position,
+		"groups": groups, "pit": pit.global_position, "cuts": pit._bf_cuts.size(), "unit": departing,
 		"yaw": fac.rotation.y, "gate": fac.vehicle_exit_point()})
 	out.close()
 	print("PROBE saved factory ", fac.global_position)
 	return ""
+
+func check_world(saved):
+	for post in [false, true]:
+		var found = false
+		for f in g.supply.fobs:
+			if f.post != post or not f.has_meta("bp_tool"): continue
+			found = true
+			if not is_equal_approx(f.rotation.y, PI / 4): return "Base facing changed"
+			if post:
+				if not f.dug or f.dug.get("_pieces") == null or f.dug._pieces.is_empty():
+					return "Bunker geometry missing"
+			elif not f.hesco or f.hesco.get("_groups") == null or f.hesco._groups.size() != saved.groups:
+				return "FOB wall groups missing"
+		if not found: return "Base missing, post=" + str(post)
+	for unit in g.vehicles:
+		if unit.name != saved.unit: continue
+		if not unit.factory_departing() or not unit.has_method("_bf_align"):
+			return "Departure lost"
+		var start = unit.global_position
+		for i in 6: unit._step_factory_departure(0.1)
+		var delta = unit.global_position - start
+		if delta.x <= 0.01 or absf(delta.z) > 0.01: return "Departure direction changed"
+		return ""
+	return "Departing vehicle missing"
+
+func check_pit(saved):
+	for pit in g.pits:
+		if not pit.global_position.is_equal_approx(saved.pit): continue
+		if not is_equal_approx(pit.rotation.y, PI / 4): return "Pit facing changed"
+		var cuts = pit.carve_pieces().duplicate()
+		if cuts.size() != saved.cuts: return "Pit opening changed"
+		for cut in cuts:
+			if not g.trench.carves.has(cut): return "Pit carve missing"
+		pit.demolish()
+		for cut in cuts:
+			if g.trench.carves.has(cut): return "Pit carve leaked"
+		var bp = g.command._bf_placement
+		var next = bp._pit.new().place(g, g.command.team, saved.pit, PI / 4, bp._collision.solid_boxes)
+		next.finish_now()
+		if next.carve_pieces().size() != saved.cuts: return "Pit rebuild failed"
+		return ""
+	return "Pit missing"
