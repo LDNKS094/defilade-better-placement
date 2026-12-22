@@ -1,6 +1,6 @@
 # Better Placement
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md)
 
 Adds building rotation, translucent model previews and a placement range indicator around the cursor to **Defilade**. Requires **DefiladeSE**.
 
@@ -17,10 +17,6 @@ Adds building rotation, translucent model previews and a placement range indicat
 | Tank pits at different angles | Buildings arranged around trenches |
 | :---: | :---: |
 | [![Tank pits at different angles](screenshots/tank-pit-rotation.png)](screenshots/tank-pit-rotation.png) | [![Buildings arranged around trenches](screenshots/base-layout.png)](screenshots/base-layout.png) |
-
-## Limitations
-
-- After you rotate a factory, the game still checks the exit lane in its original direction. It may block construction near the old exit and allow buildings to obstruct the actual exit. This limitation remains for now because fixing it would require extensive changes to the game's placement rules.
 
 ## Installation
 
