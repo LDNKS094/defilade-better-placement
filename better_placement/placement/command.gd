@@ -1,5 +1,6 @@
 extends CommandLayer
 var _bf_placement: Node
+var _bf_free_rotation: bool
 
 func _bf_local_input() -> bool:
 	return net_mouse == null and net_says == null and is_instance_valid(_bf_placement)

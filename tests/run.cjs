@@ -34,7 +34,8 @@ function main(args) {
   checkFiles(game);
   if (args.includes('--static')) return;
   const keep = args.includes('--keep');
-  const save = args.includes('--save');
+  const fourWay = args.includes('--save-four-way');
+  const save = fourWay || args.includes('--save');
   const probe = save ? 'save.gd' : args.includes('--angles') ? 'angles.gd' : 'placement.gd';
   const body = read(path.join(__dirname, probe));
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
@@ -56,15 +57,16 @@ function main(args) {
   copy(path.join(__dirname,'../better_placement'), 'mods/better_placement');
   const profile = local('Godot/app_userdata/Defilade');
   fs.mkdirSync(profile,{recursive:true});
-  write(path.join(profile,'defiladese_config.json'),JSON.stringify({mod_settings:{better_placement:{
-    free_rotation:true,building_ghost:true,placement_range:true
-  }}}));
+  if (fourWay) write(path.join(profile, 'test-four-way'), '1');
   fs.mkdirSync(local('mods/ai_test'), {recursive: true});
   write(local('mods/ai_test/mod.json'), JSON.stringify({
     id: 'ai_test', name: 'Local fixture', version: '1', priority: 999, entry: 'main.gd'
   }));
   write(local('mods/ai_test/main.gd'), fixture + '\n' + body);
   for (const phase of save ? ['save', 'restore'] : ['test']) {
+    write(path.join(profile,'defiladese_config.json'),JSON.stringify({mod_settings:{better_placement:{
+      free_rotation: !(fourWay && phase === 'restore'), building_ghost:true, placement_range:true
+    }}}));
     const log = local(phase + '.log');
     const run = cp.spawnSync(local('Defilade.exe'), [
       '--windowed', '--position', '-2500,-2500', '--resolution', '1280x720',

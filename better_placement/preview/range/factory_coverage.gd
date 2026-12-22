@@ -29,7 +29,7 @@ var dig := Rect2()
 func _init(mask: BuildMask, placement) -> void:
 	game = mask.game
 	checks = placement._checks
-	first_count = 16 if game.map.has_method("_bf_solid") else 4
+	first_count = 16 if mask.command._bf_free_rotation else 4
 	for i in 64:
 		directions.append(Vector2.from_angle(i * TAU / 64))
 	image = Image.create_empty(mask._n, mask._n, false, Image.FORMAT_R8)

@@ -40,7 +40,8 @@ func idle_step(paused := false) -> bool:
 	if command.tool != _tool and not ("_bf_sampling" in command and command._bf_sampling == self):
 		return super.idle_step(paused)
 	game.set_meta("bp_mask_buildings", _bf_near_buildings)
-	var scoped: bool = command._bf_placement._checks.begin(command)
+	var checks = command._bf_placement._checks
+	var scoped: bool = checks.begin_sample(game, _tool) if "_bf_sampling" in command else checks.begin(command)
 	var result := super.idle_step(paused)
 	if scoped:
 		game.remove_meta("bp_facility_turn")
@@ -68,16 +69,18 @@ func _init(collision: GDScript, hills: GDScript) -> void:
 # Only expose a pending turn during local queries and the synchronous commit.
 # A nested ground_error inside commit shares the outer scope.
 func begin(command: CommandLayer) -> bool:
-	if not command._bf_local_input() or command.tool == CommandLayer.Tool.DOCKS:
+	if not command._bf_local_input():
 		return false
-	if command._bf_placement._tools.facility_kind(command.tool) < 0:
+	if command.tool == CommandLayer.Tool.DOCKS or command._bf_placement._tools.facility_kind(command.tool) < 0:
 		return false
-	var game = command.game
+	var axis: Vector3 = command._bf_placement._axis(Vector3.ZERO) if command._bf_has_anchor() else Vector3.BACK
+	return begin_sample(command.game, command.tool, axis)
+
+# Mask samples use their own tool and default facing, independent of live input.
+func begin_sample(game: Node, tool: int, axis := Vector3.BACK) -> bool:
 	if game.has_meta("bp_facility_turn"):
 		return false
-	# Existing bases can be oblique even before a drag starts.
-	var axis: Vector3 = command._bf_placement._axis(Vector3.ZERO) if command._bf_has_anchor() else Vector3.BACK
-	if axis == Vector3.BACK and not _needs_local_axes(game.supply, command.tool):
+	if axis == Vector3.BACK and not _needs_local_axes(game.supply, tool):
 		return false
 	turn = geometry.rotation_xz(axis)
 	game.set_meta("bp_facility_turn", self)

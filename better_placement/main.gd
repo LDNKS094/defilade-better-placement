@@ -1,7 +1,7 @@
 extends Node
 
 const Tool = CommandLayer.Tool
-const RANGE_PREVIEW := "preview/range_preview.gd"
+const RANGE_PREVIEW := "preview/range/mask.gd"
 
 var _api
 var _tools: GDScript
@@ -14,6 +14,7 @@ var _vanilla_fixes: GDScript
 var _locale
 var _preview
 var _extensions
+var _restore
 var _command: Node
 var _tool := -1
 var _anchor := Vector3.INF
@@ -23,10 +24,13 @@ var _radar
 var _checks
 var _coverage: GDScript
 var _range_cache: GDScript
+var _scheduler: GDScript
+var _sampling: GDScript
 
 func _mod_init(api) -> void:
 	_api = api
 	_extensions = api.load_script("extensions.gd").new(api)
+	_restore = api.load_script("world/restore.gd").new(self)
 	_tools = api.load_script("tools.gd")
 	_radar = api.load_script("placement/radar.gd").new()
 	_facility = api.load_script("buildings/facility.gd")
@@ -62,10 +66,9 @@ func _on_layer_added(node: Node) -> void:
 			return
 		_attach_command(node)
 	elif node is TankPit or node is Vehicle:
-		_restore_unit.call_deferred(node)
+		_restore.unit.call_deferred(node)
 	elif (node is Facility or node is Fob) and node.get_parent() is SupplyNet:
-		# SaveWorld applies metadata after adding the node to SupplyNet.
-		_restore_building.call_deferred(node)
+		_restore.building.call_deferred(node)
 	elif node is BuildMask and node.command != null and node.command.get("_bf_placement") == self:
 		var extra := ""
 		if "_bf_sampling" in node.command:
@@ -79,7 +82,8 @@ func _attach_command(command: CommandLayer) -> void:
 	var models: bool = _api.get_setting("building_ghost", true)
 	var ranges: bool = _api.get_setting("placement_range", true)
 	var extra := ""
-	if _api.get_setting("free_rotation", false):
+	var free_rotation: bool = _api.get_setting("free_rotation", false)
+	if free_rotation:
 		_pit = _extensions.persistent_script("buildings/pit.gd")
 		extra += _pit.COMMAND
 	if models or ranges:
@@ -87,29 +91,35 @@ func _attach_command(command: CommandLayer) -> void:
 	if models:
 		extra += _preview.command_methods(_api)
 	if ranges:
-		_range_cache = _extensions.script_for("preview/range_cache.gd")
-		_coverage = _extensions.script_for("preview/factory_coverage.gd")
+		_range_cache = _extensions.script_for("preview/range/cache.gd")
+		_scheduler = _extensions.script_for("preview/range/scheduler.gd")
+		_sampling = _extensions.script_for("preview/range/sampling.gd")
+		_coverage = _extensions.script_for("preview/range/factory_coverage.gd")
 		extra += _extensions.script_for(RANGE_PREVIEW).COMMAND_RANGE
 	if _extensions.attach_script(command, "placement/command.gd", extra) != null:
 		command.set("_bf_placement", self)
+		command.set("_bf_free_rotation", free_rotation)
 
 func _attach_world(node: Node) -> void:
 	if node is WorkFootprint and not node.has_method("_bf_pits"):
 		if not _preview.is_outline(node):
 			_extensions.attach_script(node, "buildings/construction.gd")
 	elif node is CoverSystem or node is TacticalMap or node is TrenchNet:
-		# Game creates these three layers together, before the first build command.
-		if not _api.get_setting("free_rotation", false):
-			return
-		if node is CoverSystem:
-			_extensions.attach_script(node, "world/cover.gd")
-		elif node is TrenchNet:
-			_extensions.attach_script(node, "world/trench.gd")
-		elif _extensions.attach_script(node, "world/navigation.gd") != null:
-			node.set("_bf_slice", _collision.solid_boxes)
+		if _api.get_setting("free_rotation", false):
+			_attach_geometry(node)
 	elif node is SupplyNet:
 		if _extensions.attach_script(node, "world/roads.gd") != null:
 			node.set("_bf_slice", _collision.solid_boxes)
+
+func _attach_geometry(node: Node) -> bool:
+	if node is CoverSystem:
+		return _extensions.attach_script(node, "world/cover.gd") != null
+	if node is TrenchNet:
+		return _extensions.attach_script(node, "world/trench.gd") != null
+	if _extensions.attach_script(node, "world/navigation.gd") == null:
+		return false
+	node.set("_bf_slice", _collision.solid_boxes)
+	return true
 
 func _mod_unload() -> void:
 	get_tree().node_added.disconnect(_on_layer_added)
@@ -209,7 +219,7 @@ func _update_direction(ctrl_held: bool) -> void:
 			_last_drag = drag
 	if _last_drag == Vector3.ZERO:
 		return
-	if ctrl_held and _command.game.map.has_method("_bf_solid"):
+	if ctrl_held and _command._bf_free_rotation:
 		_direction = _last_drag.normalized()
 	elif absf(_last_drag.x) > absf(_last_drag.z):
 		_direction = Vector3(signf(_last_drag.x), 0.0, 0.0)
@@ -235,43 +245,7 @@ func _on_added(node: Node, supply: Node, axis: Vector3) -> void:
 		return
 	_attach_building(node, _tool, axis)
 
-# A cancelled placement can free the node before deferred argument conversion.
-func _restore_building(node) -> void:
-	if not is_instance_valid(node) or not node.has_meta("bp_tool") or "_bf_direction" in node:
-		return
-	if not _single_process_game():
-		return
-	_attach_building(node, node.get_meta("bp_tool"), node.basis.z)
-	if node is Fob:
-		if node.hesco != null:
-			node._bf_offsets = FobDoors.offs(node)
-			node.hesco = _restore_part(node.hesco, _hesco_script.new(node, node.og))
-			var groups = node.get_meta("bp_walls")
-			node.hesco._groups = groups[0]
-			node.hesco._local_boxes = groups[1]
-		elif node.dug != null:
-			node.dug = _restore_part(node.dug, _fortification.new(node))
-
-func _restore_part(part, replacement):
-	for prop in part.get_property_list():
-		if (prop.usage & PROPERTY_USAGE_SCRIPT_VARIABLE) and not (prop.usage & PROPERTY_USAGE_READ_ONLY):
-			replacement.set(prop.name, part.get(prop.name))
-	return replacement
-
-func _restore_unit(node) -> void:
-	if not is_instance_valid(node) or not node.has_meta("bp_rotation") or not _single_process_game():
-		return
-	if node is Vehicle and node.factory_departing() and not node.has_method("_bf_align"):
-		_extensions.attach(node, _facility.VEHICLE_EXIT)
-	elif node is TankPit and not node.has_method("_bf_opening"):
-		var script = _extensions.persistent_script("buildings/pit.gd")
-		_extensions.install(node, script)
-		node._bf_yaw = node.rotation.y
-		node._bf_slice = _collision.solid_boxes
-		node._bf_cuts.assign(node.get_meta("bp_rotation"))
-		node.set_meta("bp_rotation", node._bf_cuts)
-
-func _attach_building(node: Node, tool: int, axis: Vector3) -> void:
+func _attach_building(node: Node, tool: int, axis: Vector3) -> bool:
 	var is_base := node is Fob
 	var methods: String = _facility.FACING_STATE + (_fortification.FOB_SETUP if is_base else _facility.FACILITY_SETUP)
 	if tool == Tool.FACTORY:
@@ -281,7 +255,7 @@ func _attach_building(node: Node, tool: int, axis: Vector3) -> void:
 	elif tool == Tool.HELIPAD:
 		methods += _vanilla_fixes.HELIPAD_MARK
 	if _extensions.attach(node, methods) == null:
-		return
+		return false
 	if is_base:
 		node.set("_bf_slice", _collision.solid_boxes)
 		node.set("_bf_overlap", _collision.building_overlap)
@@ -292,6 +266,7 @@ func _attach_building(node: Node, tool: int, axis: Vector3) -> void:
 		node.set("_bf_lane_test", _collision.building_overlap)
 	node.set("_bf_direction", axis)
 	node.set_meta("bp_tool", tool)
+	return true
 
 func _register_vehicle(factory: Facility, unit: Vehicle) -> void:
 	if _extensions.attach(unit, _facility.VEHICLE_EXIT) == null:

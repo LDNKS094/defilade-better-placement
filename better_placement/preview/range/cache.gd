@@ -7,7 +7,7 @@ const FOLLOW := [Tool.OUTPOST, Tool.FOB, Tool.TANKPIT]
 const QUICK := [Tool.MINE, Tool.CWALL, Tool.HMG, Tool.WIRE, Tool.TANKTRAP]
 
 var states := {}
-var warmed := {}
+var answers := {}
 var links := {}
 var selected := 0
 var _pending: Array
@@ -15,18 +15,22 @@ var _world: int
 var _facilities := {}
 var _posts := {}
 var _obstacles: int
-var _stake_free: bool
-var _cap: bool
+var stake_free: bool
+var at_cap: bool
 var _main: bool
 var _team: int
+
+# Arena retains dead boxes. Both removal and reshape increment shape_changes.
+func obstacle_key(arena: Arena) -> int:
+	return hash([arena.boxes.size(), arena.shape_changes])
 
 func capture(c: CommandLayer, tool := -1) -> void:
 	var g = c.game
 	var net = g.supply
 	var tr: TrenchNet = g.trench
 	_team = c.team
-	_stake_free = net.stake_free()
-	_cap = net.at_base_cap(_team)
+	stake_free = net.stake_free()
+	at_cap = net.at_base_cap(_team)
 	_main = HescoFob.main_now() or net.hq_due_now(_team)
 	# Ignore unrelated work orders such as mines. Track dug geometry itself.
 	var context := [_team, tr.cells.keys(), tr.carves, tr.holes, net.ally_force(_team)]
@@ -41,7 +45,7 @@ func capture(c: CommandLayer, tool := -1) -> void:
 	if g.arena.plan != null:
 		context.append(g.arena.plan.roads.hash())
 	_world = hash(context)
-	_obstacles = g.arena.boxes.size()
+	_obstacles = obstacle_key(g.arena)
 	_facilities = {}
 	for f: Facility in net.facilities:
 		if is_instance_valid(f):
@@ -73,16 +77,7 @@ func _collect_links(c: CommandLayer) -> void:
 			var p: Vector3 = f.global_position
 			links[f.get_instance_id()] = Vector4(p.x, p.z, OutpostLink.nearest_m(f), OutpostLink.reach(f))
 
-func outpost_clear(c: CommandLayer, at: Vector3) -> bool:
-	var ui = c.op_place()
-	var p: Vector3 = ui.snap(at)
-	# Explicit links and ruins have their own native eligibility rules.
-	if ui.picked() == null and Outpost.ruin_at(c.game, at, c.team) == null:
-		if not _reachable(p) or OutpostLink.pit_blocked(c.game, p):
-			return false
-	return ui.why(p) in ["", "NOT ENOUGH SUPPLY"]
-
-func _reachable(at: Vector3) -> bool:
+func reachable(at: Vector3) -> bool:
 	for id in links:
 		var ring: Vector4 = links[id]
 		var d := Vector2(ring.x - at.x, ring.y - at.z).length()
@@ -98,7 +93,7 @@ func key(tool: int) -> int:
 	if tool != Tool.OUTPOST:
 		context.append(_posts)
 	if tool == Tool.FOB:
-		context.append_array([_stake_free, _cap, _main])
+		context.append_array([stake_free, at_cap, _main])
 	if tool == Tool.OUTPOST:
 		context.append(selected)
 		upstream = links
@@ -150,34 +145,7 @@ func _affected(item: Array, tool: int) -> Rect2:
 		area = area.merge(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(lane + extra))
 	return area
 
-func next_tool(c: CommandLayer, centre: Vector2, men: PackedVector2Array) -> int:
-	capture(c)
-	for tool in BASE + FOLLOW:
-		if not c.tool_available(tool):
-			continue
-		if tool == Tool.OUTPOST and (links.is_empty() or selected != 0):
-			continue
-		if tool == Tool.FOB and _cap:
-			continue
-		var slot := Vector2i(tool, c.team)
-		if warmed.get(slot) != signature(tool, key(tool), centre, men):
-			return tool
-	return -1
-
-func signature(tool: int, stamp: int, centre: Vector2, men: PackedVector2Array) -> int:
-	if tool == Tool.FOB and not _stake_free:
-		return hash([stamp, men])
-	if tool in [Tool.FOB, Tool.TANKPIT]:
-		return hash([stamp, centre])
-	return stamp
-
-func warm_regions(tool: int, centre: Vector2, radius: float) -> Array[Vector3]:
-	var regions: Array[Vector3] = []
-	if tool == Tool.OUTPOST:
-		for ring: Vector4 in links.values():
-			regions.append(Vector3(ring.x, ring.y, ring.w))
-		regions.sort_custom(func(a, b):
-			return centre.distance_squared_to(Vector2(a.x, a.y)) < centre.distance_squared_to(Vector2(b.x, b.y)))
-	elif tool == Tool.TANKPIT or (tool == Tool.FOB and _stake_free):
-		regions.append(Vector3(centre.x, centre.y, radius))
-	return regions
+# Coarse painted pixels are provisional. Keep only exact answers across tools.
+func save(slot: Vector2i, stamp: int, asked: PackedByteArray, coverage) -> void:
+	if slot.x >= 0 and slot.x not in QUICK:
+		answers[slot] = [stamp, asked.duplicate(), coverage]

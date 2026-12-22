@@ -41,6 +41,7 @@ func combinations():
 		check(c.get("_bf_placement") == bp, "command %d" % bits)
 		for pair in [["_bf_oblique_pit",1],["_bf_clear_models",2],["_bf_grid_clear",6]]:
 			check(c.has_method(pair[0]) == bool(bits & pair[1]), "%d %s" % [bits,pair[0]])
+		check(c._bf_free_rotation == bool(bits & 1), "rotation flag %d" % bits)
 		check(("_bf_sampling" in c) == bool(bits & 4), "range %d" % bits)
 		c.free()
 	print("PROBE checked 8 command configurations")
@@ -49,11 +50,14 @@ func paused_range(c):
 	c.build_mode = true
 	var b = c.build_mask
 	get_tree().paused = true
+	b._scheduler.finish(false)
 	for tool in [Tool.FACTORY, Tool.MINE]:
+		b._ranges.answers.erase(Vector2i(tool, c.team))
+		var before = b.asked
 		c.tool = tool
 		b.tick(0.016)
-		print("PROBE paused tool=", tool, " samples=", b.asked)
-		check(b._active and b._tool == tool and b.asked > 0, "paused samples " + str(tool))
+		print("PROBE paused tool=", tool, " samples=", b.asked - before)
+		check(b._active and b._tool == tool and b.asked > before, "paused samples " + str(tool))
 		check(c._bf_sampling == null, "sampling context leaked")
 		check(not g.has_meta("bp_facility_turn") and not g.has_meta("bp_mask_buildings"), "facility scope leaked")
 	get_tree().paused = false
@@ -87,7 +91,7 @@ func range_cache(c):
 	b.tick(0.016)
 	finish_mask(b)
 	check(not b._mat.get_shader_parameter("bp_factory"), "factory tint leaked")
-	check(not b._answers.has(Vector2i(Tool.MINE, c.team)), "quick tool retained")
+	check(not b._ranges.answers.has(Vector2i(Tool.MINE, c.team)), "quick tool retained")
 	var start = b.asked
 	c.tool = Tool.FACTORY
 	b.tick(0.016)
@@ -146,6 +150,34 @@ func range_cache(c):
 	finish_mask(b)
 	check(moved > start and moved - start < 1000 and b.asked == moved and b._px == pixels, "cursor cache")
 	bp._tool = -1
+	c.build_mode = false
+	b.tick(0.016)
+
+func obstacle_removal(c):
+	var b = c.build_mask
+	c.build_mode = true
+	c.tool = Tool.TANKPIT
+	b.tick(0.31)
+	# Fixed region avoids relying on the offscreen test window's pointer.
+	var centre = Vector2(320, 0)
+	b._cursor = centre
+	b._new_round(false)
+	finish_mask(b)
+	var cell = b._asked.find(2)
+	if cell < 0:
+		check(false, "no open pit cell")
+		return
+	var pos = b._origin + (Vector2(cell % b._n, cell / b._n) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+	var id = g.arena.add_box(Vector3(pos.x, 0, pos.y), Vector3(3, 2, 3), null,
+			{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
+	for expected in [1, 2]:
+		if expected == 2:
+			g.arena.remove_box(id)
+		b.tick(0.31)
+		b._cursor = centre
+		b._move_region(b._disc())
+		finish_mask(b)
+		check(b._asked[cell] == expected, "pit cache after obstacle change")
 	c.build_mode = false
 	b.tick(0.016)
 
@@ -260,6 +292,7 @@ func base_exits():
 		supply.fobs.append(f)
 		f.on_cell_built(Vector2i.ZERO)
 		if not post:
+			compare_facility_samples(g.command)
 			outpost_range(g.command, f)
 		var head = OutpostLink.heads(f)[0]
 		if post:
@@ -280,13 +313,32 @@ func base_exits():
 		check(not f._bf_spacing(Rect2(centre + Vector2.ONE*h*0.9, Vector2.ONE*0.1), 0), "old corner")
 	bp._tool = -1
 
+func compare_facility_samples(c):
+	var b = c.build_mask
+	for t in [Tool.BARRACKS, Tool.MEDIC_TENT]:
+		c.build_mode = true
+		c.tool = t
+		b.tick(0.31)
+		b._new_round(false)
+		finish_mask(b)
+		var expected = b._px.duplicate()
+		c.build_mode = false
+		c.tool = Tool.MINE
+		b._new_round(false)
+		for i in 200:
+			if not b._walking: break
+			b._sample_step(true)
+		check(not b._walking and b._px == expected, "facility samples depend on player tool")
+	c.build_mode = false
+	b.tick(0.016)
+
 func outpost_range(c, f):
 	var b = c.build_mask
 	c.build_mode = true
 	c.tool = Tool.OUTPOST
 	b.tick(0.31)
 	var near = f.global_position + Vector3(0, 0, -60)
-	check(b._ranges._reachable(near), "missing outpost parent")
+	check(b._ranges.reachable(near), "missing outpost parent")
 	c._op_base = f
 	b.tick(0.016)
 	check(b._ranges.selected == f.get_instance_id(), "manual parent selection")
@@ -296,7 +348,7 @@ func outpost_range(c, f):
 	for dz in range(-40, 41, 4):
 		var at = near + Vector3(0, 0, dz)
 		var expected = c._area_error(c.op_place().snap(at)) in ["", "NOT ENOUGH SUPPLY"]
-		check(b._bf_sample(at) == expected, "outpost prefilter")
+		check(b._sampling.query(b, at) == expected, "outpost prefilter")
 	c.build_mode = false
 	b.tick(0.016)
 
@@ -313,4 +365,5 @@ func probe():
 		facility_checks()
 		factory()
 		base_exits()
+		obstacle_removal(g.command)
 	return ", ".join(failures)

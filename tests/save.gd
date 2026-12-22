@@ -1,3 +1,5 @@
+const FOUR_WAY = "user://test-four-way"
+
 func probe():
 	var file := "user://bp-test.bin"
 	if FileAccess.file_exists(file):
@@ -35,6 +37,8 @@ func probe():
 				mask.idle_step(true)
 			if mask.due() or mask.asked == 0 or mask._angles.values.count(0) == mask._n * mask._n:
 				return "Factory range missing after load"
+			if FileAccess.file_exists(FOUR_WAY) and mask._angles.first_count != 4:
+				return "Wrong factory coverage after four-way load"
 			print("PROBE restored factory ", saved.at)
 			return ""
 		return "Factory missing after load"
@@ -89,9 +93,10 @@ func probe():
 		var pt = place + Vector3(12 * (i % 10 - 5), 0, -48 - 12 * (i / 10))
 		if bp._pit.check_site(c, pt, yaw, bp._collision.solid_boxes) == "":
 			pit = bp._pit.new().place(g, c.team, pt, yaw, bp._collision.solid_boxes)
-			pit.finish_now()
+			if not FileAccess.file_exists(FOUR_WAY): pit.finish_now()
 			break
-	if not pit or pit._bf_cuts.is_empty(): return "No finished pit"
+	if not pit: return "No pit"
+	if not FileAccess.file_exists(FOUR_WAY) and pit._bf_cuts.is_empty(): return "No finished pit"
 
 	# Exercise both native component types without depending on faction purchase limits.
 	var groups = 0
@@ -156,6 +161,15 @@ func check_pit(saved):
 	for pit in g.pits:
 		if not pit.global_position.is_equal_approx(saved.pit): continue
 		if not is_equal_approx(pit.rotation.y, PI / 4): return "Pit facing changed"
+		if FileAccess.file_exists(FOUR_WAY):
+			if g.command._bf_free_rotation or g.command.has_method("_bf_oblique_pit"):
+				return "Free placement enabled after four-way load"
+			if pit.built or not g.map.has_method("_bf_solid"):
+				return "Unfinished pit or geometry missing after load"
+			pit.finish_now()
+			if not pit.built or pit._boxes.is_empty() or pit.carve_pieces().is_empty():
+				return "Restored oblique pit did not finish"
+			return ""
 		var cuts = pit.carve_pieces().duplicate()
 		if cuts.size() != saved.cuts: return "Pit opening changed"
 		for cut in cuts:
