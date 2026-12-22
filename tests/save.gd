@@ -4,12 +4,22 @@ func probe():
 	var file := "user://bp-test.bin"
 	if FileAccess.file_exists(file):
 		var saved = FileAccess.open(file, FileAccess.READ).get_var()
+		var default_free = g.command._bf_free_rotation
 		var problem = await SaveGame.load_game(g, saved.id)
 		if problem != "":
 			return problem
 		await wait_frames(700)
 		if not is_instance_valid(g.command.get("_bf_placement")):
 			return "Placement command missing after load"
+		var mode = g.command._bf_free_rotation
+		if mode != saved.free or g.get_meta("bp_free_rotation") != mode:
+			return "Saved rotation mode changed"
+		if g.command._bf_placement._api.get_setting("free_rotation") != default_free:
+			return "Loading changed MCM"
+		if g.command.has_method("_bf_oblique_pit") != mode or g.map.has_method("_bf_solid") != mode or g.cover.has_method("_bf_hits") != mode:
+			return "World and command modes differ"
+		if g.command.has_method("_bf_clear_models"): return "Model setting restored from save"
+		print("PROBE MCM ", default_free, " saved ", saved.free, " active ", mode)
 		if g.supply.facilities.size() != saved.count:
 			return "Facility count changed after load"
 		for building in g.supply.facilities:
@@ -45,8 +55,8 @@ func probe():
 				mask.idle_step(true)
 			if mask.due() or mask.asked == 0 or mask._angles.values.count(0) == mask._n * mask._n:
 				return "Factory range missing after load"
-			if FileAccess.file_exists(FOUR_WAY) and mask._angles.first_count != 4:
-				return "Wrong factory coverage after four-way load"
+			if mask._angles.first_count != (16 if mode else 4):
+				return "Wrong factory coverage after load"
 			print("PROBE restored factory ", saved.at)
 			return ""
 		return "Factory missing after load"
@@ -137,14 +147,17 @@ func probe():
 
 func save_factory(file, fac, data):
 	var blocks = factory_blocks(fac)
-	if blocks <= 0: return "Missing factory navigation before save"
+	var free = g.command._bf_free_rotation
+	if free and blocks <= 0: return "Missing factory navigation before save"
+	if not free and (blocks != 0 or not fac._boxes.any(func(b): return b.walk)):
+		return "Four-way factory lacks native navigation"
 	var id = SaveStore.new_slot_id()
 	var result = await SaveGame.save_now(g, id, "Better Placement")
 	if not result.ok:
 		return "Save failed"
 	var out = FileAccess.open(file, FileAccess.WRITE)
 	data.merge({"id": id, "count": g.supply.facilities.size(), "at": fac.global_position,
-			"blocks": blocks, "yaw": fac.rotation.y, "gate": fac.vehicle_exit_point()})
+			"blocks": blocks, "free": free, "yaw": fac.rotation.y, "gate": fac.vehicle_exit_point()})
 	out.store_var(data)
 	out.close()
 	print("PROBE saved factory ", fac.global_position)
@@ -188,8 +201,6 @@ func check_pit(saved):
 		if not pit.global_position.is_equal_approx(saved.pit): continue
 		if not is_equal_approx(pit.rotation.y, PI / 4): return "Pit facing changed"
 		if FileAccess.file_exists(FOUR_WAY):
-			if g.command._bf_free_rotation or g.command.has_method("_bf_oblique_pit"):
-				return "Free placement enabled after four-way load"
 			if pit.built or not g.map.has_method("_bf_solid"):
 				return "Unfinished pit or geometry missing after load"
 			pit.finish_now()

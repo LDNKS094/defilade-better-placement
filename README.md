@@ -34,7 +34,11 @@ Adds building rotation, translucent model previews and a placement range indicat
 
 ## Settings
 
-Open **Better Placement** in the mod configuration menu (MCM). **All settings take effect in the next match.**
+Open **Better Placement** in the mod configuration menu (MCM).
+
+- New matches use your current rotation setting. Saved matches keep their rotation mode. Saves without a recorded mode use your current setting.
+- Model previews and placement range use your current settings when starting or loading a match. Changing these settings requires no game restart.
+- Keep the mod enabled when loading a saved match. Removing it can leave buildings facing the right way while vehicle exits and pathfinding obstacles no longer line up.
 
 | Setting | Default | Effect |
 | --- | --- | --- |

@@ -1,7 +1,7 @@
 extends RefCounted
 
 const ROTATION := "Free rotation"
-const ROTATION_HELP := "Hold Ctrl while dragging to rotate freely. Release Ctrl to snap to four directions."
+const ROTATION_HELP := "Hold Ctrl while dragging to rotate freely. Saved matches keep their rotation mode."
 const MODELS := "Model previews"
 const MODELS_HELP := "Preview buildings as translucent models during placement."
 const RANGE_LABEL := "Placement range"
@@ -9,7 +9,7 @@ const RANGE_HELP := "Show buildable areas within 40 m of the cursor."
 
 const ZH_CN := {
 	ROTATION: "自由旋转",
-	ROTATION_HELP: "拖动时按住 Ctrl 自由旋转，松开 Ctrl 恢复四向吸附。",
+	ROTATION_HELP: "拖动时按住 Ctrl 自由旋转。读档沿用存档的旋转模式。",
 	MODELS: "真实模型预览",
 	MODELS_HELP: "放置时显示建筑的半透明模型。",
 	RANGE_LABEL: "放置范围预览",

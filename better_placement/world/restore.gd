@@ -1,43 +1,28 @@
 extends RefCounted
 
-# SaveWorld restores metadata after adding each node to the scene.
+# SaveGame exposes the pending world before building the map and command layer.
+# SaveGraph restores the game node's metadata later, including on an unmarked save.
+const MODE := "bp_free_rotation"
+
 var _bp: Node
 
 func _init(placement: Node) -> void:
 	_bp = placement
 
-# SaveWorld restores _bf_roots itself when the map already has the extension.
-# With free rotation off, recover the original root dictionaries once per loaded map.
-var _checked_map_id := 0
-
-func _world(game: Node, required := true) -> bool:
-	if not game.map.has_method("_bf_solid"):
-		var roots: Array[Dictionary] = []
-		if _checked_map_id != game.map.get_instance_id():
-			for box: Dictionary in game.arena.boxes:
-				if box.has("_bf_rects") and not box.dead:
-					roots.append(box)
-			_checked_map_id = game.map.get_instance_id()
-		if not required and roots.is_empty():
-			return true
-		if not _bp._attach_geometry(game.map):
-			return false
-		game.map._bf_roots = roots
-	if not ("_bf_trench" in game.trench) and not _bp._attach_geometry(game.trench):
-		return false
-	if not game.cover.has_method("_bf_hits"):
-		if not _bp._attach_geometry(game.cover):
-			return false
-		game.cover._bf_boxes = game.arena.boxes
-	return true
+func free_rotation() -> bool:
+	var setting: bool = _bp._api.get_setting("free_rotation", false)
+	if SaveGame.pending.is_empty():
+		return setting
+	var world: Dictionary = SaveGame.pending.world
+	var record: Dictionary = world.objs[world.game]
+	var metadata: Dictionary = record.get_or_add("m", {})
+	return metadata.get_or_add(MODE, setting)
 
 # A cancelled placement can free the node before deferred argument conversion.
 func building(node) -> void:
 	if not is_instance_valid(node) or not node.has_meta("bp_tool") or "_bf_direction" in node:
 		return
 	if not _bp._single_process_game():
-		return
-	if not _world(node.game, _bp._checks._oblique(node)):
 		return
 	if not _bp._attach_building(node, node.get_meta("bp_tool"), node.basis.z):
 		return
@@ -64,7 +49,7 @@ func unit(node) -> void:
 		_bp._extensions.attach(node, _bp._facility.VEHICLE_EXIT)
 	elif node is TankPit and not node.has_method("_bf_opening"):
 		var script = _bp._extensions.persistent_script("buildings/pit.gd")
-		if not _world(node.game) or _bp._extensions.install(node, script) == null:
+		if _bp._extensions.install(node, script) == null:
 			return
 		node._bf_yaw = node.rotation.y
 		node._bf_slice = _bp._collision.solid_boxes

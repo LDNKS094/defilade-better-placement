@@ -65,6 +65,7 @@ func _on_layer_added(node: Node) -> void:
 		if not _single_process_game():
 			return
 		_attach_command(node)
+		_api.get_game().set_meta(_restore.MODE, node.get("_bf_free_rotation"))
 	elif node is TankPit or node is Vehicle:
 		_restore.unit.call_deferred(node)
 	elif (node is Facility or node is Fob) and node.get_parent() is SupplyNet:
@@ -82,7 +83,7 @@ func _attach_command(command: CommandLayer) -> void:
 	var models: bool = _api.get_setting("building_ghost", true)
 	var ranges: bool = _api.get_setting("placement_range", true)
 	var extra := ""
-	var free_rotation: bool = _api.get_setting("free_rotation", false)
+	var free_rotation: bool = _restore.free_rotation()
 	if free_rotation:
 		_pit = _extensions.persistent_script("buildings/pit.gd")
 		extra += _pit.COMMAND
@@ -105,7 +106,7 @@ func _attach_world(node: Node) -> void:
 		if not _preview.is_outline(node):
 			_extensions.attach_script(node, "buildings/construction.gd")
 	elif node is CoverSystem or node is TacticalMap or node is TrenchNet:
-		if _api.get_setting("free_rotation", false):
+		if _restore.free_rotation():
 			_attach_geometry(node)
 	elif node is SupplyNet:
 		if _extensions.attach_script(node, "world/roads.gd") != null:

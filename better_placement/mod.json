@@ -3,7 +3,7 @@
   "name": "Better Placement",
   "version": "0.2.0",
   "author": "LDNKS094",
-  "description": "Rotate buildings in four directions and preview models and buildable areas. All settings take effect in the next match.",
+  "description": "Rotate buildings in four directions and preview models and buildable areas. Rotation defaults apply to new matches. Previews use current settings when starting or loading a match.",
   "entry": "main.gd",
   "depends": []
 }

@@ -35,8 +35,8 @@ function main(args) {
   if (args.includes('--static')) return;
   const keep = args.includes('--keep');
   const factoryOnly = args.includes('--save-factory');
-  const fourWay = factoryOnly || args.includes('--save-four-way');
-  const save = fourWay || args.includes('--save');
+  const fourWay = args.includes('--save-four-way');
+  const save = factoryOnly || fourWay || args.includes('--save');
   const probe = save ? 'save.gd' : args.includes('--angles') ? 'angles.gd' : 'placement.gd';
   const body = read(path.join(__dirname, probe));
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
@@ -67,7 +67,8 @@ function main(args) {
   write(local('mods/ai_test/main.gd'), fixture + '\n' + body);
   for (const phase of save ? ['save', 'restore'] : ['test']) {
     write(path.join(profile,'defiladese_config.json'),JSON.stringify({mod_settings:{better_placement:{
-      free_rotation: !(fourWay && phase === 'restore'), building_ghost:true, placement_range:true
+      free_rotation: factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
+      building_ghost:phase !== 'restore', placement_range:true
     }}}));
     const log = local(phase + '.log');
     const run = cp.spawnSync(local('Defilade.exe'), [

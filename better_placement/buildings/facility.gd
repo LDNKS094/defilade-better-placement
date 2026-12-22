@@ -9,9 +9,7 @@ func _bf_begin_setup() -> void:
 # In four-way games the native box already handles physics, navigation and cover.
 func _bf_add_solid(at: Vector3, turn: Basis, size: Vector3, step: float,
 		opts: Dictionary, add: Callable = Callable()) -> Array[int]:
-	# A restored map can support oblique buildings with free placement disabled.
-	var oblique := not is_zero_approx(turn.z.x) and not is_zero_approx(turn.z.z)
-	if game.command._bf_free_rotation or oblique:
+	if game.command._bf_free_rotation:
 		return game.map._bf_solid(game.arena, at, turn, size, step, opts, null, add)
 	if absf(turn.z.x) > 0.5:
 		size = Vector3(size.z, size.y, size.x)

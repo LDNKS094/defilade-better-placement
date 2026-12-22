@@ -1,7 +1,5 @@
 extends TrenchNet
 
-var _bf_trench := true
-
 func nav_blocks() -> Array:
 	var blocks := super.nav_blocks()
 	game.map._bf_append_blocks(blocks)
