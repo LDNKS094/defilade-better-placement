@@ -25,8 +25,16 @@ func probe():
 			var hook = building.get("_bf_register")
 			if building.get_parent() != g.supply or not hook is Callable or not hook.is_valid():
 				return "Factory departure hook missing"
-			for check in [check_world(saved), check_pit(saved)]:
-				if check != "": return check
+			var nav = factory_blocks(building)
+			if nav != saved.blocks: return "Factory navigation changed: %s -> %s" % [saved.blocks, nav]
+			if saved.has("pit"):
+				for check in [check_world(saved), check_pit(saved)]:
+					if check != "": return check
+			else:
+				var ids = building._bf_add_solid(saved.at, building.global_basis, Vector3.ONE, 0.6,
+						{"walk": true, "dress": false, "slots": false, "body": false})
+				if ids.size() != 1 or not g.arena.boxes[ids[0]].walk: return "New four-way box lost native navigation"
+				g.arena.remove_box(ids[0])
 			var cmd = g.command
 			cmd.build_mode = true
 			cmd.tool = CommandLayer.Tool.FACTORY
@@ -86,6 +94,9 @@ func probe():
 	if not is_equal_approx(fac.rotation.y, PI / 2):
 		return "Rotated factory setup failed"
 	await wait_frames(12)
+	if FileAccess.file_exists("user://test-factory-only"):
+		fac.on_cell_built(Vector2i.ZERO)
+		return await save_factory(file, fac, {})
 	var yaw = PI / 4
 	var axis = Basis(Vector3.UP, yaw).z
 	var pit
@@ -121,17 +132,32 @@ func probe():
 		if v.factory_departing() and v.has_method("_bf_align"):
 			departing = str(v.name)
 	if departing.is_empty(): return "No departing vehicle"
+	return await save_factory(file, fac, {"groups": groups, "pit": pit.global_position,
+			"cuts": pit._bf_cuts.size(), "unit": departing})
+
+func save_factory(file, fac, data):
+	var blocks = factory_blocks(fac)
+	if blocks <= 0: return "Missing factory navigation before save"
 	var id = SaveStore.new_slot_id()
 	var result = await SaveGame.save_now(g, id, "Better Placement")
 	if not result.ok:
 		return "Save failed"
 	var out = FileAccess.open(file, FileAccess.WRITE)
-	out.store_var({"id": id, "count": s.facilities.size(), "at": fac.global_position,
-		"groups": groups, "pit": pit.global_position, "cuts": pit._bf_cuts.size(), "unit": departing,
-		"yaw": fac.rotation.y, "gate": fac.vehicle_exit_point()})
+	data.merge({"id": id, "count": g.supply.facilities.size(), "at": fac.global_position,
+			"blocks": blocks, "yaw": fac.rotation.y, "gate": fac.vehicle_exit_point()})
+	out.store_var(data)
 	out.close()
 	print("PROBE saved factory ", fac.global_position)
 	return ""
+
+func factory_blocks(fac):
+	var count = 0
+	var blocks = g.trench.nav_blocks()
+	for box in fac._boxes:
+		if not box.has("_bf_rects"): continue
+		if blocks.count(box._bf_part) != 1: return -1
+		count += 1
+	return count
 
 func check_world(saved):
 	for post in [false, true]:

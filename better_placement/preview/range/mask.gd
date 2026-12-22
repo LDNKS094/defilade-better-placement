@@ -211,7 +211,7 @@ func idle_step(paused := false) -> bool:
 	if _tool != Tool.FACTORY and not _cursor.is_finite():
 		return super.idle_step(paused)
 	# Input can switch tools between tick() and the game's idle work.
-	if not command.build_mode or command.tool != _tool or not is_instance_valid(command._bf_placement):
+	if not command.build_mode or command.tool != _tool or command.team != _team or not is_instance_valid(command._bf_placement):
 		return false
 	return _sample_step(paused)
 

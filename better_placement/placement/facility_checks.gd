@@ -37,8 +37,10 @@ func _restart_walk() -> void:
 func idle_step(paused := false) -> bool:
 	if not _walking or _bf_facility() < 0:
 		return super.idle_step(paused)
-	if command.tool != _tool and not ("_bf_sampling" in command and command._bf_sampling == self):
-		return super.idle_step(paused)
+	# A scheduled sample owns its tool. Never advance a stale foreground scan.
+	if not ("_bf_sampling" in command and command._bf_sampling == self):
+		if not command.build_mode or command.tool != _tool or command.team != _team:
+			return false
 	game.set_meta("bp_mask_buildings", _bf_near_buildings)
 	var checks = command._bf_placement._checks
 	var scoped: bool = checks.begin_sample(game, _tool) if "_bf_sampling" in command else checks.begin(command)

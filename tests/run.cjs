@@ -34,7 +34,8 @@ function main(args) {
   checkFiles(game);
   if (args.includes('--static')) return;
   const keep = args.includes('--keep');
-  const fourWay = args.includes('--save-four-way');
+  const factoryOnly = args.includes('--save-factory');
+  const fourWay = factoryOnly || args.includes('--save-four-way');
   const save = fourWay || args.includes('--save');
   const probe = save ? 'save.gd' : args.includes('--angles') ? 'angles.gd' : 'placement.gd';
   const body = read(path.join(__dirname, probe));
@@ -58,6 +59,7 @@ function main(args) {
   const profile = local('Godot/app_userdata/Defilade');
   fs.mkdirSync(profile,{recursive:true});
   if (fourWay) write(path.join(profile, 'test-four-way'), '1');
+  if (factoryOnly) write(path.join(profile, 'test-factory-only'), '1');
   fs.mkdirSync(local('mods/ai_test'), {recursive: true});
   write(local('mods/ai_test/mod.json'), JSON.stringify({
     id: 'ai_test', name: 'Local fixture', version: '1', priority: 999, entry: 'main.gd'

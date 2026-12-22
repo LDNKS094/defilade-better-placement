@@ -126,6 +126,10 @@ func changes(slot: Vector2i) -> Array[Rect2]:
 
 func _affected(item: Array, tool: int) -> Rect2:
 	var rect: Rect2 = item[0]
+	# Lane checks can use the turned footprint. Other queries still use the native rect.
+	var axis: Vector3 = item[2].basis.z
+	var rotated := Transform2D(Vector2(axis.z, -axis.x), Vector2(axis.x, axis.z), rect.get_center())
+	rect = rect.merge(rotated * Rect2(-rect.size * 0.5, rect.size))
 	var lane := Facility.exit_lane(Vector3.ZERO).end.length()
 	var reach := lane
 	if tool in BASE:

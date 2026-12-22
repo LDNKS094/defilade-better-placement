@@ -47,10 +47,13 @@ func combinations():
 	print("PROBE checked 8 command configurations")
 
 func paused_range(c):
-	c.build_mode = true
+	c.build_mode = false
 	var b = c.build_mask
+	if b._scheduler.tool < 0: b._scheduler.tool = Tool.FOB
 	get_tree().paused = true
-	b._scheduler.finish(false)
+	b.tick(0.016)
+	check(not b._scheduler.started and b._scheduler.tool == -1, "paused takeover")
+	c.build_mode = true
 	for tool in [Tool.FACTORY, Tool.MINE]:
 		b._ranges.answers.erase(Vector2i(tool, c.team))
 		var before = b.asked
@@ -81,6 +84,13 @@ func range_cache(c):
 	var b = c.build_mask
 	c.tool = Tool.FACTORY
 	b.tick(0.016)
+	finish_mask(b)
+	var prior = b.asked
+	b._new_round(false)
+	c.team ^= 1
+	b.idle_step(true)
+	c.team ^= 1
+	check(b.asked == prior, "stale factory sample after team switch")
 	finish_mask(b)
 	var initial = b._px.duplicate()
 	var ratios = b._angles.values.duplicate()
@@ -125,6 +135,8 @@ func range_cache(c):
 	check_full_scan(b)
 	c.tool = Tool.BARRACKS
 	b.tick(0.016)
+	fac.set_meta("bp_tool", Tool.BARRACKS)
+	fac.rotation.y = PI / 4
 	fac.global_position.x -= 60.0
 	c.tool = Tool.FACTORY
 	b.tick(0.016)
@@ -325,6 +337,9 @@ func compare_facility_samples(c):
 		c.build_mode = false
 		c.tool = Tool.MINE
 		b._new_round(false)
+		var before = b.asked
+		b.idle_step(true)
+		check(b.asked == before, "stale facility sample after input switch")
 		for i in 200:
 			if not b._walking: break
 			b._sample_step(true)

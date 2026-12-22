@@ -6,10 +6,23 @@ var _bp: Node
 func _init(placement: Node) -> void:
 	_bp = placement
 
-# The world must support existing oblique structures even in a four-way game.
-func _world(game: Node) -> bool:
-	if not game.map.has_method("_bf_solid") and not _bp._attach_geometry(game.map):
-		return false
+# SaveWorld restores _bf_roots itself when the map already has the extension.
+# With free rotation off, recover the original root dictionaries once per loaded map.
+var _checked_map_id := 0
+
+func _world(game: Node, required := true) -> bool:
+	if not game.map.has_method("_bf_solid"):
+		var roots: Array[Dictionary] = []
+		if _checked_map_id != game.map.get_instance_id():
+			for box: Dictionary in game.arena.boxes:
+				if box.has("_bf_rects") and not box.dead:
+					roots.append(box)
+			_checked_map_id = game.map.get_instance_id()
+		if not required and roots.is_empty():
+			return true
+		if not _bp._attach_geometry(game.map):
+			return false
+		game.map._bf_roots = roots
 	if not ("_bf_trench" in game.trench) and not _bp._attach_geometry(game.trench):
 		return false
 	if not game.cover.has_method("_bf_hits"):
@@ -24,7 +37,7 @@ func building(node) -> void:
 		return
 	if not _bp._single_process_game():
 		return
-	if _bp._checks._oblique(node) and not _world(node.game):
+	if not _world(node.game, _bp._checks._oblique(node)):
 		return
 	if not _bp._attach_building(node, node.get_meta("bp_tool"), node.basis.z):
 		return
