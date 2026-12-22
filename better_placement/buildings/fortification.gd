@@ -18,6 +18,21 @@ var _bf_bunker: GDScript
 var _bf_hesco: GDScript
 var _bf_offsets: Array[Vector3] = []
 
+var _bf_overlap: Callable
+
+func _bf_spacing(footprint: Rect2, gap: float) -> bool:
+	return _bf_overlap.call(self, footprint, traffic_rect().grow(gap))
+
+# OutpostLink returns [mouth, outward normal, search start, cost].
+func _bf_heads(heads: Array) -> Array:
+	var centre := Vector2(global_position.x, global_position.z)
+	var angle := -global_rotation.y
+	for head: Array in heads:
+		head[0] = centre + (head[0] - centre).rotated(angle)
+		head[1] = head[1].rotated(angle)
+		head[2] = centre + (head[2] - centre).rotated(angle)
+	return heads
+
 var _bf_choices := {}
 var _bf_extra := []
 

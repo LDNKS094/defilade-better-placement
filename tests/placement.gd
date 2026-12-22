@@ -134,6 +134,30 @@ func collision():
 	var outside = centre + turn.x * 4.0
 	check(not boxes.any(func(box): return box.has_point(outside)), "diagonal clearance")
 
+func base_exits():
+	var supply = g.supply
+	for post in [false, true]:
+		var f = Fob.new()
+		f.post = post
+		bp._tool = Tool.BUNKER_FORT if post else Tool.FOB
+		supply.add_child(f)
+		bp._on_added(f, supply, Basis(Vector3.UP, PI/4).z)
+		f.setup(g, supply, g.command.team, Vector3(80 if post else -80, 0, -25))
+		supply.fobs.append(f)
+		f.on_cell_built(Vector2i.ZERO)
+		var head = OutpostLink.heads(f)[0]
+		if post:
+			var tip = f.dug._pieces[4][0][-1]
+			check(head[0].distance_to(tip - head[1]*0.4) < 0.001, "bunker exit")
+		else:
+			var gate = f.to_global(f.hesco.plan.gates[0])
+			check(head[0].distance_to(Vector2(gate.x,gate.z) + head[1]*1.55) < 0.001, "FOB exit")
+		var h = f.traffic_rect().size.x * 0.5
+		var centre = f.traffic_rect().get_center()
+		check(f._bf_spacing(Rect2(centre + Vector2(h*1.2,0), Vector2.ONE*0.1), 0), "rotated tip")
+		check(not f._bf_spacing(Rect2(centre + Vector2.ONE*h*0.9, Vector2.ONE*0.1), 0), "old corner")
+	bp._tool = -1
+
 func probe():
 	bp = g.command.get("_bf_placement")
 	if not is_instance_valid(bp): return "Missing Better Placement command layer"
@@ -144,4 +168,5 @@ func probe():
 		previews(g.command)
 		collision()
 		factory()
+		base_exits()
 	return ", ".join(failures)

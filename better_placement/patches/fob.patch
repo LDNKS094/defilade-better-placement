@@ -1,0 +1,20 @@
+# Hesco gates and dug bunker tips are returned in unrotated world coordinates.
+@id outpost_heads
+@target OutpostLink.heads
+@before return
+@match out
+@expect 5
+@select 2,4
+@replace (f.call("_bf_heads",out) if f.has_method("_bf_heads") else $original)
+
+# Friendly spacing and the unfinished enemy site check.
+@id base_spacing
+@target SupplyNet.placement_error
+@match f.traffic_rect().grow(OWN_BASE_GAP).intersects(footprint)
+@expect 2
+@replace (f.call("_bf_spacing",footprint,OWN_BASE_GAP) if f.has_method("_bf_spacing") else $original)
+
+@id post_spacing
+@target SupplyNet.outpost_error
+@match f.traffic_rect().grow(1.0).intersects(foot)
+@replace (f.call("_bf_spacing",foot,1.0) if f.has_method("_bf_spacing") else $original)

@@ -228,3 +228,21 @@ func _bf_draw_selection(building: Node3D, radius: float, height: float, lines: A
 				green if index == 0 else Color(0.9, 0.92, 0.88, 0.95))
 	if rally != Vector3.INF:
 		_draw_rally_line(camera, door, rally, green, shade)
+
+# The native supply overlay passes a centre and half-size, without the Fob.
+func _dashed_square(im: ImmediateMesh, at: Vector3, h: float, col: Color) -> void:
+	for f: Fob in game.supply.fobs:
+		if not is_instance_valid(f) or f.global_position != at or not f.has_method("_bf_spacing"):
+			continue
+		var corners := [Vector3(-h,0,-h), Vector3(h,0,-h), Vector3(h,0,h), Vector3(-h,0,h)]
+		_line_begin(im)
+		for side in 4:
+			var a := f.to_global(corners[side])
+			var b := f.to_global(corners[(side + 1) % 4])
+			for i in range(0, 8, 2):
+				im.surface_set_color(col)
+				im.surface_add_vertex(a.lerp(b, i / 8.0))
+				im.surface_set_color(col)
+				im.surface_add_vertex(a.lerp(b, (i + 1) / 8.0))
+		return
+	super._dashed_square(im, at, h, col)

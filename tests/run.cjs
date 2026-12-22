@@ -17,6 +17,7 @@ function checkFiles(game) {
   check(manifest.entry);
   check('native/defilade_patch.dll');
   check('patches/factory.patch');
+  check('patches/fob.patch');
   for (const file of files) {
     const source = read(path.join(mod,file));
     for (const [, name] of source.matchAll(/"([\w/]+\.gd)"/g)) check(name);

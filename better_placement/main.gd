@@ -24,12 +24,12 @@ var _lane
 
 func _mod_init(api) -> void:
 	_api = api
-	_lane = api.load_script("placement/factory_lane.gd").new()
 	_extensions = api.load_script("extensions.gd").new(api)
 	_tools = api.load_script("tools.gd")
 	_radar = api.load_script("placement/radar.gd").new()
 	_facility = api.load_script("buildings/facility.gd")
 	_collision = api.load_script("world/collision.gd")
+	_lane = api.load_script("placement/factory_lane.gd").new(_collision)
 	_fortification = _extensions.persistent_script("buildings/fortification.gd")
 	_hesco_script = _extensions.persistent_script("buildings/hesco.gd")
 	_vanilla_fixes = api.load_script("vanilla_fixes.gd")
@@ -280,11 +280,12 @@ func _attach_building(node: Node, tool: int, axis: Vector3) -> void:
 		return
 	if is_base:
 		node.set("_bf_slice", _collision.solid_boxes)
+		node.set("_bf_overlap", _collision.building_overlap)
 		node.set("_bf_bunker", _fortification)
 		node.set("_bf_hesco", _hesco_script)
 	if tool == Tool.FACTORY:
 		node.set("_bf_register", _register_vehicle)
-		node.set("_bf_lane_test", _lane.existing)
+		node.set("_bf_lane_test", _collision.building_overlap)
 	node.set("_bf_direction", axis)
 	node.set_meta("bp_tool", tool)
 
