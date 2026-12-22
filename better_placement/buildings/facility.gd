@@ -61,6 +61,11 @@ func _bf_register_solid(offset: Vector3, dimensions: Vector3) -> void:
 """
 
 const FACTORY_EXIT := """
+var _bf_lane_test: Callable
+
+func _bf_on_lane(obstacle: Rect2, lane: Rect2) -> bool:
+	return _bf_lane_test.call(self, obstacle, lane)
+
 var _bf_register: Callable
 
 func vehicle_exit_point() -> Vector3:

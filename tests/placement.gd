@@ -104,8 +104,9 @@ func factory():
 		var local = f.to_local(exit_at)
 		check(is_equal_approx(local.z,Facility.FAC_D*0.5+7.5), "exit %d" % angle)
 		if angle == 90:
-			var front = Rect2(f.global_position.x+12,f.global_position.z-1,2,2)
-			print("PROBE native rotated lane=",Facility.on_lane(f,front))
+			var front = Rect2(f.global_position.x+18,f.global_position.z-1,2,2)
+			var old = Rect2(f.global_position.x-1,f.global_position.z+18,2,2)
+			check(Facility.on_lane(f,front) and not Facility.on_lane(f,old), "rotated factory lane")
 		var unit = Vehicle.new()
 		g.add_child(unit)
 		unit.game = g

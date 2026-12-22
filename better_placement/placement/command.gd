@@ -14,6 +14,13 @@ func _bf_has_anchor() -> bool:
 	return (_bf_local_input() and _bf_placement._command == self
 		and tool == _bf_placement._tool and _bf_placement._anchor.is_finite())
 
+func ground_error(t: int, at: Vector3, side: int) -> String:
+	if t != Tool.FACTORY or not _bf_has_anchor() or not _bf_placement._lane.begin(self):
+		return super.ground_error(t, at, side)
+	var why := super.ground_error(t, at, side)
+	game.remove_meta("bp_factory_lane")
+	return why
+
 func _area_at() -> Vector3:
 	if tool not in [Tool.TANKPIT, Tool.OUTPOST] and build_mode and not (_dragging and _erasing) and _bf_has_anchor():
 		return _bf_placement._anchor

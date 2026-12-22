@@ -17,6 +17,9 @@ func probe():
 				return "Factory facing changed"
 			if not building.vehicle_exit_point().is_equal_approx(saved.gate):
 				return "Factory exit changed"
+			var front = building.to_global(Vector3(0,0,19))
+			if not Facility.on_lane(building,Rect2(front.x-1,front.z-1,2,2)):
+				return "Factory lane missing after load"
 			var hook = building.get("_bf_register")
 			if building.get_parent() != g.supply or not hook is Callable or not hook.is_valid():
 				return "Factory departure hook missing"
@@ -39,13 +42,34 @@ func probe():
 		if c._area_error(v) == "":
 			place = v
 			break
-	c.build_mode = false
 	if not place.is_finite(): return "no location"
 	bp._tool = c.tool
-	get_tree().node_added.connect(bp._on_added.bind(s, Vector3.RIGHT))
-	var fac = s.build_facility(place, c.team, Facility.Kind.FACTORY)
-	get_tree().node_added.disconnect(bp._on_added)
-	if not fac or not is_equal_approx(fac.rotation.y, PI / 2):
+	bp._anchor = place
+	bp._direction = Vector3.RIGHT
+	# Register only a pad so physics cannot hide a wrong lane check.
+	var pad = Facility.new()
+	s.add_child(pad)
+	pad.game = g
+	pad.net = s
+	pad.kind = Facility.Kind.BARRACKS
+	pad.team = c.team
+	pad.hp = 100
+	pad.built = true
+	s.facilities.append(pad)
+	pad.global_position = place + Vector3.RIGHT * 19
+	if c._area_error(place) != "DOOR BLOCKED":
+		return "Rotated factory ignored occupied exit"
+	pad.global_position = place + Vector3.BACK * 19
+	var count = s.facilities.size()
+	c._dragging = true
+	bp._commit()
+	s.facilities.erase(pad)
+	pad.free()
+	c.build_mode = false
+	if s.facilities.size() != count or g.has_meta("bp_factory_lane"):
+		return "Factory commit failed or leaked its direction"
+	var fac = s.facilities.back()
+	if not is_equal_approx(fac.rotation.y, PI / 2):
 		return "Rotated factory setup failed"
 	await wait_frames(12)
 	var yaw = PI / 4

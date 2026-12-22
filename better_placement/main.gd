@@ -20,9 +20,11 @@ var _anchor := Vector3.INF
 var _direction := Vector3.ZERO
 var _last_drag := Vector3.ZERO
 var _radar
+var _lane
 
 func _mod_init(api) -> void:
 	_api = api
+	_lane = api.load_script("placement/factory_lane.gd").new()
 	_extensions = api.load_script("extensions.gd").new(api)
 	_tools = api.load_script("tools.gd")
 	_radar = api.load_script("placement/radar.gd").new()
@@ -66,7 +68,7 @@ func _on_layer_added(node: Node) -> void:
 		var extra := ""
 		if "_bf_sampling" in node.command:
 			extra = _extensions.methods(RANGE_PREVIEW)
-		_extensions.attach(node, _vanilla_fixes.PAUSED_MASK, extra)
+		_extensions.attach(node, _vanilla_fixes.PAUSED_MASK + _lane.MASK, extra)
 	elif node is WorkFootprint or node is CoverSystem or node is TacticalMap or node is TrenchNet or node is SupplyNet:
 		if _single_process_game():
 			_attach_world(node)
@@ -111,6 +113,7 @@ func _mod_unload() -> void:
 	set_process_input(false)
 	_extensions.clear()
 	_radar.clear()
+	_lane.samples.free()
 	_cancel()
 	if is_instance_valid(_command) and _command.has_method("_bf_local_input"):
 		_command._bf_placement = null
@@ -281,6 +284,7 @@ func _attach_building(node: Node, tool: int, axis: Vector3) -> void:
 		node.set("_bf_hesco", _hesco_script)
 	if tool == Tool.FACTORY:
 		node.set("_bf_register", _register_vehicle)
+		node.set("_bf_lane_test", _lane.existing)
 	node.set("_bf_direction", axis)
 	node.set_meta("bp_tool", tool)
 
@@ -318,7 +322,10 @@ func _commit() -> void:
 func _submit(listener := Callable()) -> void:
 	if not listener.is_null():
 		get_tree().node_added.connect(listener)
+	var rotated: bool = _lane.begin(_command)
 	_command.call("_commit")
+	if rotated:
+		_command.game.remove_meta("bp_factory_lane")
 	if not listener.is_null():
 		get_tree().node_added.disconnect(listener)
 	_preview.clear()
