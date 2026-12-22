@@ -24,6 +24,7 @@ var _radar
 var _checks
 var _coverage: GDScript
 var _range_cache: GDScript
+var _atlas: GDScript
 var _scheduler: GDScript
 var _sampling: GDScript
 
@@ -55,7 +56,7 @@ func _mod_init(api) -> void:
 	})
 	process_priority = 100
 	get_tree().node_added.connect(_on_layer_added)
-	api.log_info("Better Placement loaded (0.3.0)")
+	api.log_info("Better Placement loaded (0.3.1)")
 
 func _single_process_game() -> bool:
 	return not _api.is_online_mp() and not _api.is_solo_split_active()
@@ -93,6 +94,7 @@ func _attach_command(command: CommandLayer) -> void:
 		extra += _preview.command_methods(_api)
 	if ranges:
 		_range_cache = _extensions.script_for("preview/range/cache.gd")
+		_atlas = _extensions.script_for("preview/range/atlas.gd")
 		_scheduler = _extensions.script_for("preview/range/scheduler.gd")
 		_sampling = _extensions.script_for("preview/range/sampling.gd")
 		_coverage = _extensions.script_for("preview/range/factory_coverage.gd")

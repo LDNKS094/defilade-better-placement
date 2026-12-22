@@ -10,6 +10,18 @@ var _signature := 0
 var _warmed := {}
 var _cache
 var _mask
+var _maps := {}
+var _job
+var _last := Tool.TANKPIT
+
+func global_job(t: int) -> bool:
+	return t == Tool.TANKPIT or (t == Tool.FOB and _cache.stake_free)
+
+func reset_tiles(slot: Vector2i, changes: Array[Rect2]) -> void:
+	if global_job(slot.x):
+		if not _maps.has(slot):
+			_maps[slot] = _mask.command._bf_placement._atlas.new()
+		_maps[slot].reset(_mask, changes)
 
 func _init(mask: BuildMask, cache) -> void:
 	_mask = mask
@@ -25,6 +37,7 @@ func finish(complete: bool) -> void:
 		_mask._save_answers()
 		_mask._tool = -1
 		_mask._walking = false
+	_job = null
 	started = false
 	tool = -1
 
@@ -43,7 +56,7 @@ func _stamp(c: CommandLayer, t: int, key: int) -> int:
 	if t == Tool.FOB and not _cache.stake_free:
 		var men = _mask._merge(c.game.supply.stakers(c.team), (BuildMask.MEN_PAD - 0.5) * 0.7)
 		return hash([key, men])
-	return hash([key, _centre]) if t in [Tool.FOB, Tool.TANKPIT] else key
+	return key
 
 func _current(c: CommandLayer) -> bool:
 	_cache.capture(c, tool)
@@ -57,9 +70,9 @@ func schedule(c: CommandLayer, delta: float) -> void:
 		return
 	_timer = BuildMask.KEY_EVERY
 	if started:
-		if not _current(c):
-			finish(false)
-		return
+		if _job == null and _current(c):
+			return
+		finish(false)
 	var cam: Camera3D = c.game.camera
 	var eye := cam.global_position
 	var back := cam.global_basis.z
@@ -67,7 +80,10 @@ func schedule(c: CommandLayer, delta: float) -> void:
 	_centre = Vector2(focus.x, focus.z).snapped(Vector2.ONE * _mask.RADIUS_M)
 	_cache.capture(c)
 	tool = -1
-	for t in _cache.BASE + _cache.FOLLOW:
+	var order: Array = _cache.BASE + _cache.FOLLOW
+	if _last == Tool.FOB:
+		order = _cache.BASE + [Tool.OUTPOST, Tool.TANKPIT, Tool.FOB]
+	for t in order:
 		if _eligible(c, t) and _warmed.get(Vector2i(t, c.team)) != _stamp(c, t, _cache.key(t)):
 			tool = t
 			break
@@ -81,8 +97,16 @@ func step(c: CommandLayer) -> bool:
 		started = true
 		_mask._begin(tool, c.team)
 		_signature = _stamp(c, tool, _mask._key)
+		if global_job(tool):
+			_last = tool
+			_job = _maps[Vector2i(tool, c.team)]
+			_job.prepare(_mask)
 		if c.game._idle_spent():
 			return true
+	if _job != null:
+		if not _job.step(_mask):
+			finish(_current(c))
+		return true
 	_mask._active = true
 	var worked: bool = _mask._sample_step(false)
 	_mask._active = false
@@ -97,7 +121,4 @@ func regions() -> Array[Vector3]:
 			discs.append(Vector3(ring.x, ring.y, ring.w))
 		discs.sort_custom(func(a, b):
 			return _centre.distance_squared_to(Vector2(a.x, a.y)) < _centre.distance_squared_to(Vector2(b.x, b.y)))
-	elif tool == Tool.TANKPIT or (tool == Tool.FOB and _cache.stake_free):
-		var radius: float = BuildMask.PTR_R + _mask.RADIUS_M if tool == Tool.FOB else _mask.RADIUS_M * 2.0
-		discs.append(Vector3(_centre.x, _centre.y, radius))
 	return discs

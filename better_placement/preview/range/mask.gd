@@ -49,8 +49,11 @@ func _new_round(fresh: bool) -> void:
 		if not _scheduler.started and (not fresh or saved.is_empty() or saved[0] != _key):
 			_scheduler.invalidate(slot)
 		changes = _ranges.changes(slot)
+		if not fresh or saved.is_empty() or saved[0] != _key:
+			_scheduler.reset_tiles(slot, changes)
 		if not fresh and not changes.is_empty():
 			_clear_regions(changes)
+			_restore_pixels(_cells)
 			_restart_walk()
 			return
 	super._new_round(fresh)
@@ -79,13 +82,28 @@ func _clear_regions(regions: Array[Rect2]) -> void:
 	_dirty = true
 
 func _restore_pixels(boxes: Array) -> void:
+	if _scheduler.started:
+		return
 	for box: Rect2i in boxes:
 		for j in range(box.position.y, box.end.y):
 			for i in range(box.position.x, box.end.x):
 				var k := j * _n + i
-				if _cand[k] != 0 and _asked[k] == 2:
-					_px[k] = 255
+				if _cand[k] == 0:
+					continue
+				var answer := _asked[k]
+				# Invert BuildMask._ask's half-open paint square, finest first.
+				if answer == 0:
+					answer = _anchor_answer((i + 1) & ~1, (j + 1) & ~1)
+					if answer == 0:
+						answer = _anchor_answer((i + 2) & ~3, (j + 2) & ~3)
+				_px[k] = 255 if answer == 2 else 0
 	_dirty = true
+
+func _anchor_answer(i: int, j: int) -> int:
+	if i >= _n or j >= _n:
+		return 0
+	var k := j * _n + i
+	return _asked[k] if _cand[k] != 0 else 0
 
 func _extend(more: Array[Vector3]) -> void:
 	var first := _cells.size()
@@ -143,6 +161,8 @@ func _disc() -> Vector3:
 
 func _regions() -> Array[Vector3]:
 	if _scheduler.started:
+		if _scheduler.global_job(_tool):
+			return []
 		var discs: Array[Vector3] = _scheduler.regions()
 		if not discs.is_empty() or _tool == Tool.OUTPOST:
 			return discs

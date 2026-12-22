@@ -165,6 +165,54 @@ func range_cache(c):
 	c.build_mode = false
 	b.tick(0.016)
 
+func resume_fob(c):
+	var b = c.build_mask
+	c.build_mode = true
+	c.tool = Tool.FOB
+	b.tick(0.31)
+	var disc = Vector3(320, 0, BuildMask.PTR_R)
+	b._new_round(false)
+	b._move_region(disc)
+	var anchor = Vector2i((Vector2(disc.x, disc.y) - b._origin) / BuildMask.CELL_M).snapped(Vector2i(4, 4))
+	var k = anchor.y * b._n + anchor.x
+	b._asked[k] = 2
+	b._asked[k + 1] = 1
+	c.tool = Tool.MINE
+	b.tick(0.016)
+	c.tool = Tool.FOB
+	b.tick(0.016)
+	var before = b.asked
+	b._move_region(disc)
+	check(b._px[k - 1] == 255 and b._asked[k - 1] == 0, "missing temporary coarse fill")
+	check(b._px[k + 1] == 0 and b._asked[k + 1] == 1, "coarse fill overwrote denial")
+	check(b.asked == before, "restore ran placement checks")
+	b._new_round(false)
+	b._move_region(disc)
+	finish_mask(b)
+	var expected = b._px.duplicate()
+	check(expected.count(255) > 0, "empty FOB reference")
+	b._move_region(Vector3(344, 0, disc.z))
+	finish_mask(b)
+	b._move_region(disc)
+	before = b.asked
+	finish_mask(b)
+	check(b.asked == before and b._px == expected, "FOB revisit")
+	# A supply road changes only nearby answers, including after removal.
+	var roads = g.arena.plan.roads
+	for add in [true, false]:
+		if add:
+			roads.append(TownPlan.Road.new(Vector2(320, 0), Vector2(350, 0), 5.0, false, -1))
+		else:
+			roads.pop_back()
+		b._key = b._key_now()
+		b._new_round(false)
+		check(b._asked[k] == 0 and b._asked[k - 40] != 0, "road invalidation")
+		b._move_region(disc)
+		finish_mask(b)
+	check(b._px == expected, "removed road retained in FOB preview")
+	c.build_mode = false
+	b.tick(0.016)
+
 func obstacle_removal(c):
 	var b = c.build_mask
 	c.build_mode = true
@@ -380,5 +428,6 @@ func probe():
 		facility_checks()
 		factory()
 		base_exits()
+		resume_fob(g.command)
 		obstacle_removal(g.command)
 	return ", ".join(failures)

@@ -18,8 +18,10 @@ Changes since v0.2.0.
 ### Performance
 
 - Placement previews now appear and update faster, including some base-game previews.
+- Free-placement FOB and tank pit previews warm up across the map while idle.
 
 ### Fixes
 
+- Fixed gaps when opening a partially cached placement preview.
 - Factory exit clearance follows the actual exit.
 - Outposts can now connect to rotated FOBs.
