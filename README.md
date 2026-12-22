@@ -9,7 +9,7 @@ Adds building rotation, translucent model previews and a placement range indicat
 - Drag to rotate buildings and point factory exits in the direction you want.
 - See the building model before you place it, instead of just a colored footprint.
 - Green highlights show where you can build nearby, taking the guesswork out of placement.
-- Reuses the game's existing logic where possible to keep performance overhead low.
+- Reuses and optimizes the game's placement logic to keep overhead low.
 
 
 [![](screenshots/placement-preview.png)](screenshots/placement-preview.png)
@@ -31,10 +31,6 @@ Adds building rotation, translucent model previews and a placement range indicat
 ## Settings
 
 Open **Better Placement** in the mod configuration menu (MCM).
-
-- New matches use your current rotation setting. Saved matches keep their rotation mode. Saves without a recorded mode use your current setting.
-- Model previews and placement range use your current settings when starting or loading a match. Changing these settings requires no game restart.
-- Keep the mod enabled when loading a saved match. Removing it can leave buildings facing the right way while vehicle exits and pathfinding obstacles no longer line up.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
