@@ -153,6 +153,12 @@ func base_exits():
 			var gate = f.to_global(f.hesco.plan.gates[0])
 			check(head[0].distance_to(Vector2(gate.x,gate.z) + head[1]*1.55) < 0.001, "FOB exit")
 		var h = f.traffic_rect().size.x * 0.5
+		# Outpost link brackets are separate from the dashed spacing square.
+		var vertices := PackedVector3Array([Vector3.ZERO])
+		g.command.op_place()._mark_base(vertices, PackedVector3Array(), PackedColorArray(), f, Color.WHITE)
+		var radius = h + 0.8
+		var tip = f.to_global(Vector3(-radius, 0, -radius))
+		check(vertices[0] == Vector3.ZERO and Array(vertices.slice(1)).any(func(v): return v.distance_to(tip) < 0.5), "link brackets")
 		var centre = f.traffic_rect().get_center()
 		check(f._bf_spacing(Rect2(centre + Vector2(h*1.2,0), Vector2.ONE*0.1), 0), "rotated tip")
 		check(not f._bf_spacing(Rect2(centre + Vector2.ONE*h*0.9, Vector2.ONE*0.1), 0), "old corner")
