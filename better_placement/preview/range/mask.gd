@@ -195,6 +195,8 @@ func _move_region(disc: Vector3) -> void:
 				_px[cell] = 0
 	_restore_pixels(_cells)
 	_restart_walk()
+	# Publish the moved circle now. Idle samples keep the native upload cadence.
+	_upload()
 
 # Keep the shader clip rectangle paired with the last uploaded mask, including
 # when a native rescan starts between a cursor move and the next upload.

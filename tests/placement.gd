@@ -186,6 +186,7 @@ func resume_fob(c):
 	check(b._px[k - 1] == 255 and b._asked[k - 1] == 0, "missing temporary coarse fill")
 	check(b._px[k + 1] == 0 and b._asked[k + 1] == 1, "coarse fill overwrote denial")
 	check(b.asked == before, "restore ran placement checks")
+	check(not b._dirty and b._img.get_data() == b._px, "moved circle waiting for idle scan")
 	b._new_round(false)
 	b._move_region(disc)
 	finish_mask(b)
