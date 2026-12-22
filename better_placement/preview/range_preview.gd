@@ -26,11 +26,64 @@ var _cursor := Vector2.INF
 var _brush_kind := -1
 var _grid := {}
 
+# Keep exact answers by tool and team. _px also contains coarse provisional
+# fills, so only _asked survives a tool switch.
+var _answers := {}
+var _angles
+
+func _save_answers() -> void:
+	if _tool >= 0:
+		var coverage = _angles.values if _tool == Tool.FACTORY else null
+		_answers[Vector2i(_tool, _team)] = [_key, _asked.duplicate(), coverage]
+
+func _begin(t: int, side: int) -> void:
+	_save_answers()
+	if t == Tool.FACTORY and _angles == null:
+		_angles = command._bf_placement._coverage.new(self, command._bf_placement)
+	if _angles != null:
+		_mat.set_shader_parameter("bp_factory", t == Tool.FACTORY)
+	super._begin(t, side)
+
+func _new_round(fresh: bool) -> void:
+	var slot := Vector2i(_tool, _team)
+	var saved: Array = _answers.get(slot, [])
+	_answers.erase(slot)
+	super._new_round(fresh)
+	if fresh and not saved.is_empty() and saved[0] == _key:
+		_asked = saved[1]
+		if _tool == Tool.FACTORY:
+			_angles.values = saved[2]
+		_restore_pixels(_cells)
+	elif _tool == Tool.FACTORY:
+		_angles.values = PackedByteArray()
+		_angles.values.resize(_n * _n)
+		_dirty = true
+
+func _restore_pixels(boxes: Array) -> void:
+	for box: Rect2i in boxes:
+		for j in range(box.position.y, box.end.y):
+			for i in range(box.position.x, box.end.x):
+				var k := j * _n + i
+				if _cand[k] != 0 and _asked[k] == 2:
+					_px[k] = 255
+	_dirty = true
+
+func _extend(more: Array[Vector3]) -> void:
+	var first := _cells.size()
+	super._extend(more)
+	_restore_pixels(_cells.slice(first))
+
 func tick(delta: float) -> void:
 	var was_local := _cursor.is_finite()
 	_cursor = Vector2.INF
-	super.tick(delta)
+	if command._bf_has_anchor() and command._bf_placement._direction != Vector3.ZERO:
+		_active = false
+		_fade = 0.0
+		_push_fade()
+	else:
+		super.tick(delta)
 	if not _active and was_local:
+		_save_answers()
 		_tool = -1
 
 func _bf_locate() -> bool:
@@ -51,9 +104,10 @@ func _bf_locate() -> bool:
 	_brush_kind = kind
 	if _active and c.tool == _tool and c.team == _team:
 		if changed:
+			_key = _key_now()
 			_new_round(false)
 		elif _discs[0] != _disc():
-			_move_region()
+			_move_region(_disc())
 	return true
 
 func _disc() -> Vector3:
@@ -68,19 +122,26 @@ func _restart_walk() -> void:
 	_grid.clear()
 	super._restart_walk()
 
-func _move_region() -> void:
-	var old := _cells[0]
+# Native free-stake FOB normally accumulates pointer discs along the drag.
+func _cover_pointer() -> void:
+	var at := _pointer().snapped(Vector2.ONE * CELL_M)
+	if at.is_finite():
+		var disc := Vector3(at.x, at.y, PTR_R)
+		if _discs.is_empty() or _discs[0] != disc:
+			_move_region(disc)
+
+func _move_region(disc: Vector3) -> void:
+	var old := _cells[0] if not _cells.is_empty() else Rect2i()
 	_cells.clear()
 	_discs.clear()
-	_add_region(_disc())
+	_add_region(disc)
 	_refresh_cand()
 	for j in range(old.position.y, old.end.y):
 		for i in range(old.position.x, old.end.x):
 			var cell := j * _n + i
 			if _cand[cell] == 0:
-				_asked[cell] = 0
 				_px[cell] = 0
-	_dirty = true
+	_restore_pixels(_cells)
 	_restart_walk()
 
 # Keep the shader clip rectangle paired with the last uploaded mask, including
@@ -90,28 +151,35 @@ func _push_bounds() -> void:
 		super._push_bounds()
 
 func _upload() -> void:
+	if _tool == Tool.FACTORY:
+		_angles.upload()
 	super._upload()
-	if _cursor.is_finite():
+	if _cursor.is_finite() or (_tool == Tool.FOB and _stake_free()):
 		super._push_bounds()
 
 func _key_now() -> int:
 	var key := super._key_now()
-	if not _cursor.is_finite():
-		return key
-	return hash([key, game.trench.works.size(), game.arena.boxes.size()])
+	return hash([key, _brush_kind if _cursor.is_finite() else -1, game.trench.works.size(), game.arena.boxes.size()])
 
 func idle_step(paused := false) -> bool:
-	if not _cursor.is_finite():
+	if _tool != Tool.FACTORY and not _cursor.is_finite():
 		return super.idle_step(paused)
 	# Input can switch tools between tick() and the game's idle work.
 	if not command.build_mode or command.tool != _tool or not is_instance_valid(command._bf_placement):
 		return false
 	command._bf_sampling = self
+	if _tool == Tool.FACTORY:
+		game.set_meta("bp_facility_turn", _angles)
 	var worked := super.idle_step(paused)
+	if _tool == Tool.FACTORY:
+		game.remove_meta("bp_facility_turn")
 	command._bf_sampling = null
 	return worked
 
 func _bf_sample(at: Vector3) -> bool:
+	if _tool == Tool.FACTORY:
+		_dirty = true
+		return _angles.query(at, self)
 	var c: CommandLayer = command
 	var p := Vector2(at.x, at.z)
 	if _tool in [Tool.MINE, Tool.CWALL, Tool.HMG]:

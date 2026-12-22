@@ -59,6 +59,80 @@ func paused_range(c):
 	get_tree().paused = false
 	c.build_mode = false
 
+func finish_mask(b):
+	for i in 200:
+		if not b.due(): return
+		b.idle_step(true)
+	check(not b.due(), "mask did not finish")
+
+func range_cache(c):
+	c.build_mode = true
+	var b = c.build_mask
+	c.tool = Tool.FACTORY
+	b.tick(0.016)
+	finish_mask(b)
+	var initial = b._px.duplicate()
+	var ratios = b._angles.values.duplicate()
+	check(Array(ratios).any(func(x): return x > 0 and x < 255), "partial factory coverage")
+	check(b._mat.get_shader_parameter("mask") == b._tex, "native texture")
+	check(b._mat.get_shader_parameter("bp_factory"), "factory tint")
+	c.tool = Tool.BARRACKS
+	b.tick(0.016)
+	finish_mask(b)
+	check(not b._mat.get_shader_parameter("bp_factory"), "factory tint leaked")
+	var start = b.asked
+	c.tool = Tool.FACTORY
+	b.tick(0.016)
+	finish_mask(b)
+	check(b.asked == start and b._px == initial and b._angles.values == ratios, "factory reuse")
+	bp._tool = c.tool
+	bp._anchor = Vector3.ZERO
+	bp._direction = Vector3.RIGHT
+	c._dragging = true
+	b.tick(0.016)
+	check(not b._active and not b.due() and b._fade == 0, "hide rotated range")
+	bp._end_drag()
+	c._dragging = false
+	b.tick(0.016)
+	finish_mask(b)
+	check(b._active and b.asked == start, "cancel rotation reuse")
+	var fac = Facility.new()
+	g.supply.add_child(fac)
+	fac.game = g
+	fac.net = g.supply
+	fac.kind = Facility.Kind.BARRACKS
+	fac.built = true
+	fac.hp = 100
+	fac.team = c.team
+	var disc = b._discs[0]
+	fac.global_position = Vector3(disc.x + 30, 0, disc.y)
+	g.supply.facilities.append(fac)
+	b.tick(0.31)
+	finish_mask(b)
+	check(b.asked > start and b._angles.values != ratios, "invalidate on build")
+	g.supply.facilities.erase(fac)
+	fac.free()
+	b.tick(0.31)
+	finish_mask(b)
+	check(b._px == initial and b._angles.values == ratios, "invalidate on removal")
+	c.tool = Tool.MINE
+	b.tick(0.016)
+	finish_mask(b)
+	var origin = b._cursor
+	var pixels = b._px.duplicate()
+	start = b.asked
+	b._cursor = origin + Vector2(16, 0)
+	b._move_region(b._disc())
+	finish_mask(b)
+	var moved = b.asked
+	b._cursor = origin
+	b._move_region(b._disc())
+	finish_mask(b)
+	check(moved > start and moved - start < 1000 and b.asked == moved and b._px == pixels, "cursor cache")
+	bp._tool = -1
+	c.build_mode = false
+	b.tick(0.016)
+
 func previews(c):
 	c.build_mode = true
 	var b = c.build_mask
@@ -195,6 +269,7 @@ func probe():
 	if failures.is_empty():
 		combinations()
 		paused_range(g.command)
+		range_cache(g.command)
 		previews(g.command)
 		collision()
 		facility_checks()

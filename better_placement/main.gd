@@ -21,6 +21,7 @@ var _direction := Vector3.ZERO
 var _last_drag := Vector3.ZERO
 var _radar
 var _checks
+var _coverage: GDScript
 
 func _mod_init(api) -> void:
 	_api = api
@@ -85,6 +86,7 @@ func _attach_command(command: CommandLayer) -> void:
 	if models:
 		extra += _preview.command_methods(_api)
 	if ranges:
+		_coverage = _extensions.script_for("preview/factory_coverage.gd")
 		extra += _extensions.script_for(RANGE_PREVIEW).COMMAND_RANGE
 	if _extensions.attach_script(command, "placement/command.gd", extra) != null:
 		command.set("_bf_placement", self)

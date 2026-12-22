@@ -25,6 +25,16 @@ func probe():
 				return "Factory departure hook missing"
 			for check in [check_world(saved), check_pit(saved)]:
 				if check != "": return check
+			var cmd = g.command
+			cmd.build_mode = true
+			cmd.tool = CommandLayer.Tool.FACTORY
+			var mask = cmd.build_mask
+			mask.tick(0.05)
+			for i in 200:
+				if not mask.due(): break
+				mask.idle_step(true)
+			if mask.due() or mask.asked == 0 or mask._angles.values.count(0) == mask._n * mask._n:
+				return "Factory range missing after load"
 			print("PROBE restored factory ", saved.at)
 			return ""
 		return "Factory missing after load"

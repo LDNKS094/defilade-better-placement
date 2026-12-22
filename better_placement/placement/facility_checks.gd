@@ -11,7 +11,7 @@ func _bf_facility() -> int:
 
 func _key_now() -> int:
 	var key := super._key_now()
-	if _bf_facility() >= 0 and command._bf_has_anchor():
+	if not ("_bf_sampling" in command) and _bf_facility() >= 0 and command._bf_has_anchor():
 		return hash([key, command._bf_placement._axis(Vector3.ZERO)])
 	return key
 
