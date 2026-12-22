@@ -126,6 +126,9 @@ func tick(delta: float) -> void:
 		_fade = 0.0
 		_push_fade()
 	else:
+		# BuildMask shares the staker timer with the free FOB pointer.
+		if command.tool == Tool.FOB and _stake_free():
+			_men_t = 0.0
 		super.tick(delta)
 	if not _active and was_local:
 		_save_answers()
