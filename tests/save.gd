@@ -66,7 +66,7 @@ func probe():
 	s.facilities.erase(pad)
 	pad.free()
 	c.build_mode = false
-	if s.facilities.size() != count or g.has_meta("bp_factory_lane"):
+	if s.facilities.size() != count or g.has_meta("bp_facility_turn"):
 		return "Factory commit failed or leaked its direction"
 	var fac = s.facilities.back()
 	if not is_equal_approx(fac.rotation.y, PI / 2):

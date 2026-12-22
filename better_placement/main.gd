@@ -20,7 +20,7 @@ var _anchor := Vector3.INF
 var _direction := Vector3.ZERO
 var _last_drag := Vector3.ZERO
 var _radar
-var _lane
+var _checks
 
 func _mod_init(api) -> void:
 	_api = api
@@ -29,7 +29,7 @@ func _mod_init(api) -> void:
 	_radar = api.load_script("placement/radar.gd").new()
 	_facility = api.load_script("buildings/facility.gd")
 	_collision = api.load_script("world/collision.gd")
-	_lane = api.load_script("placement/factory_lane.gd").new(_collision)
+	_checks = api.load_script("placement/facility_checks.gd").new(_collision, api.load_script("placement/terrace.gd"))
 	_fortification = _extensions.persistent_script("buildings/fortification.gd")
 	_hesco_script = _extensions.persistent_script("buildings/hesco.gd")
 	_vanilla_fixes = api.load_script("vanilla_fixes.gd")
@@ -68,7 +68,7 @@ func _on_layer_added(node: Node) -> void:
 		var extra := ""
 		if "_bf_sampling" in node.command:
 			extra = _extensions.methods(RANGE_PREVIEW)
-		_extensions.attach(node, _vanilla_fixes.PAUSED_MASK + _lane.MASK, extra)
+		_extensions.attach(node, _vanilla_fixes.PAUSED_MASK + _checks.MASK, extra)
 	elif node is WorkFootprint or node is CoverSystem or node is TacticalMap or node is TrenchNet or node is SupplyNet:
 		if _single_process_game():
 			_attach_world(node)
@@ -113,7 +113,7 @@ func _mod_unload() -> void:
 	set_process_input(false)
 	_extensions.clear()
 	_radar.clear()
-	_lane.samples.free()
+	_checks.samples.free()
 	_cancel()
 	if is_instance_valid(_command) and _command.has_method("_bf_local_input"):
 		_command._bf_placement = null
@@ -323,10 +323,10 @@ func _commit() -> void:
 func _submit(listener := Callable()) -> void:
 	if not listener.is_null():
 		get_tree().node_added.connect(listener)
-	var rotated: bool = _lane.begin(_command)
+	var scoped: bool = _checks.begin(_command)
 	_command.call("_commit")
-	if rotated:
-		_command.game.remove_meta("bp_factory_lane")
+	if scoped:
+		_command.game.remove_meta("bp_facility_turn")
 	if not listener.is_null():
 		get_tree().node_added.disconnect(listener)
 	_preview.clear()

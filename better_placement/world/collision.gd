@@ -48,7 +48,16 @@ static func building_overlap(building: Node3D, obstacle: Rect2, rect: Rect2) -> 
 
 # Separating axes of the rotated building rectangle and the native world rectangle.
 static func intersects(frame: Transform2D, rect: Rect2, obstacle: Rect2) -> bool:
+	if is_zero_approx(frame.x.x) or is_zero_approx(frame.x.y):
+		return (frame * rect).intersects(obstacle)
 	var delta := obstacle.get_center() - frame * rect.get_center()
+	var distance2 := delta.length_squared()
+	var radius := (obstacle.size.length() + rect.size.length()) * 0.5
+	if distance2 >= radius * radius:
+		return false
+	var inner := (minf(obstacle.size.x, obstacle.size.y) + minf(rect.size.x, rect.size.y)) * 0.5
+	if distance2 < inner * inner:
+		return true
 	for axis: Vector2 in [Vector2.RIGHT, Vector2.DOWN, frame.x, frame.y]:
 		var extent := obstacle.size.dot(axis.abs()) + rect.size.dot(Vector2(axis.dot(frame.x), axis.dot(frame.y)).abs())
 		if 2.0 * absf(delta.dot(axis)) >= extent:

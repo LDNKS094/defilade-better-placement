@@ -1,0 +1,49 @@
+@id near_body
+@target Facility.shed_ground_error
+@match arena.buildings
+@replace (g.get_meta("bp_mask_buildings") if g.has_meta("bp_mask_buildings") else $original)
+
+@id near_exit
+@target Facility.lane_error
+@match g.arena.buildings
+@replace (g.get_meta("bp_mask_buildings") if g.has_meta("bp_mask_buildings") else $original)
+
+@id pad_building
+@target Facility.shed_ground_error
+@match (building.rect as Rect2).grow(1.0).intersects(foot)
+@replace (g.get_meta("bp_facility_turn").overlaps(at,foot,(building.rect as Rect2).grow(1.0)) if g.has_meta("bp_facility_turn") else $original)
+
+@id pad_fob
+@target Facility.shed_ground_error
+@match (f as Fob).traffic_rect().grow(1.0).intersects(foot)
+@replace (g.get_meta("bp_facility_turn").against(at,foot,f,(f as Fob).traffic_rect().grow(1.0)) if g.has_meta("bp_facility_turn") else $original)
+
+@id pad_trench
+@target Facility.shed_ground_error
+@match net._on_trench(foot.grow(1.0))
+@replace (g.get_meta("bp_facility_turn").trench(g,foot.grow(1.0)) if g.has_meta("bp_facility_turn") else $original)
+
+@id pad_water
+@target Facility.water_error
+@match ground_water_error(arena.water,shed_ground(at,kind),WaterNet.HULL_KEEP)
+@replace String(g.get_meta("bp_facility_turn").river(at,arena.water,shed_ground(at,kind),WaterNet.HULL_KEEP) if g.has_meta("bp_facility_turn") else $original)
+
+@id pad_rock
+@target Facility.placement_error
+@match SupplyNet.rock_error(at,shed_ground(at,kind))
+@replace String(g.get_meta("bp_facility_turn").rock(at,shed_ground(at,kind)) if g.has_meta("bp_facility_turn") else $original)
+
+@id pad_door
+@target Facility.placement_error
+@match (f as Fob).in_zone(door,2.0)
+@replace (g.get_meta("bp_facility_turn").door_in_base(at,door,f,2.0) if g.has_meta("bp_facility_turn") else $original)
+
+@id pad_delivery
+@target Facility.placement_error
+@match clear.has_point(Vector2(dp.x,dp.z))
+@replace (g.get_meta("bp_facility_turn").contains(at,clear,dp) if g.has_meta("bp_facility_turn") else $original)
+
+@id pad_lane
+@target Facility.lane_error
+@match on_lane(other,pad)
+@replace (g.get_meta("bp_facility_turn").blocks_lane(at,pad,other) if g.has_meta("bp_facility_turn") else $original)

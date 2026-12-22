@@ -55,6 +55,7 @@ func paused_range(c):
 		print("PROBE paused tool=", tool, " samples=", b.asked)
 		check(b._active and b._tool == tool and b.asked > 0, "paused samples " + str(tool))
 		check(c._bf_sampling == null, "sampling context leaked")
+		check(not g.has_meta("bp_facility_turn") and not g.has_meta("bp_mask_buildings"), "facility scope leaked")
 	get_tree().paused = false
 	c.build_mode = false
 
@@ -79,6 +80,29 @@ func previews(c):
 				check(c._bf_grid_clear(cell) == c._can_place(cell), "grid " + str(tool) + str(cell))
 	c.build_mode = false
 	print("PROBE previews models=",c._bf_models.size())
+
+func facility_checks():
+	var c = g.command
+	var pos = Vector3.ZERO
+	c.build_mode = true
+	for tool in [Tool.FACTORY, Tool.BARRACKS, Tool.MEDIC_TENT]:
+		c.tool = tool
+		bp._tool = tool
+		bp._anchor = pos
+		bp._direction = Basis(Vector3.UP,PI/4).z
+		check(bp._checks.begin(c), "facility scope %d" % tool)
+		var kind = CommandLayer.TOOL_FACILITY[tool]
+		var h = Facility.PAD[kind]*0.5
+		var block = {"fallen":false,"rect":Rect2(h*1.3,0,0.25,0.25)}
+		g.set_meta("bp_mask_buildings",[block])
+		check(Facility.shed_ground_error(g,pos,kind) == "ON A BUILDING", "rotated tip %d" % tool)
+		block.rect = Rect2(h-0.3,h-0.3,0.25,0.25)
+		check(Facility.shed_ground_error(g,pos,kind) != "ON A BUILDING", "old corner %d" % tool)
+		g.remove_meta("bp_mask_buildings")
+		g.remove_meta("bp_facility_turn")
+	bp._end_drag()
+	bp._tool = -1
+	c.build_mode = false
 
 func factory():
 	var f = Facility.new()
@@ -173,6 +197,7 @@ func probe():
 		paused_range(g.command)
 		previews(g.command)
 		collision()
+		facility_checks()
 		factory()
 		base_exits()
 	return ", ".join(failures)

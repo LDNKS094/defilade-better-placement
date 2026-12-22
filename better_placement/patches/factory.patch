@@ -10,39 +10,39 @@ exit_lane(Vector3(c.x,0.0,c.y)).intersects(r)
 @match
 Vector3(lane.position.x,0.0,lane.end.y)
 @replace
-(g.get_meta("bp_factory_lane").corner(at,$original) if g.has_meta("bp_factory_lane") else $original)
+(g.get_meta("bp_facility_turn").corner(at,$original) if g.has_meta("bp_facility_turn") else $original)
 
 @id corner1
 @target Facility.lane_error
 @match
 Vector3(lane.end.x,0.0,lane.end.y)
 @replace
-(g.get_meta("bp_factory_lane").corner(at,$original) if g.has_meta("bp_factory_lane") else $original)
+(g.get_meta("bp_facility_turn").corner(at,$original) if g.has_meta("bp_facility_turn") else $original)
 
 @id facility
 @target Facility.lane_error
 @match
 other.footprint_rect().intersects(lane)
 @replace
-(g.get_meta("bp_factory_lane").overlaps(at,lane,other.footprint_rect()) if g.has_meta("bp_factory_lane") else $original)
+(g.get_meta("bp_facility_turn").against(at,lane,other,other.footprint_rect()) if g.has_meta("bp_facility_turn") else $original)
 
 @id base
 @target Facility.lane_error
 @match
 (f as Fob).traffic_rect().intersects(lane)
 @replace
-(g.get_meta("bp_factory_lane").overlaps(at,lane,(f as Fob).traffic_rect()) if g.has_meta("bp_factory_lane") else $original)
+(g.get_meta("bp_facility_turn").against(at,lane,f,(f as Fob).traffic_rect()) if g.has_meta("bp_facility_turn") else $original)
 
 @id building
 @target Facility.lane_error
 @match
 (b.rect as Rect2).intersects(lane)
 @replace
-(g.get_meta("bp_factory_lane").overlaps(at,lane,(b.rect as Rect2)) if g.has_meta("bp_factory_lane") else $original)
+(g.get_meta("bp_facility_turn").overlaps(at,lane,(b.rect as Rect2)) if g.has_meta("bp_facility_turn") else $original)
 
 @id river
 @target Facility.water_error
 @match
 ground_water_error(arena.water,exit_lane(at),WaterNet.HULL_KEEP)
 @replace
-(g.get_meta("bp_factory_lane").river(at,arena.water,exit_lane(at),WaterNet.HULL_KEEP) if g.has_meta("bp_factory_lane") else $original)
+(g.get_meta("bp_facility_turn").river(at,arena.water,exit_lane(at),WaterNet.HULL_KEEP) if g.has_meta("bp_facility_turn") else $original)
