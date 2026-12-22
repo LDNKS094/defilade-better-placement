@@ -17,7 +17,7 @@ func mask_tool() -> int:
 
 func ground_error(t: int, at: Vector3, side: int) -> String:
 	# Only redirect the mask's idle samples. Placement and native zones use the original query.
-	if _bf_sampling != null and t == tool:
+	if _bf_sampling != null and t == _bf_sampling._tool:
 		return "" if _bf_sampling._bf_sample(at) else "NO ROOM"
 	return super.ground_error(t, at, side)
 """
@@ -48,16 +48,36 @@ func _new_round(fresh: bool) -> void:
 	var slot := Vector2i(_tool, _team)
 	var saved: Array = _answers.get(slot, [])
 	_answers.erase(slot)
+	var changes: Array[Rect2] = []
+	if _tool == Tool.FACTORY:
+		changes = _angles.changes(_team)
+		if not fresh and not changes.is_empty():
+			_clear_regions(changes)
+			_restart_walk()
+			return
 	super._new_round(fresh)
-	if fresh and not saved.is_empty() and saved[0] == _key:
+	if fresh and not saved.is_empty() and (saved[0] == _key or not changes.is_empty()):
 		_asked = saved[1]
 		if _tool == Tool.FACTORY:
 			_angles.values = saved[2]
+			_clear_regions(changes)
 		_restore_pixels(_cells)
 	elif _tool == Tool.FACTORY:
 		_angles.values = PackedByteArray()
 		_angles.values.resize(_n * _n)
 		_dirty = true
+
+func _clear_regions(regions: Array[Rect2]) -> void:
+	for rect in regions:
+		var lo := Vector2i(((rect.position - _origin) / CELL_M).floor()).max(Vector2i.ZERO)
+		var hi := Vector2i(((rect.end - _origin) / CELL_M).ceil()).min(Vector2i(_n, _n))
+		for j in range(lo.y, hi.y):
+			for i in range(lo.x, hi.x):
+				var k := j * _n + i
+				_asked[k] = 0
+				_px[k] = 0
+				_angles.values[k] = 0
+	_dirty = true
 
 func _restore_pixels(boxes: Array) -> void:
 	for box: Rect2i in boxes:
@@ -74,6 +94,7 @@ func _extend(more: Array[Vector3]) -> void:
 	_restore_pixels(_cells.slice(first))
 
 func tick(delta: float) -> void:
+	_warm = false
 	var was_local := _cursor.is_finite()
 	_cursor = Vector2.INF
 	if command._bf_has_anchor() and command._bf_placement._direction != Vector3.ZERO:
@@ -85,6 +106,7 @@ func tick(delta: float) -> void:
 	if not _active and was_local:
 		_save_answers()
 		_tool = -1
+	_schedule_warm(delta)
 
 func _bf_locate() -> bool:
 	var c: CommandLayer = command
@@ -158,15 +180,59 @@ func _upload() -> void:
 		super._push_bounds()
 
 func _key_now() -> int:
+	if _tool == Tool.FACTORY:
+		return _angles.cache_key(_team)
 	var key := super._key_now()
 	return hash([key, _brush_kind if _cursor.is_finite() else -1, game.trench.works.size(), game.arena.boxes.size()])
 
+# Reuse the native idle queue and its per-slice budget. Never change player input.
+var _warm := false
+var _warm_timer := KEY_EVERY
+
+func _schedule_warm(delta: float) -> void:
+	if _active or _fade > 0.0 or command.build_mode or command.spectating or get_tree().paused:
+		return
+	_warm_timer -= delta
+	if _warm_timer <= 0.0:
+		_warm_timer = KEY_EVERY
+		if not command.tool_available(Tool.FACTORY):
+			return
+		if _tool != Tool.FACTORY or command.team != _team:
+			_warm = true
+			return
+		var key := _key_now()
+		if key != _key:
+			_key = key
+			_new_round(false)
+	_warm = _tool == Tool.FACTORY and _walking
+
+func due() -> bool:
+	return _warm or super.due()
+
+func _warm_step() -> bool:
+	if command.build_mode or get_tree().paused or game._idle_spent():
+		return false
+	if _n <= 0:
+		_alloc()
+	if _tool != Tool.FACTORY or _team != command.team:
+		_begin(Tool.FACTORY, command.team)
+	_active = true
+	var worked := _sample_step(false)
+	_active = false
+	_warm = _walking
+	return worked
+
 func idle_step(paused := false) -> bool:
+	if _warm:
+		return _warm_step()
 	if _tool != Tool.FACTORY and not _cursor.is_finite():
 		return super.idle_step(paused)
 	# Input can switch tools between tick() and the game's idle work.
 	if not command.build_mode or command.tool != _tool or not is_instance_valid(command._bf_placement):
 		return false
+	return _sample_step(paused)
+
+func _sample_step(paused: bool) -> bool:
 	command._bf_sampling = self
 	if _tool == Tool.FACTORY:
 		game.set_meta("bp_facility_turn", _angles)

@@ -65,6 +65,13 @@ func finish_mask(b):
 		b.idle_step(true)
 	check(not b.due(), "mask did not finish")
 
+func check_full_scan(b):
+	var pixels = b._px.duplicate()
+	var ratios = b._angles.values.duplicate()
+	b._new_round(false)
+	finish_mask(b)
+	check(b._px == pixels and b._angles.values == ratios, "local update differs from full scan")
+
 func range_cache(c):
 	c.build_mode = true
 	var b = c.build_mask
@@ -109,7 +116,15 @@ func range_cache(c):
 	g.supply.facilities.append(fac)
 	b.tick(0.31)
 	finish_mask(b)
-	check(b.asked > start and b._angles.values != ratios, "invalidate on build")
+	check(b.asked > start and b.asked - start < b._asked.size() - b._asked.count(0) and b._angles.values != ratios, "local build")
+	check_full_scan(b)
+	c.tool = Tool.BARRACKS
+	b.tick(0.016)
+	fac.global_position.x -= 60.0
+	c.tool = Tool.FACTORY
+	b.tick(0.016)
+	finish_mask(b)
+	check_full_scan(b)
 	g.supply.facilities.erase(fac)
 	fac.free()
 	b.tick(0.31)

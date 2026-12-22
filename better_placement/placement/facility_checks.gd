@@ -35,7 +35,9 @@ func _restart_walk() -> void:
 				break
 
 func idle_step(paused := false) -> bool:
-	if not _walking or command.tool != _tool or _bf_facility() < 0:
+	if not _walking or _bf_facility() < 0:
+		return super.idle_step(paused)
+	if command.tool != _tool and not ("_bf_sampling" in command and command._bf_sampling == self):
 		return super.idle_step(paused)
 	game.set_meta("bp_mask_buildings", _bf_near_buildings)
 	var scoped: bool = command._bf_placement._checks.begin(command)
