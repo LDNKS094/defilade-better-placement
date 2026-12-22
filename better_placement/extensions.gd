@@ -3,12 +3,14 @@ extends RefCounted
 var _api
 var _scripts := {}
 var _extensions := {}
+var _parents := {}
 
 func _init(api) -> void:
 	_api = api
 
 func clear() -> void:
 	_extensions.clear()
+	_parents.clear()
 	_scripts.clear()
 
 # Compile the standalone script once. Replace only its first-line extends
@@ -30,11 +32,14 @@ func attach(node: Node, methods: String, extra := "") -> GDScript:
 	if parent == null:
 		_api.log_error("Missing GDScript on %s" % node.name)
 		return null
-	var extension := _extend(parent, methods)
+	var extension := _extend(parent, methods, false, not extra.is_empty())
 	if extension != null and not extra.is_empty():
 		extension = _extend(extension, extra, true)
 	if extension == null:
 		return null
+	# SaveGraph identifies live nodes by script path. Keep ResourceLoader's original binding.
+	if parent.resource_path.begins_with("res://"):
+		extension.set_path_cache(parent.resource_path)
 	var saved := {}
 	for prop in node.get_property_list():
 		if (int(prop.usage) & PROPERTY_USAGE_SCRIPT_VARIABLE) and not (int(prop.usage) & PROPERTY_USAGE_READ_ONLY):
@@ -54,9 +59,11 @@ func attach(node: Node, methods: String, extra := "") -> GDScript:
 		node.set(&"force", saved[&"force"])
 	return extension
 
-func _extend(parent: GDScript, methods: String, own_parent := false) -> GDScript:
+func _extend(parent: GDScript, methods: String, own_parent := false, intermediate := false) -> GDScript:
 	# Keep only the last extension per method set. A different mod may supply a new parent.
-	var cached := _extensions.get(methods) as GDScript
+	# Intermediate scripts keep the temporary path needed to compile optional layers.
+	var cache := _parents if intermediate else _extensions
+	var cached := cache.get(methods) as GDScript
 	if cached != null and cached.get_base_script() == parent:
 		return cached
 	var path := parent.resource_path
@@ -92,5 +99,5 @@ func _extend(parent: GDScript, methods: String, own_parent := false) -> GDScript
 		_api.log_error("Cannot extend %s: %s, same parent=%s" % [
 			path, error_string(result), extension.get_base_script() == parent])
 		return null
-	_extensions[methods] = extension
+	cache[methods] = extension
 	return extension

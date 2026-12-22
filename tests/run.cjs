@@ -30,7 +30,8 @@ function main(args) {
   checkFiles(game);
   if (args.includes('--static')) return;
   const keep = args.includes('--keep');
-  const body = read(path.join(__dirname,'placement.gd'));
+  const save = args.includes('--save');
+  const body = read(path.join(__dirname, save ? 'save.gd' : 'placement.gd'));
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
   const fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
@@ -58,22 +59,26 @@ function main(args) {
     id: 'ai_test', name: 'Local fixture', version: '1', priority: 999, entry: 'main.gd'
   }));
   write(local('mods/ai_test/main.gd'), fixture + '\n' + body);
-  const log = local('test.log');
-  const run = cp.spawnSync(local('Defilade.exe'), [
-    '--windowed', '--position', '-2500,-2500', '--resolution', '1280x720',
-    '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
-    '--quit-after', '4600', '--log-file', log
-  ], {cwd: work, windowsHide: true, timeout: 235000, stdio: 'ignore',
-    env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700'}});
-  if (run.error) throw run.error;
-  if (!fs.existsSync(log)) throw Error('No engine log, exit=' + run.status);
-  const rows = read(log).split(/\r?\n/);
-  const errors = rows.filter(line => /ERROR:|Parse Error|\[ERROR\]|^EA_TEST FAIL/.test(line)
-    && !line.startsWith('ERROR: Sentry: Failed to locate crash handler (crashpad) - backend disabled'));
-  console.log(rows.filter(line => /^(\[version\]|EA_TEST |PROBE )/.test(line)).slice(-24).join('\n'));
-  if (run.status !== 0 || errors.length || !rows.includes('EA_TEST PASS'))
-    throw Error('exit=' + run.status + ', errors=' + errors.length + ', pass=' +
-      rows.includes('EA_TEST PASS') + '\n' + errors.slice(0, 5).join('\n'));
+  for (const phase of save ? ['save', 'restore'] : ['test']) {
+    const log = local(phase + '.log');
+    const run = cp.spawnSync(local('Defilade.exe'), [
+      '--windowed', '--position', '-2500,-2500', '--resolution', '1280x720',
+      '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
+      '--quit-after', '4600', '--log-file', log
+    ], {cwd: work, windowsHide: true, timeout: 235000, stdio: 'ignore',
+      env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700'}});
+    if (run.error) throw run.error;
+    if (!fs.existsSync(log)) throw Error('No engine log, exit=' + run.status);
+    const rows = read(log).split(/\r?\n/);
+    const errors = rows.filter(line => /ERROR:|Parse Error|\[ERROR\]|^EA_TEST FAIL/.test(line)
+      && !line.startsWith('ERROR: Sentry: Failed to locate crash handler (crashpad) - backend disabled'));
+    console.log(rows.filter(line => /^(\[version\]|EA_TEST |PROBE )/.test(line)).slice(-24).join('\n'));
+    if (run.status !== 0 || errors.length || !rows.includes('EA_TEST PASS'))
+      throw Error('exit=' + run.status + ', errors=' + errors.length + ', pass=' +
+        rows.includes('EA_TEST PASS') + '\n' + errors.slice(0, 5).join('\n'));
+    if (save && !rows.some(line => line.startsWith('PROBE ' + phase + 'd factory ')))
+      throw Error('Missing ' + phase + ' confirmation');
+  }
   if (!keep) {
     if (fs.realpathSync(work) !== work || path.dirname(work) !== dev ||
         !path.basename(work).startsWith('.ea-test-')) throw Error('Unexpected cleanup path');

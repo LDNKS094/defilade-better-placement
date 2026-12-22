@@ -57,6 +57,9 @@ func _on_layer_added(node: Node) -> void:
 		if not _single_process_game():
 			return
 		_attach_command(node)
+	elif (node is Facility or node is Fob) and node.get_parent() is SupplyNet:
+		# SaveWorld applies metadata after adding the node to SupplyNet.
+		_restore_building.call_deferred(node)
 	elif node is BuildMask and node.command != null and node.command.get("_bf_placement") == self:
 		var extra := ""
 		if "_bf_sampling" in node.command:
@@ -221,12 +224,23 @@ func _on_added(node: Node, supply: Node, axis: Vector3) -> void:
 			return
 	elif not node is Facility:
 		return
+	_attach_building(node, _tool, axis)
+
+# A cancelled placement can free the node before deferred argument conversion.
+func _restore_building(node) -> void:
+	if not is_instance_valid(node) or not node.has_meta("bp_tool") or "_bf_direction" in node:
+		return
+	if _single_process_game():
+		_attach_building(node, node.get_meta("bp_tool"), node.basis.z)
+
+func _attach_building(node: Node, tool: int, axis: Vector3) -> void:
+	var is_base := node is Fob
 	var methods: String = _facility.FACING_STATE + (_fortification.FOB_SETUP if is_base else _facility.FACILITY_SETUP)
-	if _tool == Tool.FACTORY:
+	if tool == Tool.FACTORY:
 		methods += _facility.FACTORY_EXIT
-	elif _tool == Tool.BARRACKS:
+	elif tool == Tool.BARRACKS:
 		methods += _facility.BARRACKS_EXIT
-	elif _tool == Tool.HELIPAD:
+	elif tool == Tool.HELIPAD:
 		methods += _vanilla_fixes.HELIPAD_MARK
 	if _extensions.attach(node, methods) == null:
 		return
@@ -234,9 +248,10 @@ func _on_added(node: Node, supply: Node, axis: Vector3) -> void:
 		node.set("_bf_slice", _collision.solid_boxes)
 		node.set("_bf_bunker", _fortification)
 		node.set("_bf_hesco", _hesco_script)
-	if _tool == Tool.FACTORY:
+	if tool == Tool.FACTORY:
 		node.set("_bf_register", _register_vehicle)
 	node.set("_bf_direction", axis)
+	node.set_meta("bp_tool", tool)
 
 func _register_vehicle(factory: Facility, unit: Vehicle) -> void:
 	if _extensions.attach(unit, _facility.VEHICLE_EXIT) == null:
