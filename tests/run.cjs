@@ -34,7 +34,8 @@ function main(args) {
   if (args.includes('--static')) return;
   const keep = args.includes('--keep');
   const save = args.includes('--save');
-  const body = read(path.join(__dirname, save ? 'save.gd' : 'placement.gd'));
+  const probe = save ? 'save.gd' : args.includes('--angles') ? 'angles.gd' : 'placement.gd';
+  const body = read(path.join(__dirname, probe));
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
   const fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
