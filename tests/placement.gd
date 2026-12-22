@@ -1,0 +1,130 @@
+# Appended to defilade-ea-test's fixture. Runs in a disposable match.
+const Tool = CommandLayer.Tool
+var bp
+var failures := []
+
+func check(ok, label):
+	if not ok:
+		failures.append(label)
+		print("PROBE FAIL ", label)
+
+func contracts():
+	var methods = {
+		CommandLayer: {"_area_error":3, "_commit_area":0, "_ghost_area":3, "ground_error":3, "_can_place":1},
+		BuildMask: {"idle_step":0, "tick":1, "_regions":0},
+		SupplyNet: {"_road_between":3, "_way_back":3, "build_facility":3},
+		Facility: {"setup":5, "register_departure":1, "vehicle_exit_point":0},
+		Vehicle: {"_step_factory_departure":1}, TrenchBrush: {"check_line":7},
+		TankPit: {"_site_plan":4}, TrenchNet: {"nav_blocks":0, "walkable_rects":0}
+	}
+	for script in methods:
+		var signature = {}
+		for m in script.get_script_method_list():
+			signature[m.name] = m.args.size()
+		for key in methods[script]:
+			check(signature.get(key,-1) == methods[script][key], "%s.%s args=%s" % [script.get_global_name(),key,signature.get(key,"missing")])
+	for key in ["_pit_face","_pit_press","_dragging","_ghost","_erasing","build_mask"]:
+		check(key in g.command, "CommandLayer." + key)
+	for k in ["FACTORY","BARRACKS","HELIPAD","RESEARCH","MEDIC_TENT","SILO","DOCKS"]:
+		check(bp._tools.facility_kind(Tool[k]) == Facility.Kind[k], "facility mapping " + k)
+
+func combinations():
+	var api = bp._api
+	var keys = ["free_rotation","building_ghost","placement_range"]
+	for bits in range(8):
+		for i in 3:
+			api.set_setting(keys[i], bool(bits & (1 << i)))
+		var c = CommandLayer.new()
+		bp._attach_command(c)
+		check(c.get("_bf_placement") == bp, "command %d" % bits)
+		for pair in [["_bf_oblique_pit",1],["_bf_clear_models",2],["_bf_grid_clear",6]]:
+			check(c.has_method(pair[0]) == bool(bits & pair[1]), "%d %s" % [bits,pair[0]])
+		check(("_bf_sampling" in c) == bool(bits & 4), "range %d" % bits)
+		c.free()
+	print("PROBE checked 8 command configurations")
+
+func previews(c):
+	c.build_mode = true
+	var b = c.build_mask
+	check(b.has_method("_bf_locate"), "mask layer")
+	check(g.supply.has_method("_bf_near_gate"), "road layer")
+	check(g.map.has_method("_bf_solid"), "navigation layer")
+	if not c.has_method("_bf_clear_models"): return
+	check(not c._bf_models.is_empty(), "model warmup")
+	for tool in [Tool.FOB,Tool.FACTORY,Tool.TANKPIT,Tool.CWALL,Tool.MINE,Tool.WIRE,Tool.OUTPOST]:
+		c.tool = tool
+		b.tick(0.016)
+		c._refresh_ghost()
+		check(b._active and b._tool == tool, "mask " + str(tool))
+		if b._active and tool not in [Tool.FOB,Tool.FACTORY]:
+			check(b._discs[0].z == 40.0, "cursor radius " + str(tool))
+		if tool in [Tool.CWALL, Tool.MINE]:
+			for i in 16:
+				var cell = c.trench.cell_of(Vector3(i*3,0,0))
+				check(c._bf_grid_clear(cell) == c._can_place(cell), "grid " + str(tool) + str(cell))
+	c.build_mode = false
+	print("PROBE previews models=",c._bf_models.size())
+
+func factory():
+	var f = Facility.new()
+	g.supply.add_child(f)
+	f.game = g
+	f.net = g.supply
+	f.kind = Facility.Kind.FACTORY
+	f.team = g.command.team
+	f.hp = 100
+	f.built = true
+	f._door_t = 1
+	f.global_position = Vector3(10,0,15)
+	bp._tool = Tool.FACTORY
+	bp._on_added(f,g.supply,Vector3.RIGHT)
+	if not f.has_method("_bf_begin_setup"):
+		check(false, "factory setup")
+		f.free()
+		return
+	for angle in [0,90,45]:
+		f._bf_direction = Basis(Vector3.UP, deg_to_rad(angle)).z
+		f._bf_begin_setup()
+		var exit_at = f.vehicle_exit_point()
+		var local = f.to_local(exit_at)
+		check(is_equal_approx(local.z,Facility.FAC_D*0.5+7.5), "exit %d" % angle)
+		if angle == 90:
+			var front = Rect2(f.global_position.x+12,f.global_position.z-1,2,2)
+			print("PROBE native rotated lane=",Facility.on_lane(f,front))
+		var unit = Vehicle.new()
+		g.add_child(unit)
+		unit.game = g
+		unit.map = g.map
+		unit.global_position = f.global_position
+		unit.begin_factory_departure(f,exit_at)
+		f.register_departure(unit)
+		for i in 6: unit._step_factory_departure(0.1)
+		var moved = f.to_local(unit.global_position)
+		check(moved.is_finite() and absf(moved.x)<0.001 and moved.z>0, "departure %d" % angle)
+		unit.free()
+	f.free()
+	bp._tool = -1
+
+func collision():
+	var centre = Vector3(7,0,13)
+	var dims = Vector3(4,2,10)
+	var turn = Basis(Vector3.UP, PI/4)
+	var boxes = bp._collision.solid_boxes(centre, Basis(Vector3.UP,PI/2), dims)
+	check(boxes.size()==1 and boxes[0].size.is_equal_approx(Vector3(10,2,4)), "quarter-turn footprint")
+	boxes = bp._collision.solid_boxes(centre,turn,dims)
+	for offset in [Vector3.ZERO,Vector3(1,0,4),Vector3(-1,0,-4)]:
+		var point = centre + turn * offset
+		check(boxes.any(func(box): return box.has_point(point)), "diagonal coverage")
+	var outside = centre + turn.x * 4.0
+	check(not boxes.any(func(box): return box.has_point(outside)), "diagonal clearance")
+
+func probe():
+	bp = g.command.get("_bf_placement")
+	if not is_instance_valid(bp): return "Missing Better Placement command layer"
+	contracts()
+	if failures.is_empty():
+		combinations()
+		previews(g.command)
+		collision()
+		factory()
+	return ", ".join(failures)

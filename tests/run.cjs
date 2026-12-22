@@ -1,0 +1,87 @@
+'use strict';
+const fs = require('fs'), path = require('path'), cp = require('child_process');
+const read = file => fs.readFileSync(file, 'utf8');
+const write = fs.writeFileSync;
+let work;
+
+function checkFiles(game) {
+  const mod = path.resolve(__dirname, '../better_placement');
+  const manifest = JSON.parse(read(path.join(mod, 'mod.json')));
+  const api = read(path.join(game, 'mods/DefiladeSE/core/DefiladeAPI.gd'));
+  const methods = new Set(Array.from(api.matchAll(/^func (\w+)\(/gm), m => m[1]));
+  const files = fs.readdirSync(mod, {recursive:true}).filter(n => n.endsWith('.gd'));
+  const missing = new Set();
+  const check = name => {
+    if (!fs.existsSync(path.join(mod, name))) missing.add(name);
+  };
+  check(manifest.entry);
+  for (const file of files) {
+    const source = read(path.join(mod,file));
+    for (const [, name] of source.matchAll(/"([\w/]+\.gd)"/g)) check(name);
+    for (const [, name] of source.matchAll(/\b_?api\.(\w+)\(/g))
+      if (!methods.has(name)) missing.add('SE.' + name);
+  }
+  if (missing.size) throw Error('Missing dependencies: ' + [...missing].join(', '));
+  console.log('Static checks passed: ' + manifest.id + ' ' + manifest.version + ', scripts=' + files.length);
+}
+
+function main(args) {
+  const game = path.resolve(__dirname, '../../../..');
+  checkFiles(game);
+  if (args.includes('--static')) return;
+  const keep = args.includes('--keep');
+  const body = read(path.join(__dirname,'placement.gd'));
+  const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
+  const fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false');
+  if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
+    throw Error('Close Defilade before starting the isolated match');
+  const dev = fs.realpathSync(path.join(game, 'dev'));
+  const binaries = ['Defilade.exe', 'Defilade.pck', 'libgodotsteam.windows.template_release.x86_64.dll',
+    'libsentry.windows.release.x86_64.dll', 'libsentry_orig.dll', 'steam_api64.dll', 'crashpad_wer.dll'];
+  for (const file of binaries) fs.accessSync(path.join(game, file));
+  work = fs.mkdtempSync(path.join(dev, '.ea-test-'));
+  const local = file => path.join(work, file);
+  // Shared files must never be opened for writing.
+  for (const file of binaries) fs.linkSync(path.join(game, file), local(file));
+  const copy = (from, to) => fs.cpSync(from, local(to), {
+    recursive: true, dereference: true, filter: f => !f.endsWith('.log')
+  });
+  copy(path.join(game, 'mods/DefiladeSE'), 'mods/DefiladeSE');
+  copy(path.join(__dirname,'../better_placement'), 'mods/better_placement');
+  const profile = local('Godot/app_userdata/Defilade');
+  fs.mkdirSync(profile,{recursive:true});
+  write(path.join(profile,'defiladese_config.json'),JSON.stringify({mod_settings:{better_placement:{
+    free_rotation:true,building_ghost:true,placement_range:true
+  }}}));
+  fs.mkdirSync(local('mods/ai_test'), {recursive: true});
+  write(local('mods/ai_test/mod.json'), JSON.stringify({
+    id: 'ai_test', name: 'Local fixture', version: '1', priority: 999, entry: 'main.gd'
+  }));
+  write(local('mods/ai_test/main.gd'), fixture + '\n' + body);
+  const log = local('test.log');
+  const run = cp.spawnSync(local('Defilade.exe'), [
+    '--windowed', '--position', '-2500,-2500', '--resolution', '1280x720',
+    '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
+    '--quit-after', '4600', '--log-file', log
+  ], {cwd: work, windowsHide: true, timeout: 235000, stdio: 'ignore',
+    env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700'}});
+  if (run.error) throw run.error;
+  if (!fs.existsSync(log)) throw Error('No engine log, exit=' + run.status);
+  const rows = read(log).split(/\r?\n/);
+  const errors = rows.filter(line => /ERROR:|Parse Error|\[ERROR\]|^EA_TEST FAIL/.test(line)
+    && !line.startsWith('ERROR: Sentry: Failed to locate crash handler (crashpad) - backend disabled'));
+  console.log(rows.filter(line => /^(\[version\]|EA_TEST |PROBE )/.test(line)).slice(-24).join('\n'));
+  if (run.status !== 0 || errors.length || !rows.includes('EA_TEST PASS'))
+    throw Error('exit=' + run.status + ', errors=' + errors.length + ', pass=' +
+      rows.includes('EA_TEST PASS') + '\n' + errors.slice(0, 5).join('\n'));
+  if (!keep) {
+    if (fs.realpathSync(work) !== work || path.dirname(work) !== dev ||
+        !path.basename(work).startsWith('.ea-test-')) throw Error('Unexpected cleanup path');
+    fs.rmSync(work, {recursive: true});
+    work = null;
+  }
+}
+
+try { main(process.argv.slice(2)); }
+catch (e) { console.error(e.message); process.exitCode = 1; }
+if (work) console.error('Retained: ' + work);
