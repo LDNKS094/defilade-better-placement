@@ -32,9 +32,9 @@ func contracts():
 
 func combinations():
 	var api = bp._api
-	var keys = ["free_rotation","building_ghost","placement_range"]
-	for bits in range(8):
-		for i in 3:
+	var keys = ["free_rotation","building_ghost","placement_range","range_fade"]
+	for bits in range(1 << keys.size()):
+		for i in keys.size():
 			api.set_setting(keys[i], bool(bits & (1 << i)))
 		var c = CommandLayer.new()
 		bp._attach_command(c)
@@ -43,8 +43,10 @@ func combinations():
 			check(c.has_method(pair[0]) == bool(bits & pair[1]), "%d %s" % [bits,pair[0]])
 		check(c._bf_free_rotation == bool(bits & 1), "rotation flag %d" % bits)
 		check(("_bf_sampling" in c) == bool(bits & 4), "range %d" % bits)
+		if bits & 4:
+			check(c._bf_range_fade == bool(bits & 8), "range fade %d" % bits)
 		c.free()
-	print("PROBE checked 8 command configurations")
+	print("PROBE checked 16 command configurations")
 
 func paused_range(c):
 	c.build_mode = false
@@ -143,15 +145,19 @@ func range_cache(c):
 	b.tick(0.31)
 	finish_mask(b)
 	check(b._px == initial, "invalidate on removal")
+	c._bf_range_fade = false
 	c.tool = Tool.MINE
 	b.tick(0.016)
 	finish_mask(b)
+	check(b._mat.get_shader_parameter("bp_feather") == 0.0, "hard edge")
 	var origin = b._cursor
 	var pixels = b._px.duplicate()
 	start = b.asked
 	b._cursor = origin + Vector2(16, 0)
 	b._follow(b._disc())
 	finish_mask(b)
+	check(b._mat.get_shader_parameter("bp_circle") == b._disc(), "hard edge did not follow cursor")
+	c._bf_range_fade = true
 	var moved = b.asked
 	b._cursor = origin
 	b._follow(b._disc())

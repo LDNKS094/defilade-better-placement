@@ -8,6 +8,7 @@ const RECENTER_M := 4.0
 # Installed on CommandLayer only for matches with cursor ranges.
 const COMMAND_RANGE := """
 var _bf_sampling: BuildMask
+var _bf_range_fade: bool
 
 func mask_tool() -> int:
 	var native := super.mask_tool()
@@ -44,7 +45,7 @@ void fragment() {""")
 	shader.code = code.replace("ALBEDO = tint;", """ALBEDO = tint;
 	if (bp_circle.z > 0.0) {
 		float remaining = bp_circle.z - distance(world.xz, bp_circle.xy);
-		a *= smoothstep(0.0, bp_feather, remaining);
+		a *= bp_feather > 0.0 ? smoothstep(0.0, bp_feather, remaining) : step(0.0, remaining);
 	}""")
 	material.shader = shader
 
@@ -56,7 +57,8 @@ func _begin(t: int, side: int) -> void:
 	if RenderingServer.frame_pre_draw.is_connected(_publish_move):
 		RenderingServer.frame_pre_draw.disconnect(_publish_move)
 	_mat.set_shader_parameter("bp_circle", Vector3.ZERO)
-	_mat.set_shader_parameter("bp_feather", 30.0 if t == Tool.FOB else 20.0)
+	var feather := 30.0 if t == Tool.FOB else 20.0
+	_mat.set_shader_parameter("bp_feather", feather if command._bf_range_fade else 0.0)
 	if t == Tool.FACTORY and _angles == null:
 		_angles = command._bf_placement._coverage.new(self, command._bf_placement)
 	super._begin(t, side)

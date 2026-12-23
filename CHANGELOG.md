@@ -13,7 +13,7 @@ Changes since v0.2.0.
 ### Placement previews
 
 - Factory previews highlight locations where at least one sampled orientation fits.
-- Placement highlights follow the cursor smoothly and fade at the outer edge.
+- Placement highlights follow the cursor smoothly with optional edge fading.
 
 ### Performance
 

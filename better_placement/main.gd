@@ -59,6 +59,10 @@ func _mod_init(api) -> void:
 		"type": "bool", "label": _locale.text(_locale.RANGE_LABEL), "default": true,
 		"description": _locale.text(_locale.RANGE_HELP)
 	})
+	api.register_setting("range_fade", {
+		"type": "bool", "label": _locale.text(_locale.FADE_LABEL), "default": true,
+		"description": _locale.text(_locale.FADE_HELP)
+	})
 	process_priority = 100
 	get_tree().node_added.connect(_on_layer_added)
 	api.log_info("Better Placement loaded (0.3.1)")
@@ -110,6 +114,8 @@ func _attach_command(command: CommandLayer) -> void:
 	if _extensions.attach_script(command, "placement/command.gd", extra) != null:
 		command.set("_bf_placement", self)
 		command.set("_bf_free_rotation", free_rotation)
+		if ranges:
+			command.set("_bf_range_fade", _api.get_setting("range_fade", true))
 
 func _attach_world(node: Node) -> void:
 	if node is WorkFootprint and not node.has_method("_bf_pits"):
