@@ -25,6 +25,7 @@ var _checks
 var _coverage: GDScript
 var _range_cache: GDScript
 var _atlas: GDScript
+var _house_range: GDScript
 var _scheduler: GDScript
 var _sampling: GDScript
 
@@ -95,6 +96,7 @@ func _attach_command(command: CommandLayer) -> void:
 	if ranges:
 		_range_cache = _extensions.script_for("preview/range/cache.gd")
 		_atlas = _extensions.script_for("preview/range/atlas.gd")
+		_house_range = _extensions.script_for("preview/range/house.gd")
 		_scheduler = _extensions.script_for("preview/range/scheduler.gd")
 		_sampling = _extensions.script_for("preview/range/sampling.gd")
 		_coverage = _extensions.script_for("preview/range/factory_coverage.gd")

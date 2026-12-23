@@ -13,6 +13,7 @@ var _cache
 var _mask
 var _maps := {}
 var _job
+var houses
 var _last := Tool.TANKPIT
 
 func global_job(t: int) -> bool:
@@ -38,6 +39,7 @@ func finish(complete: bool) -> void:
 		_mask._save_answers()
 		_mask._tool = -1
 		_mask._walking = false
+	houses = null
 	_job = null
 	started = false
 	tool = -1
@@ -96,6 +98,8 @@ func step(c: CommandLayer) -> bool:
 		if _mask._n <= 0:
 			_mask._alloc()
 		started = true
+		if tool == Tool.FOB and FobHouse.enabled:
+			houses = c._bf_placement._house_range.new()
 		_mask._begin(tool, c.team)
 		_signature = _stamp(c, tool, _mask._key)
 		if global_job(tool):

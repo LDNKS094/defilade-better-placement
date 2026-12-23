@@ -19,6 +19,7 @@ Changes since v0.2.0.
 
 - Placement previews now appear and update faster, including some base-game previews.
 - Free-placement FOB and tank pit previews warm up across the map while idle.
+- Background FOB previews spread house conversion checks across frames.
 
 ### Fixes
 

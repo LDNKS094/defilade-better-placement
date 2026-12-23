@@ -141,23 +141,11 @@ func step(mask) -> bool:
 			_next = _tile.position
 		var k := _next.y * _side + _next.x
 		if answers[k] == 0:
-			var p := _at(_next)
-			var at := Vector3(p.x, 0, p.y)
-			var ok: bool
-			if _tool == Tool.FOB:
-				ok = mask.command.ground_error(_tool, at, _team).is_empty()
-			else:
-				ok = mask._sampling.query(mask, at)
-			answers[k] = 2 if ok else 1
-			n += 1
-		_next.x += _stride
-		if _next.x >= _tile.end.x:
-			_next.x = _tile.position.x
-			_next.y += _stride
-			if _next.y >= _tile.end.y:
-				var id := _tile.position / SIDE
-				levels[id] = levels.get(id, 0) + 1
-				_stride = 0
+			answers[k] = _sample(mask, k)
+			if answers[k] != 0:
+				n += 1
+		if answers[k] != 0:
+			_advance()
 		if Time.get_ticks_usec() - start >= BuildMask.IDLE_US or mask.game._idle_spent():
 			break
 	if plan != null:
@@ -165,3 +153,22 @@ func step(mask) -> bool:
 	mask.asked += n
 	mask.spent_us += Time.get_ticks_usec() - start
 	return _stride != 0 or not _queue.is_empty()
+
+func _sample(mask, k: int) -> int:
+	if mask._scheduler.houses != null:
+		return mask._scheduler.houses.sample(mask, k)
+	var p := _at(_next)
+	var at := Vector3(p.x, 0, p.y)
+	if _tool == Tool.FOB:
+		return 2 if mask.command.ground_error(_tool, at, _team).is_empty() else 1
+	return 2 if mask._sampling.query(mask, at) else 1
+
+func _advance() -> void:
+	_next.x += _stride
+	if _next.x >= _tile.end.x:
+		_next.x = _tile.position.x
+		_next.y += _stride
+		if _next.y >= _tile.end.y:
+			var id := _tile.position / SIDE
+			levels[id] = levels.get(id, 0) + 1
+			_stride = 0

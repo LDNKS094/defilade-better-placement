@@ -239,7 +239,16 @@ func _restart_walk() -> void:
 	_has_outer = false
 
 # Defer unknown fringe cells until the inner disc has finished all native strides.
+# Staker-limited FOB warm-up uses the native walker. It needs answers only.
+func _ask(cell: int) -> void:
+	if _scheduler.houses != null:
+		_asked[cell] = _scheduler.houses.sample(self, cell)
+	else:
+		super._ask(cell)
+
 func _next_cell() -> int:
+	if _scheduler.houses != null and _scheduler.houses.pending >= 0:
+		return _scheduler.houses.pending
 	var k := super._next_cell()
 	if not _inner_pass:
 		return k
