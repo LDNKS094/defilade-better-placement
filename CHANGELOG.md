@@ -13,7 +13,7 @@ Changes since v0.2.0.
 ### Placement previews
 
 - Brighter green indicates more valid factory orientations.
-- Placement highlights follow the cursor immediately without leaving a trail.
+- Placement highlights follow the cursor smoothly and fade at the outer edge.
 
 ### Performance
 

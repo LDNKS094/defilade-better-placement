@@ -2,6 +2,8 @@ extends BuildMask
 
 const Tool = CommandLayer.Tool
 const RADIUS_M := 40.0
+const BUFFER_M := 8.0
+const RECENTER_M := 4.0
 
 # Installed on CommandLayer only for matches with cursor ranges.
 const COMMAND_RANGE := """
@@ -23,17 +25,40 @@ func ground_error(t: int, at: Vector3, side: int) -> String:
 """
 
 var _cursor := Vector2.INF
+var _inner_pass := false
+var _has_outer := false
 var _brush_kind := -1
 var _angles
 var _ranges
 var _scheduler
 var _sampling
 
+# Keep the native mask, contour and glow. Fade the final opacity in world space.
+func _alloc() -> void:
+	super._alloc()
+	var material := _mat as ShaderMaterial
+	var shader := Shader.new()
+	var code := material.shader.code.replace("void fragment() {", """uniform vec3 bp_circle = vec3(0.0);
+uniform sampler2D bp_coverage : filter_linear, repeat_disable;
+uniform bool bp_factory = false;
+void fragment() {""")
+	shader.code = code.replace("ALBEDO = tint;", """ALBEDO = tint;
+	if (bp_circle.z > 0.0) {
+		float remaining = bp_circle.z - distance(world.xz, bp_circle.xy);
+		a *= smoothstep(0.0, 6.0, remaining);
+	}
+	if (bp_factory) {
+		float fraction = texture(bp_coverage, uv).r;
+		ALBEDO *= mix(0.30, 1.0, fraction);
+	}""")
+	material.shader = shader
+
 func _save_answers() -> void:
 	_ranges.save(Vector2i(_tool, _team), _key, _asked, _angles.values if _tool == Tool.FACTORY else null)
 
 func _begin(t: int, side: int) -> void:
 	_save_answers()
+	_mat.set_shader_parameter("bp_circle", Vector3.ZERO)
 	if t == Tool.FACTORY and _angles == null:
 		_angles = command._bf_placement._coverage.new(self, command._bf_placement)
 	if _angles != null:
@@ -146,7 +171,7 @@ func _bf_locate() -> bool:
 			p = c.trench.centre_of(c._from)
 	if not p.is_finite():
 		return false
-	_cursor = Vector2(p.x, p.z).snapped(Vector2.ONE * CELL_M)
+	_cursor = Vector2(p.x, p.z)
 	# Update before the paused mask can sample. BuildMask starts new tools itself.
 	var kind := c._brush_kind if c.tool == Tool.TRENCH else -1
 	var changed := kind != _brush_kind
@@ -155,12 +180,25 @@ func _bf_locate() -> bool:
 		if changed:
 			_key = _key_now()
 			_new_round(false)
-		elif _discs[0] != _disc():
-			_move_region(_disc())
+		else:
+			_follow(_disc())
 	return true
 
 func _disc() -> Vector3:
-	return Vector3(_cursor.x, _cursor.y, RADIUS_M)
+	var radius := PTR_R if _tool == Tool.FOB else RADIUS_M
+	return Vector3(_cursor.x, _cursor.y, radius)
+
+func _sample_disc(view: Vector3) -> Vector3:
+	var centre := Vector2(view.x, view.y).snapped(Vector2.ONE * CELL_M)
+	return Vector3(centre.x, centre.y, view.z + BUFFER_M)
+
+func _follow(view: Vector3) -> void:
+	_mat.set_shader_parameter("bp_circle", view)
+	if not _discs.is_empty():
+		var d := _discs[0]
+		if Vector2(d.x - view.x, d.y - view.y).length_squared() <= RECENTER_M * RECENTER_M:
+			return
+	_move_region(_sample_disc(view))
 
 func _regions() -> Array[Vector3]:
 	if _scheduler.started:
@@ -169,21 +207,48 @@ func _regions() -> Array[Vector3]:
 		var discs: Array[Vector3] = _scheduler.regions()
 		if not discs.is_empty() or _tool == Tool.OUTPOST:
 			return discs
-	if _cursor.is_finite():
-		return [_disc()]
+	elif _cursor.is_finite():
+		var view := _disc()
+		_mat.set_shader_parameter("bp_circle", view)
+		return [_sample_disc(view)]
+	elif _tool == Tool.FOB and _stake_free():
+		var at := _pointer()
+		if at.is_finite():
+			var view := Vector3(at.x, at.y, PTR_R)
+			_mat.set_shader_parameter("bp_circle", view)
+			return [_sample_disc(view)]
+		return []
 	return super._regions()
 
 func _restart_walk() -> void:
 	_sampling._grid.clear()
 	super._restart_walk()
+	_inner_pass = _walking and not _scheduler.started and (_cursor.is_finite() or (_tool == Tool.FOB and _stake_free()))
+	_has_outer = false
 
-# Native free-stake FOB normally accumulates pointer discs along the drag.
+# Defer unknown fringe cells until the inner disc has finished all native strides.
+func _next_cell() -> int:
+	var k := super._next_cell()
+	if not _inner_pass:
+		return k
+	var d := _discs[0]
+	var radius := d.z - BUFFER_M + RECENTER_M
+	while k >= 0:
+		var offset := _origin + (Vector2(k % _n, k / _n) + Vector2.ONE * 0.5) * CELL_M - Vector2(d.x, d.y)
+		if offset.length_squared() <= radius * radius:
+			return k
+		_has_outer = true
+		k = super._next_cell()
+	_inner_pass = false
+	if not _has_outer:
+		return -1
+	super._restart_walk()
+	return super._next_cell()
+
 func _cover_pointer() -> void:
-	var at := _pointer().snapped(Vector2.ONE * CELL_M)
+	var at := _pointer()
 	if at.is_finite():
-		var disc := Vector3(at.x, at.y, PTR_R)
-		if _discs.is_empty() or _discs[0] != disc:
-			_move_region(disc)
+		_follow(Vector3(at.x, at.y, PTR_R))
 
 func _move_region(disc: Vector3) -> void:
 	var old := _cells[0] if not _cells.is_empty() else Rect2i()

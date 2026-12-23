@@ -154,11 +154,11 @@ func range_cache(c):
 	var pixels = b._px.duplicate()
 	start = b.asked
 	b._cursor = origin + Vector2(16, 0)
-	b._move_region(b._disc())
+	b._follow(b._disc())
 	finish_mask(b)
 	var moved = b.asked
 	b._cursor = origin
-	b._move_region(b._disc())
+	b._follow(b._disc())
 	finish_mask(b)
 	check(moved > start and moved - start < 1000 and b.asked == moved and b._px == pixels, "cursor cache")
 	bp._tool = -1
@@ -170,7 +170,7 @@ func resume_fob(c):
 	c.build_mode = true
 	c.tool = Tool.FOB
 	b.tick(0.31)
-	var disc = Vector3(320, 0, BuildMask.PTR_R)
+	var disc = b._sample_disc(Vector3(320, 0, BuildMask.PTR_R))
 	b._new_round(false)
 	b._move_region(disc)
 	var anchor = Vector2i((Vector2(disc.x, disc.y) - b._origin) / BuildMask.CELL_M).snapped(Vector2i(4, 4))
@@ -224,6 +224,12 @@ func obstacle_removal(c):
 	b._cursor = centre
 	b._new_round(false)
 	finish_mask(b)
+	var sample = b._discs[0]
+	var before = b.asked
+	b._cursor += Vector2(0.375, -0.125)
+	b._follow(b._disc())
+	check(b._mat.get_shader_parameter("bp_circle") == b._disc(), "subcell cursor snapped")
+	check(b._discs[0] == sample and not b._walking and b.asked == before, "small motion rescanned")
 	var cell = b._asked.find(2)
 	if cell < 0:
 		check(false, "no open pit cell")
@@ -236,7 +242,7 @@ func obstacle_removal(c):
 			g.arena.remove_box(id)
 		b.tick(0.31)
 		b._cursor = centre
-		b._move_region(b._disc())
+		b._follow(b._disc())
 		finish_mask(b)
 		check(b._asked[cell] == expected, "pit cache after obstacle change")
 	c.build_mode = false
@@ -256,7 +262,9 @@ func previews(c):
 		c._refresh_ghost()
 		check(b._active and b._tool == tool, "mask " + str(tool))
 		if b._active and tool not in [Tool.FOB,Tool.FACTORY]:
-			check(b._discs[0].z == 40.0, "cursor radius " + str(tool))
+			check(b._mat.get_shader_parameter("bp_circle").z == 40.0 and b._discs[0].z == 48.0, "cursor radius " + str(tool))
+		elif tool == Tool.FACTORY:
+			check(b._mat.get_shader_parameter("bp_circle") == Vector3.ZERO, "cursor clipping leaked")
 		if tool in [Tool.CWALL, Tool.MINE]:
 			for i in 16:
 				var cell = c.trench.cell_of(Vector3(i*3,0,0))

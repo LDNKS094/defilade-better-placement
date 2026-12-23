@@ -34,20 +34,7 @@ func _init(mask: BuildMask, placement) -> void:
 		directions.append(Vector2.from_angle(i * TAU / 64))
 	image = Image.create_empty(mask._n, mask._n, false, Image.FORMAT_R8)
 	texture = ImageTexture.create_from_image(image)
-	# Preserve the native depth, contour, glow and fade. Never edit the shared shader.
-	var material := mask._mat as ShaderMaterial
-	var code := material.shader.code
-	var shader := Shader.new()
-	code = code.replace("void fragment() {", """uniform sampler2D bp_coverage : filter_linear, repeat_disable;
-uniform bool bp_factory = false;
-void fragment() {""")
-	shader.code = code.replace("ALBEDO = tint;", """ALBEDO = tint;
-	if (bp_factory) {
-		float fraction = texture(bp_coverage, uv).r;
-		ALBEDO *= mix(0.30, 1.0, fraction);
-	}""")
-	material.shader = shader
-	material.set_shader_parameter("bp_coverage", texture)
+	mask._mat.set_shader_parameter("bp_coverage", texture)
 
 func upload() -> void:
 	image.set_data(image.get_width(), image.get_height(), false, Image.FORMAT_R8, values)
