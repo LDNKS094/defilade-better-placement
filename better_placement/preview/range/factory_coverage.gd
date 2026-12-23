@@ -9,10 +9,6 @@ var lane := Facility.exit_lane(Vector3.ZERO)
 var reach2 := lane.end.length_squared()
 var half_lane := lane.size * 0.5
 var pad_half: float = Facility.PAD[Facility.Kind.FACTORY] * 0.5
-var first_count: int
-var values := PackedByteArray()
-var image: Image
-var texture: ImageTexture
 
 var pads: Array[Rect2] = []
 var exits: Array[Rect2] = []
@@ -29,16 +25,15 @@ var dig := Rect2()
 func _init(mask: BuildMask, placement) -> void:
 	game = mask.game
 	checks = placement._checks
-	first_count = 16 if mask.command._bf_free_rotation else 4
-	for i in 64:
+	# Try the coarse set first. Each finer pass adds only new headings.
+	var free_rotation: bool = mask.command._bf_free_rotation
+	for i in range(0, 64, 4 if free_rotation else 16):
 		directions.append(Vector2.from_angle(i * TAU / 64))
-	image = Image.create_empty(mask._n, mask._n, false, Image.FORMAT_R8)
-	texture = ImageTexture.create_from_image(image)
-	mask._mat.set_shader_parameter("bp_coverage", texture)
-
-func upload() -> void:
-	image.set_data(image.get_width(), image.get_height(), false, Image.FORMAT_R8, values)
-	texture.update(image)
+	if free_rotation:
+		for i in range(2, 64, 4):
+			directions.append(Vector2.from_angle(i * TAU / 64))
+		for i in range(1, 64, 2):
+			directions.append(Vector2.from_angle(i * TAU / 64))
 
 func overlaps(at: Vector3, shape: Rect2, obstacle: Rect2) -> bool:
 	var p := Vector2(at.x, at.z)
@@ -101,6 +96,16 @@ func trench(world: Node, pad: Rect2) -> bool:
 
 func _blocked(at: Vector3, front: Vector2) -> bool:
 	var side := front.orthogonal()
+	for rect in exits:
+		var h := rect.size * 0.5
+		var delta := rect.get_center() - front * lane.get_center().y
+		if absf(delta.dot(front)) >= half_lane.y + h.dot(front.abs()):
+			continue
+		if absf(delta.dot(side)) >= half_lane.x + h.dot(side.abs()):
+			continue
+		var span := h + front.abs() * half_lane.y + side.abs() * half_lane.x
+		if absf(delta.x) < span.x and absf(delta.y) < span.y:
+			return true
 	for rect in pads:
 		var c := rect.get_center()
 		var h := rect.size * 0.5
@@ -124,52 +129,14 @@ func _blocked(at: Vector3, front: Vector2) -> bool:
 			return true
 	return cliff.has_area() and not checks.rock(at, cliff).is_empty()
 
-# Project opposite exits together. A bit marks an obstructed heading.
-func _exit_mask(boxes: Array[Rect2], count: int, shift := 0) -> int:
-	var mask := 0
-	var pairs := count >> 1
-	var stride := 64 / count
-	var mid := lane.get_center().y
-	for box in boxes:
-		var c := box.get_center()
-		var h := box.size * 0.5
-		for i in pairs:
-			var d := directions[i*stride+shift]
-			var side := d.orthogonal()
-			var along := d.dot(c)
-			if absf(absf(along) - mid) >= half_lane.y + h.dot(d.abs()): continue
-			if absf(side.dot(c)) >= half_lane.x + h.dot(side.abs()): continue
-			var span := h + d.abs()*half_lane.y + side.abs()*half_lane.x
-			var offset := d*mid
-			var delta := (c-offset).abs()
-			if delta.x < span.x and delta.y < span.y and absf(along-mid) < half_lane.y + h.dot(d.abs()):
-				mask |= 1 << i
-			delta = (c+offset).abs()
-			if delta.x < span.x and delta.y < span.y and absf(along+mid) < half_lane.y + h.dot(d.abs()):
-				mask |= 1 << (i+pairs)
-	return mask
-
-func _fraction(at: Vector3) -> float:
-	var body := not (pads.is_empty() and deliveries.is_empty() and turned.is_empty() and
-		corners.is_empty() and wet.is_empty() and not cliff.has_area() and not dig.has_area())
-	if not body and exits.is_empty():
-		return 1.0
-	# Refine only fully blocked samples. Each pass tests just the new directions.
-	var total := first_count
-	while total <= 64:
-		var count := total if total == first_count else total / 2
-		var shift := 0 if total == first_count else 64 / total
-		var mask := _exit_mask(exits, count, shift)
-		var free := 0
-		for i in count:
-			if mask & (1 << i):
-				continue
-			if not body or not _blocked(at, directions[i * (64 / count) + shift]):
-				free += 1
-		if free > 0 or first_count == 4:
-			return float(free) / total
-		total *= 2
-	return 0.0
+func _fits(at: Vector3) -> bool:
+	if exits.is_empty() and pads.is_empty() and deliveries.is_empty() and turned.is_empty() and \
+			corners.is_empty() and wet.is_empty() and not cliff.has_area() and not dig.has_area():
+		return true
+	for front in directions:
+		if not _blocked(at, front):
+			return true
+	return false
 
 func query(at: Vector3, mask: BuildMask) -> bool:
 	pads.clear()
@@ -181,7 +148,4 @@ func query(at: Vector3, mask: BuildMask) -> bool:
 	cliff = Rect2()
 	dig = Rect2()
 	var why := Facility.placement_error(game, at, mask._team, Facility.Kind.FACTORY)
-	var value := _fraction(at) if why.is_empty() else 0.0
-	var cell := Vector2i((Vector2(at.x, at.z) - mask._origin) / BuildMask.CELL_M)
-	values[cell.x + cell.y * mask._n] = roundi(value * 255.0)
-	return value > 0.0
+	return why.is_empty() and _fits(at)

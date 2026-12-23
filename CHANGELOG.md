@@ -12,7 +12,7 @@ Changes since v0.2.0.
 
 ### Placement previews
 
-- Brighter green indicates more valid factory orientations.
+- Factory previews highlight locations where at least one sampled orientation fits.
 - Placement highlights follow the cursor smoothly and fade at the outer edge.
 
 ### Performance

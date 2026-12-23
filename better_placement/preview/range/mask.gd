@@ -40,22 +40,16 @@ func _alloc() -> void:
 	var shader := Shader.new()
 	var code := material.shader.code.replace("void fragment() {", """uniform vec3 bp_circle = vec3(0.0);
 uniform float bp_feather = 20.0;
-uniform sampler2D bp_coverage : filter_linear, repeat_disable;
-uniform bool bp_factory = false;
 void fragment() {""")
 	shader.code = code.replace("ALBEDO = tint;", """ALBEDO = tint;
 	if (bp_circle.z > 0.0) {
 		float remaining = bp_circle.z - distance(world.xz, bp_circle.xy);
 		a *= smoothstep(0.0, bp_feather, remaining);
-	}
-	if (bp_factory) {
-		float fraction = texture(bp_coverage, uv).r;
-		ALBEDO *= mix(0.30, 1.0, fraction);
 	}""")
 	material.shader = shader
 
 func _save_answers() -> void:
-	_ranges.save(Vector2i(_tool, _team), _key, _asked, _angles.values if _tool == Tool.FACTORY else null)
+	_ranges.save(Vector2i(_tool, _team), _key, _asked)
 
 func _begin(t: int, side: int) -> void:
 	_save_answers()
@@ -65,8 +59,6 @@ func _begin(t: int, side: int) -> void:
 	_mat.set_shader_parameter("bp_feather", 30.0 if t == Tool.FOB else 20.0)
 	if t == Tool.FACTORY and _angles == null:
 		_angles = command._bf_placement._coverage.new(self, command._bf_placement)
-	if _angles != null:
-		_mat.set_shader_parameter("bp_factory", t == Tool.FACTORY)
 	super._begin(t, side)
 
 func _new_round(fresh: bool) -> void:
@@ -88,17 +80,11 @@ func _new_round(fresh: bool) -> void:
 	super._new_round(fresh)
 	if fresh and not saved.is_empty() and (saved[0] == _key or not changes.is_empty()):
 		_asked = saved[1]
-		if _tool == Tool.FACTORY:
-			_angles.values = saved[2]
 		_clear_regions(changes)
 		_restore_pixels(_cells)
 	elif not _scheduler.started and _cursor_range():
 		# A cold scan has no anchors yet. Keep provisional green out of _asked.
 		_px = _cand.duplicate()
-		_dirty = true
-	elif _tool == Tool.FACTORY:
-		_angles.values = PackedByteArray()
-		_angles.values.resize(_n * _n)
 		_dirty = true
 
 func _clear_regions(regions: Array[Rect2]) -> void:
@@ -110,8 +96,6 @@ func _clear_regions(regions: Array[Rect2]) -> void:
 				var k := j * _n + i
 				_asked[k] = 0
 				_px[k] = 0
-				if _tool == Tool.FACTORY:
-					_angles.values[k] = 0
 	_dirty = true
 
 func _restore_pixels(boxes: Array) -> void:
@@ -306,8 +290,6 @@ func _upload() -> void:
 		if not RenderingServer.frame_pre_draw.is_connected(_publish_move):
 			RenderingServer.frame_pre_draw.connect(_publish_move)
 		return
-	if _tool == Tool.FACTORY:
-		_angles.upload()
 	super._upload()
 
 func _managed(t: int) -> bool:

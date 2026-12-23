@@ -53,9 +53,9 @@ func probe():
 			for i in 200:
 				if not mask.due(): break
 				mask.idle_step(true)
-			if mask.due() or mask.asked == 0 or mask._angles.values.count(0) == mask._n * mask._n:
+			if mask.due() or mask.asked == 0 or not mask._asked.has(2):
 				return "Factory range missing after load"
-			if mask._angles.first_count != (16 if mode else 4):
+			if mask._angles.directions.size() != (64 if mode else 4):
 				return "Wrong factory coverage after load"
 			print("PROBE restored factory ", saved.at)
 			return ""

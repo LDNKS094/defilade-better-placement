@@ -74,10 +74,9 @@ func finish_mask(b):
 
 func check_full_scan(b):
 	var pixels = b._px.duplicate()
-	var ratios = b._angles.values.duplicate()
 	b._new_round(false)
 	finish_mask(b)
-	check(b._px == pixels and b._angles.values == ratios, "local update differs from full scan")
+	check(b._px == pixels, "local update differs from full scan")
 
 func range_cache(c):
 	c.build_mode = true
@@ -93,20 +92,17 @@ func range_cache(c):
 	check(b.asked == prior, "stale factory sample after team switch")
 	finish_mask(b)
 	var initial = b._px.duplicate()
-	var ratios = b._angles.values.duplicate()
-	check(Array(ratios).any(func(x): return x > 0 and x < 255), "partial factory coverage")
+	check(b._asked.has(2), "no valid factory positions")
 	check(b._mat.get_shader_parameter("mask") == b._tex, "native texture")
-	check(b._mat.get_shader_parameter("bp_factory"), "factory tint")
 	c.tool = Tool.BARRACKS
 	b.tick(0.016)
 	finish_mask(b)
-	check(not b._mat.get_shader_parameter("bp_factory"), "factory tint leaked")
 	check(not b._ranges.answers.has(Vector2i(Tool.MINE, c.team)), "quick tool retained")
 	var start = b.asked
 	c.tool = Tool.FACTORY
 	b.tick(0.016)
 	finish_mask(b)
-	check(b.asked == start and b._px == initial and b._angles.values == ratios, "factory reuse")
+	check(b.asked == start and b._px == initial, "factory reuse")
 	bp._tool = c.tool
 	bp._anchor = Vector3.ZERO
 	bp._direction = Vector3.RIGHT
@@ -131,7 +127,7 @@ func range_cache(c):
 	g.supply.facilities.append(fac)
 	b.tick(0.31)
 	finish_mask(b)
-	check(b.asked > start and b.asked - start < b._asked.size() - b._asked.count(0) and b._angles.values != ratios, "local build")
+	check(b.asked > start and b.asked - start < b._asked.size() - b._asked.count(0) and b._px != initial, "local build")
 	check_full_scan(b)
 	c.tool = Tool.BARRACKS
 	b.tick(0.016)
@@ -146,7 +142,7 @@ func range_cache(c):
 	fac.free()
 	b.tick(0.31)
 	finish_mask(b)
-	check(b._px == initial and b._angles.values == ratios, "invalidate on removal")
+	check(b._px == initial, "invalidate on removal")
 	c.tool = Tool.MINE
 	b.tick(0.016)
 	finish_mask(b)

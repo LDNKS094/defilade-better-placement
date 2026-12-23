@@ -254,6 +254,6 @@ func _affected(item: Array, tool: int) -> Rect2:
 	return area
 
 # Coarse painted pixels are provisional. Keep only exact answers across tools.
-func save(slot: Vector2i, stamp: int, asked: PackedByteArray, coverage) -> void:
+func save(slot: Vector2i, stamp: int, asked: PackedByteArray) -> void:
 	if slot.x >= 0 and slot.x not in QUICK:
-		answers[slot] = [stamp, asked.duplicate(), coverage]
+		answers[slot] = [stamp, asked.duplicate()]
