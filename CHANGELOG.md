@@ -24,5 +24,6 @@ Changes since v0.2.0.
 ### Fixes
 
 - Reduced gaps when opening a placement preview or moving quickly across the map.
+- Tank pit previews update when construction starts or is cancelled.
 - Factory exit clearance follows the actual exit.
 - Outposts can now connect to rotated FOBs.

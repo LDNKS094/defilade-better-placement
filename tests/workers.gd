@@ -23,6 +23,7 @@ func probe():
 		if atlas._task < 0:
 			return "Missing worker"
 		# The foreground has already sampled this cell. No tile may replace it.
+		var prefilled: int = b._asked.size() - b._asked.count(0)
 		var first = atlas._pending.keys()[0]
 		var cell = atlas._bounds(first).position
 		var key = cell.y * b._n + cell.x
@@ -50,7 +51,10 @@ func probe():
 				if wrong <= 3:
 					print("PROBE mismatch ", tool, " ", p, " got ", b._asked[k])
 		g.arena.plan.batch_end()
-		print("PROBE worker ", tool, " live checks ", b._asked.count(0), " wrong ", wrong)
+		var compared: int = b._asked.size() - b._asked.count(0)
+		if compared <= prefilled:
+			return "No worker answers to compare"
+		print("PROBE tool ", tool, " compared ", compared, " worker ", compared - prefilled, " wrong ", wrong)
 		if wrong:
 			return "Worker and native checks disagree"
 		scheduler.finish(false)
@@ -78,9 +82,45 @@ func probe():
 	b._begin(Tool.TANKPIT, c.team)
 	if atlas._pending.has(id) or b._asked[key] != 0 or atlas._pending.is_empty():
 		return "Road edit did not invalidate just its region"
+	var error = check_pit_change(c, b, atlas)
+	if error != "":
+		return error
 	scheduler.close()
 	if atlas._task >= 0 or atlas._worker != null:
 		return "Unreaped worker"
 	print("PROBE interruption, road invalidation and shutdown passed")
 	get_tree().paused = false
+	return ""
+
+func check_pit_change(c, b, atlas) -> String:
+	var bp = c._bf_placement
+	var at := Vector3(320, 0, 0)
+	var cell := Vector2i(((Vector2(at.x, at.z) - b._origin) / BuildMask.CELL_M).floor())
+	var key: int = cell.y * b._n + cell.x
+	var tile: Vector2i = cell / atlas.SIDE
+	var far := Vector2i(2, 2)
+	var distant: Vector2i = atlas._bounds(far).position
+	var far_key: int = distant.y * b._n + distant.x
+	if not atlas._pending.has(tile) or not atlas._pending.has(far):
+		return "Missing test tiles"
+	b._asked[far_key] = 2
+	b._asked[key] = 2
+	var pit = bp._pit.new().place(g, c.team, at, PI / 4, bp._collision.solid_boxes)
+	for removed in [false, true]:
+		if removed:
+			g.pits.erase(pit)
+			pit.release()
+		var stamp = b._key_now()
+		if stamp == b._key:
+			return "Pit edit did not change cache key"
+		b._key = stamp
+		b._new_round(false)
+		if atlas._pending.has(tile) or b._asked[key] != 0:
+			return "Stale pit tile"
+		if not atlas._pending.has(far) or b._asked[far_key] != 2:
+			return "Pit invalidated distant tile"
+		atlas._next = cell
+		b._asked[key] = atlas._sample(b, key)
+		if b._asked[key] != (2 if removed else 1):
+			return "Wrong pit answer after edit"
 	return ""

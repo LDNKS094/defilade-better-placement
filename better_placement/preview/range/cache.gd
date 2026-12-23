@@ -26,6 +26,7 @@ var _reach: float
 # its previous snapshot until it consumes the delta, even across several edits.
 var _terrain := {}
 var trench_bounds: Array[Rect2] = []
+var pit_regions := {}
 var _bases := {}
 var _box_rects: Array[Rect2] = []
 var _shape_changes := -1
@@ -84,20 +85,23 @@ func _capture_boxes(arena: Arena) -> void:
 			var size := Vector2(box.size.x, box.size.z)
 			_box_rects[i] = Rect2(Vector2(box.center.x, box.center.z) - size * 0.5, size)
 
-func _local_changes(before: Array, after: Array, regions: Array[Rect2]) -> void:
-	var reach: float = after[4]
-	if not is_same(before[0], after[0]):
-		for rect: Rect2 in before[0]:
-			if before[0][rect] != after[0].get(rect):
+func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]) -> void:
+	var reach: float = after.reach
+	for bounds: Rect2 in before.pits:
+		if not after.pits.has(bounds):
+			regions.append(bounds)
+	if not is_same(before.terrain, after.terrain):
+		for rect: Rect2 in before.terrain:
+			if before.terrain[rect] != after.terrain.get(rect):
 				regions.append(rect.grow(reach))
-	if not is_same(before[1], after[1]):
-		for id in before[1]:
-			if before[1][id] != after[1].get(id):
-				regions.append(Rect2(before[1][id][0], Vector2.ZERO).grow(after[3]))
-	if not is_same(before[2], after[2]):
-		for i in before[2].size():
-			var rect: Rect2 = before[2][i]
-			if rect != Rect2() and (i >= after[2].size() or rect != after[2][i]):
+	if not is_same(before.bases, after.bases):
+		for id in before.bases:
+			if before.bases[id] != after.bases.get(id):
+				regions.append(Rect2(before.bases[id][0], Vector2.ZERO).grow(after.spacing))
+	if not is_same(before.boxes, after.boxes):
+		for i in before.boxes.size():
+			var rect: Rect2 = before.boxes[i]
+			if rect != Rect2() and (i >= after.boxes.size() or rect != after.boxes[i]):
 				regions.append(rect.grow(reach))
 
 # Arena retains dead boxes. Both removal and reshape increment shape_changes.
@@ -130,6 +134,12 @@ func capture(c: CommandLayer, tool := -1) -> void:
 	_spacing = maxf(net.own_spacing(), maxf(net.min_spacing(), net.enemy_spacing()))
 	var pit := TankPit.footprint(Vector3.ZERO, 0.0, TankPit.dims_for(_team, g))
 	_reach = maxf(pit.position.length(), pit.end.length()) + 3.0
+	# Unfinished pits already block placement before any terrain or box changes.
+	if tool == -1 or tool == Tool.TANKPIT:
+		pit_regions = {}
+		for existing: TankPit in g.pits:
+			if is_instance_valid(existing):
+				pit_regions[existing.carve.grow(_reach + 2.0)] = true
 	var world := hash(context)
 	if world != _world:
 		_capture_terrain(g)
@@ -193,13 +203,17 @@ func key(tool: int) -> int:
 	_pending = [hash(context), _facilities, upstream, _posts if tool == Tool.OUTPOST else {}]
 	if not tiled:
 		return hash(_pending)
-	var stamp := hash([_pending, _world, _obstacles, _posts])
+	var pits := pit_regions if tool == Tool.TANKPIT else {}
+	var stamp := hash([_pending, _world, _obstacles, _posts, pits])
 	var reach := _reach
 	if tool == Tool.FOB:
 		reach = maxf(Fob.foot_half(_main) * sqrt(2.0) + SupplyNet.ROAD_CLEAR, Fob.door_off(_main) + SupplyNet.BASE_CLEAR)
 	var spacing := maxf(_spacing, reach * 2) if tool == Tool.FOB else reach * 2
 	_pending[3] = _posts
-	_pending.append([_terrain, _bases, _box_rects, spacing, reach])
+	_pending.append({
+		"terrain": _terrain, "bases": _bases, "boxes": _box_rects,
+		"spacing": spacing, "reach": reach, "pits": pits,
+	})
 	return stamp
 
 # Both old and new footprints matter, including moves while a tool is inactive.

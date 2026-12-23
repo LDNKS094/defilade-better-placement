@@ -55,9 +55,8 @@ func capture(mask, zones: Array[Vector3]) -> void:
 		_reservations.assign(arena._no_build)
 		for sp in arena.spawns:
 			_regions.append(Rect2(Vector2(sp.x, sp.z), Vector2.ZERO).grow(reach + Arena.SPAWN_CLEAR))
-		for pit in g.pits:
-			if is_instance_valid(pit):
-				_regions.append(pit.carve.grow(reach + 2.0))
+		for bounds: Rect2 in mask._ranges.pit_regions:
+			_regions.append(bounds)
 		if arena.way != null and arena.way.live():
 			for segment in arena.way.segs:
 				_ways.append([segment.a, segment.b, segment.w])
