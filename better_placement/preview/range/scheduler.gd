@@ -83,7 +83,9 @@ func schedule(c: CommandLayer, delta: float) -> void:
 		return
 	_timer = BuildMask.KEY_EVERY
 	if started:
-		if _job == null and _current(c):
+		# Keep a partial house search across time slices while its inputs match.
+		var pending_house: bool = houses != null and houses.pending >= 0
+		if (_job == null or pending_house) and _current(c):
 			return
 		finish(false)
 	var cam: Camera3D = c.game.camera

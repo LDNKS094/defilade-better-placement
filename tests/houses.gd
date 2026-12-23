@@ -31,9 +31,22 @@ func probe():
 	b._ask(first)
 	if b._asked[first] != 0 or b._next_cell() != first:
 		return "Partial answer published"
-	scheduler.finish(false)
+	# A time slice may end between two candidates for the same house.
+	var search = scheduler.houses
+	scheduler.started = true
+	scheduler._signature = scheduler._stamp(c, FOB, b._key)
+	scheduler._job = scheduler._maps[Vector2i(FOB, c.team)]
+	b._active = false
+	b._fade = 0.0
+	scheduler.schedule(c, 1.0)
+	if scheduler.houses != search or search.pending != first:
+		return "House progress lost at rotation"
+	c.build_mode = true
+	scheduler.interrupt(c)
+	c.build_mode = false
 	if scheduler.houses != null or g.has_meta("bp_range_house"):
 		return "House search survived interruption"
+	b._begin(FOB, c.team)
 
 	scheduler.houses = c._bf_placement._house_range.new()
 	for k in cells:
