@@ -38,6 +38,7 @@ function main(args) {
   const fourWay = args.includes('--save-four-way');
   const save = factoryOnly || fourWay || args.includes('--save');
   const probe = save ? 'save.gd' : args.includes('--angles') ? 'angles.gd'
+    : args.includes('--native-edge') ? 'native_edge.gd'
     : args.includes('--workers') ? 'workers.gd'
     : args.includes('--houses') ? 'houses.gd' : 'placement.gd';
   const body = read(path.join(__dirname, probe));
@@ -70,7 +71,7 @@ function main(args) {
   for (const phase of save ? ['save', 'restore'] : ['test']) {
     write(path.join(profile,'defiladese_config.json'),JSON.stringify({mod_settings:{better_placement:{
       free_rotation: factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
-      building_ghost:phase !== 'restore', placement_range:true
+      building_ghost:phase !== 'restore', placement_range:true, range_fade:!args.includes('--native-edge')
     }}}));
     const log = local(phase + '.log');
     const run = cp.spawnSync(local('Defilade.exe'), [

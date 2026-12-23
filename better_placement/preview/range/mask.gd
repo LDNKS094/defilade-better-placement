@@ -26,6 +26,7 @@ func ground_error(t: int, at: Vector3, side: int) -> String:
 """
 
 var _cursor := Vector2.INF
+var _cursor_t := 0.0
 var _inner_pass := false
 var _has_outer := false
 var _brush_kind := -1
@@ -34,22 +35,18 @@ var _ranges
 var _scheduler
 var _sampling
 
-# A hard circle must enter the mask before native contour and glow are computed.
 func _alloc() -> void:
 	super._alloc()
+	if not command._bf_range_fade:
+		return
 	var material := _mat as ShaderMaterial
 	var shader := Shader.new()
 	var code := material.shader.code.replace("void fragment() {", """uniform vec3 bp_circle = vec3(0.0);
 uniform float bp_feather = 20.0;
 void fragment() {""")
-	code = code.replace("float w = clamp(fwidth(m)", """float remaining = bp_circle.z - distance(world.xz, bp_circle.xy);
-	if (bp_circle.z > 0.0 && bp_feather == 0.0) {
-		// Native mask_at averages two adjacent texels across a straight edge.
-		m = min(m, clamp(0.5 + remaining / (2.0 * cell_m), 0.0, 1.0));
-	}
-	float w = clamp(fwidth(m)""")
 	shader.code = code.replace("ALBEDO = tint;", """ALBEDO = tint;
-	if (bp_circle.z > 0.0 && bp_feather > 0.0) {
+	if (bp_circle.z > 0.0) {
+		float remaining = bp_circle.z - distance(world.xz, bp_circle.xy);
 		a *= smoothstep(0.0, bp_feather, remaining);
 	}""")
 	material.shader = shader
@@ -61,9 +58,9 @@ func _begin(t: int, side: int) -> void:
 	_save_answers()
 	if RenderingServer.frame_pre_draw.is_connected(_publish_move):
 		RenderingServer.frame_pre_draw.disconnect(_publish_move)
-	_mat.set_shader_parameter("bp_circle", Vector3.ZERO)
-	var feather := 30.0 if t == Tool.FOB else 20.0
-	_mat.set_shader_parameter("bp_feather", feather if command._bf_range_fade else 0.0)
+	if command._bf_range_fade:
+		_mat.set_shader_parameter("bp_circle", Vector3.ZERO)
+		_mat.set_shader_parameter("bp_feather", 30.0 if t == Tool.FOB else 20.0)
 	if t == Tool.FACTORY and _angles == null:
 		_angles = command._bf_placement._coverage.new(self, command._bf_placement)
 	super._begin(t, side)
@@ -152,7 +149,9 @@ func tick(delta: float) -> void:
 		_push_fade()
 	else:
 		# BuildMask shares the staker timer with the free FOB pointer.
-		if command.tool == Tool.FOB and _stake_free():
+		if not command._bf_range_fade:
+			_cursor_t -= delta
+		elif command.tool == Tool.FOB and _stake_free():
 			_men_t = 0.0
 		super.tick(delta)
 	if not _active and was_local:
@@ -180,7 +179,7 @@ func _bf_locate() -> bool:
 		if changed:
 			_key = _key_now()
 			_new_round(false)
-		else:
+		elif command._bf_range_fade or _cursor_t <= 0.0:
 			_follow(_disc())
 	return true
 
@@ -189,16 +188,30 @@ func _disc() -> Vector3:
 	return Vector3(_cursor.x, _cursor.y, radius)
 
 func _sample_disc(view: Vector3) -> Vector3:
+	if not command._bf_range_fade:
+		return view
 	var centre := Vector2(view.x, view.y).snapped(Vector2.ONE * CELL_M)
 	return Vector3(centre.x, centre.y, view.z + BUFFER_M)
 
 func _follow(view: Vector3) -> void:
+	if not command._bf_range_fade:
+		_cursor_t = MEN_EVERY
+		if _discs.is_empty() or _discs[0] != view:
+			_move_region(view)
+		return
 	_mat.set_shader_parameter("bp_circle", view)
 	if not _discs.is_empty():
 		var d := _discs[0]
 		if Vector2(d.x - view.x, d.y - view.y).length_squared() <= RECENTER_M * RECENTER_M:
 			return
 	_move_region(_sample_disc(view))
+
+func _cursor_regions(view: Vector3) -> Array[Vector3]:
+	if command._bf_range_fade:
+		_mat.set_shader_parameter("bp_circle", view)
+	else:
+		_cursor_t = MEN_EVERY
+	return [_sample_disc(view)]
 
 func _regions() -> Array[Vector3]:
 	if _scheduler.started:
@@ -208,15 +221,11 @@ func _regions() -> Array[Vector3]:
 		if not discs.is_empty() or _tool == Tool.OUTPOST:
 			return discs
 	elif _cursor.is_finite():
-		var view := _disc()
-		_mat.set_shader_parameter("bp_circle", view)
-		return [_sample_disc(view)]
+		return _cursor_regions(_disc())
 	elif _tool == Tool.FOB and _stake_free():
 		var at := _pointer()
 		if at.is_finite():
-			var view := Vector3(at.x, at.y, PTR_R)
-			_mat.set_shader_parameter("bp_circle", view)
-			return [_sample_disc(view)]
+			return _cursor_regions(Vector3(at.x, at.y, PTR_R))
 		return []
 	return super._regions()
 
@@ -226,7 +235,7 @@ func _cursor_range() -> bool:
 func _restart_walk() -> void:
 	_sampling._grid.clear()
 	super._restart_walk()
-	_inner_pass = _walking and not _scheduler.started and _cursor_range()
+	_inner_pass = command._bf_range_fade and _walking and not _scheduler.started and _cursor_range()
 	_has_outer = false
 
 # Defer unknown fringe cells until the inner disc has finished all native strides.

@@ -37,7 +37,7 @@ Open **Better Placement** in the mod configuration menu (MCM).
 | Free rotation | Off | Hold Ctrl while dragging to rotate freely in single-player. |
 | Model previews | On | Shows a translucent model during placement. |
 | Placement range | On | Shows buildable ground around the cursor for additional tools. |
-| Fade range edges | On | Softens the outer edge of the cursor range. Turn off for a sharp boundary. |
+| Fade range edges | On | Softens the outer edge of the cursor range. Turn off to use the original game shader and outline. |
 
 ## Compatibility
 

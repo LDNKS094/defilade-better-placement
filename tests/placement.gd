@@ -145,22 +145,15 @@ func range_cache(c):
 	b.tick(0.31)
 	finish_mask(b)
 	check(b._px == initial, "invalidate on removal")
-	c._bf_range_fade = false
 	c.tool = Tool.MINE
 	b.tick(0.016)
 	finish_mask(b)
-	check(b._mat.get_shader_parameter("bp_feather") == 0.0, "hard edge")
-	var shader: String = b._mat.shader.code
-	var clip := shader.find("m = min(m,")
-	check(clip >= 0 and clip < shader.find("fwidth(m)"), "cursor edge bypassed native outline")
 	var origin = b._cursor
 	var pixels = b._px.duplicate()
 	start = b.asked
 	b._cursor = origin + Vector2(16, 0)
 	b._follow(b._disc())
 	finish_mask(b)
-	check(b._mat.get_shader_parameter("bp_circle") == b._disc(), "hard edge did not follow cursor")
-	c._bf_range_fade = true
 	var moved = b.asked
 	b._cursor = origin
 	b._follow(b._disc())
