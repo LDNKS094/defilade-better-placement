@@ -150,6 +150,9 @@ func range_cache(c):
 	b.tick(0.016)
 	finish_mask(b)
 	check(b._mat.get_shader_parameter("bp_feather") == 0.0, "hard edge")
+	var shader: String = b._mat.shader.code
+	var clip := shader.find("m = min(m,")
+	check(clip >= 0 and clip < shader.find("fwidth(m)"), "cursor edge bypassed native outline")
 	var origin = b._cursor
 	var pixels = b._px.duplicate()
 	start = b.asked

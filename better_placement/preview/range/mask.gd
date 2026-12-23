@@ -34,7 +34,7 @@ var _ranges
 var _scheduler
 var _sampling
 
-# Keep the native mask, contour and glow. Fade the final opacity in world space.
+# A hard circle must enter the mask before native contour and glow are computed.
 func _alloc() -> void:
 	super._alloc()
 	var material := _mat as ShaderMaterial
@@ -42,10 +42,15 @@ func _alloc() -> void:
 	var code := material.shader.code.replace("void fragment() {", """uniform vec3 bp_circle = vec3(0.0);
 uniform float bp_feather = 20.0;
 void fragment() {""")
+	code = code.replace("float w = clamp(fwidth(m)", """float remaining = bp_circle.z - distance(world.xz, bp_circle.xy);
+	if (bp_circle.z > 0.0 && bp_feather == 0.0) {
+		// Native mask_at averages two adjacent texels across a straight edge.
+		m = min(m, clamp(0.5 + remaining / (2.0 * cell_m), 0.0, 1.0));
+	}
+	float w = clamp(fwidth(m)""")
 	shader.code = code.replace("ALBEDO = tint;", """ALBEDO = tint;
-	if (bp_circle.z > 0.0) {
-		float remaining = bp_circle.z - distance(world.xz, bp_circle.xy);
-		a *= bp_feather > 0.0 ? smoothstep(0.0, bp_feather, remaining) : step(0.0, remaining);
+	if (bp_circle.z > 0.0 && bp_feather > 0.0) {
+		a *= smoothstep(0.0, bp_feather, remaining);
 	}""")
 	material.shader = shader
 
