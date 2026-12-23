@@ -186,7 +186,10 @@ func resume_fob(c):
 	check(b._px[k - 1] == 255 and b._asked[k - 1] == 0, "missing temporary coarse fill")
 	check(b._px[k + 1] == 0 and b._asked[k + 1] == 1, "coarse fill overwrote denial")
 	check(b.asked == before, "restore ran placement checks")
-	check(not b._dirty and b._img.get_data() == b._px, "moved circle waiting for idle scan")
+	check(RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing move upload")
+	b._publish_move()
+	check(not b._dirty and b._img.get_data() == b._px, "move without idle budget")
+	check(b._mat.get_shader_parameter("bp_feather") == 30.0, "FOB fade")
 	b._new_round(false)
 	b._move_region(disc)
 	finish_mask(b)
@@ -262,7 +265,8 @@ func previews(c):
 		c._refresh_ghost()
 		check(b._active and b._tool == tool, "mask " + str(tool))
 		if b._active and tool not in [Tool.FOB,Tool.FACTORY]:
-			check(b._mat.get_shader_parameter("bp_circle").z == 40.0 and b._discs[0].z == 48.0, "cursor radius " + str(tool))
+			check(b._mat.get_shader_parameter("bp_circle").z == 54.0 and b._discs[0].z == 62.0, "cursor radius " + str(tool))
+			check(b._mat.get_shader_parameter("bp_feather") == 20.0, "cursor fade")
 		elif tool == Tool.FACTORY:
 			check(b._mat.get_shader_parameter("bp_circle") == Vector3.ZERO, "cursor clipping leaked")
 		if tool in [Tool.CWALL, Tool.MINE]:

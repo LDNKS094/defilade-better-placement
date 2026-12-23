@@ -2,6 +2,7 @@ extends RefCounted
 
 # One job uses the native BuildMask walker while the foreground is idle.
 const Tool = CommandLayer.Tool
+const FOCUS_STEP_M := 40.0
 var tool := -1
 var started := false
 var _timer := BuildMask.KEY_EVERY
@@ -77,7 +78,7 @@ func schedule(c: CommandLayer, delta: float) -> void:
 	var eye := cam.global_position
 	var back := cam.global_basis.z
 	var focus := eye - back * (eye.y / back.y)
-	_centre = Vector2(focus.x, focus.z).snapped(Vector2.ONE * _mask.RADIUS_M)
+	_centre = Vector2(focus.x, focus.z).snapped(Vector2.ONE * FOCUS_STEP_M)
 	_cache.capture(c)
 	tool = -1
 	var order: Array = _cache.BASE + _cache.FOLLOW

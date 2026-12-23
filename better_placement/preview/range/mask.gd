@@ -1,7 +1,7 @@
 extends BuildMask
 
 const Tool = CommandLayer.Tool
-const RADIUS_M := 40.0
+const RADIUS_M := 54.0
 const BUFFER_M := 8.0
 const RECENTER_M := 4.0
 
@@ -39,13 +39,14 @@ func _alloc() -> void:
 	var material := _mat as ShaderMaterial
 	var shader := Shader.new()
 	var code := material.shader.code.replace("void fragment() {", """uniform vec3 bp_circle = vec3(0.0);
+uniform float bp_feather = 20.0;
 uniform sampler2D bp_coverage : filter_linear, repeat_disable;
 uniform bool bp_factory = false;
 void fragment() {""")
 	shader.code = code.replace("ALBEDO = tint;", """ALBEDO = tint;
 	if (bp_circle.z > 0.0) {
 		float remaining = bp_circle.z - distance(world.xz, bp_circle.xy);
-		a *= smoothstep(0.0, 6.0, remaining);
+		a *= smoothstep(0.0, bp_feather, remaining);
 	}
 	if (bp_factory) {
 		float fraction = texture(bp_coverage, uv).r;
@@ -58,7 +59,10 @@ func _save_answers() -> void:
 
 func _begin(t: int, side: int) -> void:
 	_save_answers()
+	if RenderingServer.frame_pre_draw.is_connected(_publish_move):
+		RenderingServer.frame_pre_draw.disconnect(_publish_move)
 	_mat.set_shader_parameter("bp_circle", Vector3.ZERO)
+	_mat.set_shader_parameter("bp_feather", 30.0 if t == Tool.FOB else 20.0)
 	if t == Tool.FACTORY and _angles == null:
 		_angles = command._bf_placement._coverage.new(self, command._bf_placement)
 	if _angles != null:
@@ -263,8 +267,12 @@ func _move_region(disc: Vector3) -> void:
 				_px[cell] = 0
 	_restore_pixels(_cells)
 	_restart_walk()
-	# Publish the moved circle now. Idle samples keep the native upload cadence.
 	_upload()
+
+func _publish_move() -> void:
+	RenderingServer.frame_pre_draw.disconnect(_publish_move)
+	super._upload()
+	super._push_bounds()
 
 # Keep the shader clip rectangle paired with the last uploaded mask, including
 # when a native rescan starts between a cursor move and the next upload.
@@ -276,11 +284,14 @@ func _upload() -> void:
 	if _scheduler.started:
 		_dirty = false
 		return
+	# Coalesce movement and native idle uploads, regardless of which runs first.
+	if _cursor.is_finite() or (_tool == Tool.FOB and _stake_free()):
+		if not RenderingServer.frame_pre_draw.is_connected(_publish_move):
+			RenderingServer.frame_pre_draw.connect(_publish_move)
+		return
 	if _tool == Tool.FACTORY:
 		_angles.upload()
 	super._upload()
-	if _cursor.is_finite() or (_tool == Tool.FOB and _stake_free()):
-		super._push_bounds()
 
 func _managed(t: int) -> bool:
 	return t in _ranges.BASE or t in _ranges.FOLLOW
