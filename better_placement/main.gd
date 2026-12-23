@@ -1,5 +1,7 @@
 extends Node
 
+signal stop_range_jobs
+
 const Tool = CommandLayer.Tool
 const RANGE_PREVIEW := "preview/range/mask.gd"
 
@@ -25,6 +27,8 @@ var _checks
 var _coverage: GDScript
 var _range_cache: GDScript
 var _atlas: GDScript
+var _range_worker: GDScript
+var _range_terrain: GDScript
 var _house_range: GDScript
 var _scheduler: GDScript
 var _sampling: GDScript
@@ -96,6 +100,8 @@ func _attach_command(command: CommandLayer) -> void:
 	if ranges:
 		_range_cache = _extensions.script_for("preview/range/cache.gd")
 		_atlas = _extensions.script_for("preview/range/atlas.gd")
+		_range_worker = _extensions.script_for("preview/range/worker.gd")
+		_range_terrain = _extensions.script_for("preview/range/terrain.gd")
 		_house_range = _extensions.script_for("preview/range/house.gd")
 		_scheduler = _extensions.script_for("preview/range/scheduler.gd")
 		_sampling = _extensions.script_for("preview/range/sampling.gd")
@@ -127,6 +133,7 @@ func _attach_geometry(node: Node) -> bool:
 	return true
 
 func _mod_unload() -> void:
+	stop_range_jobs.emit()
 	get_tree().node_added.disconnect(_on_layer_added)
 	set_process(false)
 	set_process_input(false)

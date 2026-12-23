@@ -6,6 +6,9 @@ const SIDE := 32
 const CELL := BuildMask.CELL_M
 const STRIDES := [4, 2, 1]
 var levels := {}
+var _worker
+var _task := -1
+var _pending := {}
 var _queue: Array[Vector2i] = []
 var _tile := Rect2i()
 var _stride := 0
@@ -22,6 +25,9 @@ func reset(mask, changes: Array[Rect2]) -> void:
 	_tool = mask._tool
 	if changes.is_empty():
 		levels.clear()
+		_pending.clear()
+		if _task >= 0:
+			_worker.cancel()
 	for rect in changes:
 		var a := Vector2i(((rect.position - _origin) / (CELL * SIDE)).floor()).max(Vector2i.ZERO)
 		var b := Vector2i(((rect.end - _origin) / (CELL * SIDE)).ceil())
@@ -29,6 +35,7 @@ func reset(mask, changes: Array[Rect2]) -> void:
 		for j in range(a.y, mini(b.y, count)):
 			for i in range(a.x, mini(b.x, count)):
 				levels.erase(Vector2i(i, j))
+				_pending.erase(Vector2i(i, j))
 
 func _bounds(id: Vector2i) -> Rect2i:
 	var start := id * SIDE
@@ -115,7 +122,8 @@ func prepare(mask) -> void:
 				levels[id] = STRIDES.size()
 				for y in range(box.position.y, box.end.y):
 					for x in range(box.position.x, box.end.x):
-						answers[y * _side + x] = 1
+						if answers[y * _side + x] == 0:
+							answers[y * _side + x] = 1
 				continue
 			var score := _score(_at(box.get_center()), c.game.camera, home, flags, edge)
 			# Native integer sort. Low digits identify the tile, high digits order passes.
@@ -126,6 +134,61 @@ func prepare(mask) -> void:
 		var index := posmod(job, total)
 		_queue.append(Vector2i(index % count, index / count))
 
+	_start(mask, zones)
+
+# A reset removes permission to import old tiles, even if the task finishes later.
+func _start(mask, zones: Array[Vector3]) -> void:
+	if _worker != null or _queue.is_empty():
+		return
+	var net = mask.game.supply
+	if _tool == Tool.FOB and ((SupplyNet.zone_check.is_valid() and net.campaign_rules()) or FrontFobsAnywhere.battle_on(net)):
+		return
+	var tiles := {}
+	for index in range(_queue.size() - 1, -1, -1):
+		var id := _queue[index]
+		if not levels.has(id) and not tiles.has(id):
+			tiles[id] = _bounds(id)
+			_pending[id] = true
+	if tiles.is_empty():
+		return
+	_worker = mask.command._bf_placement._range_worker.new()
+	_worker.capture(mask, zones)
+	_task = WorkerThreadPool.add_task(_worker.run.bind(tiles), false, "Better Placement range")
+
+func poll() -> void:
+	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
+	if _task < 0 and _pending.is_empty():
+		_worker = null
+
+func close() -> void:
+	if _task >= 0:
+		_worker.cancel()
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
+	_worker = null
+	_pending.clear()
+
+func _import_tile(id: Vector2i, answers: PackedByteArray) -> bool:
+	var data: PackedByteArray = _worker.take(id)
+	if data.is_empty():
+		return false
+	_pending.erase(id)
+	var box := _bounds(id)
+	var index := 0
+	var complete := true
+	for y in range(box.position.y, box.end.y):
+		var row := y * _side
+		for x in range(box.position.x, box.end.x):
+			if answers[row + x] == 0:
+				answers[row + x] = data[index]
+				if data[index] == 0:
+					complete = false
+			index += 1
+	levels[id] = STRIDES.size() if complete else 0
+	return true
+
 func step(mask) -> bool:
 	var start := Time.get_ticks_usec()
 	var answers: PackedByteArray = mask._asked
@@ -135,7 +198,15 @@ func step(mask) -> bool:
 	var n := 0
 	while _stride != 0 or not _queue.is_empty():
 		if _stride == 0:
-			var id: Vector2i = _queue.pop_back()
+			var id: Vector2i = _queue.back()
+			if _pending.has(id):
+				if not _import_tile(id, answers):
+					break
+				if Time.get_ticks_usec() - start >= BuildMask.IDLE_US or mask.game._idle_spent():
+					break
+			_queue.pop_back()
+			if levels.get(id, 0) == STRIDES.size():
+				continue
 			_tile = _bounds(id)
 			_stride = STRIDES[levels.get(id, 0)]
 			_next = _tile.position

@@ -1,0 +1,272 @@
+extends RefCounted
+
+# Only capture() reads the scene. Each job owns its geometry and publishes
+# complete tiles. Zero means the main thread must run the normal range query.
+const CELL := BuildMask.CELL_M
+const REVIEW := 0
+const BLOCKED := 1
+const CLEAR := 2
+const EPS := 0.01
+const ALL := 15
+
+var _side: int
+var _origin: Vector2
+var _half: float
+var _pit: bool
+var _terrain
+var _feet: Array[Rect2] = []
+var _spawn: Vector2
+var _easy: bool
+var _boxes: Array[Rect2]
+var _reservations: Array[Rect2]
+var _ways: Array = []
+var _roads: Array = []
+var _regions: Array[Rect2] = []
+var _houses: Array[Rect2] = []
+var _buildings: Array[Rect2] = []
+var _fh: float
+var _door: float
+var _zones: Array[Vector3]
+var _blocked := PackedByteArray()
+var _review := PackedByteArray()
+var _house := PackedByteArray()
+var _lock := Mutex.new()
+var _ready := {}
+var _cancelled := false
+
+func capture(mask, zones: Array[Vector3]) -> void:
+	_pit = mask._tool == CommandLayer.Tool.TANKPIT
+	_side = mask._n
+	_origin = mask._origin
+	var g = mask.game
+	var arena: Arena = g.arena
+	_half = arena.half
+	_terrain = mask.command._bf_placement._range_terrain.new(mask, _pit)
+	var reach: float
+	if _pit:
+		_easy = TankPit.easy_place
+		var dims = TankPit.dims_for(mask._team, g)
+		for rot in 4:
+			_feet.append(TankPit.footprint(Vector3.ZERO, rot * PI * 0.5, dims))
+		var home: Vector3 = arena.spawns[mask._team % arena.spawns.size()]
+		_spawn = Vector2(home.x, home.z)
+		reach = mask._ranges._reach
+		_boxes = mask._ranges._box_rects.duplicate()
+		_reservations.assign(arena._no_build)
+		for sp in arena.spawns:
+			_regions.append(Rect2(Vector2(sp.x, sp.z), Vector2.ZERO).grow(reach + Arena.SPAWN_CLEAR))
+		for pit in g.pits:
+			if is_instance_valid(pit):
+				_regions.append(pit.carve.grow(reach + 2.0))
+		if arena.way != null and arena.way.live():
+			for segment in arena.way.segs:
+				_ways.append([segment.a, segment.b, segment.w])
+	else:
+		_zones = zones
+		_fh = Fob.foot_half(mask._ranges._main)
+		_door = Fob.door_off(mask._ranges._main)
+		var h := Fob.pad_for(mask._ranges._main) * 0.5
+		_feet.append(Rect2(-Vector2.ONE * h, Vector2.ONE * h * 2))
+		reach = _fh
+		for building in arena.buildings:
+			if FobHouse.enabled:
+				_houses.append(building.rect)
+			if not building.fallen:
+				_buildings.append(building.rect)
+		var keep := maxf(_fh + 1.0, _door + SupplyNet.BASE_CLEAR)
+		for fac in g.supply.facilities:
+			if is_instance_valid(fac):
+				_regions.append(fac.footprint_rect().grow(keep + Facility.exit_lane(Vector3.ZERO).end.length()))
+		for f in g.supply.fobs:
+			if is_instance_valid(f):
+				var v: Vector3 = f.global_position
+				_regions.append(f.road_rect().grow(keep + SupplyNet.GRADE_W))
+				_regions.append(Rect2(Vector2(v.x, v.z), Vector2.ZERO).grow(keep * 2))
+		for v in g.supply.gates:
+			if v.is_finite():
+				_regions.append(Rect2(Vector2(v.x, v.z), Vector2.ZERO).grow(keep))
+	if arena.plan != null:
+		var roads = arena.plan.roads
+		for i in range(0 if _pit else g.supply._base_roads, roads.size()):
+			var road = roads[i]
+			_roads.append([road.a, road.b, road.width])
+	if g.supply.points != null:
+		for point in g.supply.points.points:
+			var pos := Vector2(point.at.x, point.at.z)
+			_regions.append(Rect2(pos, Vector2.ZERO).grow(reach + CapturePost.FOOT_R))
+	# The cache replaces this array on world changes. Never pass live trench objects.
+	for rect in mask._ranges.trench_bounds:
+		_regions.append(rect.grow(reach + SupplyNet.RUN_STEP))
+
+func cancel() -> void:
+	_lock.lock()
+	_cancelled = true
+	_lock.unlock()
+
+func _stopped() -> bool:
+	_lock.lock()
+	var stopped := _cancelled
+	_lock.unlock()
+	return stopped
+
+func take(id: Vector2i) -> PackedByteArray:
+	_lock.lock()
+	var tile: PackedByteArray = _ready.get(id, PackedByteArray())
+	_ready.erase(id)
+	_lock.unlock()
+	return tile
+
+func run(tiles: Dictionary) -> void:
+	_blocked.resize(_side * _side)
+	_review.resize(_side * _side)
+	for rect in _regions:
+		_paint(_review, rect.grow(EPS), ALL)
+	if _pit:
+		_pit_obstacles()
+	else:
+		_fob_obstacles()
+	_mark_roads()
+	for id in tiles:
+		var rect: Rect2i = tiles[id]
+		var data := PackedByteArray()
+		data.resize(rect.get_area())
+		var index := 0
+		for y in range(rect.position.y, rect.end.y):
+			for x in range(rect.position.x, rect.end.x):
+				var at := _origin + Vector2(x + 0.5, y + 0.5) * CELL
+				var k := y * _side + x
+				data[index] = _pit_answer(at, k) if _pit else _fob_answer(at, k)
+				index += 1
+		_lock.lock()
+		var stop := _cancelled
+		if not stop:
+			_ready[id] = data
+		_lock.unlock()
+		if stop:
+			return
+
+# Project the obstacle into candidate-centre space. Strict interior only;
+# round-off at boundaries is left to the native query.
+func _paint(layer: PackedByteArray, rect: Rect2, flags: int) -> void:
+	var lo := (rect.position - _origin) / CELL - Vector2.ONE * 0.5
+	var hi := (rect.end - _origin) / CELL - Vector2.ONE * 0.5
+	var x0 := maxi(0, ceili(lo.x + 0.001))
+	var x1 := mini(_side, ceili(hi.x - 0.001))
+	for y in range(maxi(0, ceili(lo.y + 0.001)), mini(_side, ceili(hi.y - 0.001))):
+		var offset := y * _side
+		for x in range(x0, x1):
+			layer[offset + x] |= flags
+
+func _solid(rect: Rect2, flags: int) -> void:
+	_paint(_blocked, rect, flags)
+	_paint(_review, rect.grow(EPS), flags)
+
+func _fob_obstacles() -> void:
+	_house.resize(_side * _side)
+	for r in _houses:
+		_paint(_house, r.grow(EPS), 1)
+	for r in _buildings:
+		_solid(r.grow(_fh + 1.0), 1)
+		var entrance := r.grow(SupplyNet.HOUSE_CLEAR + EPS)
+		entrance.position.y -= _door
+		_paint(_review, entrance, 1)
+
+func _fob_answer(at: Vector2, k: int) -> int:
+	if absf(at.x) + _fh + 4.4 > _half or at.y - _fh - 4.4 < -_half or at.y + _door + 3.0 > _half:
+		return BLOCKED
+	if _house[k]:
+		return REVIEW
+	if _blocked[k]:
+		return BLOCKED
+	for z in _zones:
+		var d := at.distance_squared_to(Vector2(z.x, z.y))
+		if d < (z.z - EPS) * (z.z - EPS):
+			return BLOCKED
+		if d <= (z.z + EPS) * (z.z + EPS):
+			return REVIEW
+	var ground: int = _terrain.fob(at, _fh)
+	return REVIEW if ground == CLEAR and _review[k] else ground
+
+func _pit_obstacles() -> void:
+	for rot in 4:
+		var live := _feet[rot].grow(0.5)
+		var ground := _feet[rot].grow((0.25 if _easy else 1.0) + EPS)
+		for box in _boxes:
+			if _stopped():
+				return
+			if box.has_area():
+				_solid(Rect2(box.position - live.end, box.size + live.size), 1 << rot)
+		# Parks can permit placement inside a reservation.
+		for r in _reservations:
+			_paint(_review, Rect2(r.position - ground.end, r.size + ground.size), 1 << rot)
+	for way in _ways:
+		if _stopped():
+			return
+		_mark_way(way[0], way[1], way[2])
+
+func _pit_answer(at: Vector2, k: int) -> int:
+	if maxf(absf(at.x), absf(at.y)) > _half - 6.0:
+		return BLOCKED
+	var d := at - _spawn
+	if absf(absf(d.x) - absf(d.y)) < EPS:
+		return REVIEW
+	var rot := posmod(roundi(atan2(d.x, d.y) / (PI * 0.5)), 4)
+	var flag := 1 << rot
+	if _blocked[k] & flag:
+		return BLOCKED
+	var foot := _feet[rot]
+	foot.position += at
+	foot = foot.grow(0.25 if _easy else 1.0)
+	var far := foot.position.abs().max(foot.end.abs())
+	if maxf(far.x, far.y) > _half - 3.0 or _terrain.pit_blocked(foot):
+		return BLOCKED
+	return REVIEW if _review[k] & flag else CLEAR
+
+# TownPlan samples road centre lines at half-width intervals.
+func _mark_roads() -> void:
+	for road in _roads:
+		if _stopped():
+			return
+		var a: Vector2 = road[0]
+		var delta: Vector2 = road[1] - a
+		var radius: float = road[2] * 0.5 + (0.0 if _pit else 2.0)
+		var steps := maxi(1, ceili(delta.length() / maxf(0.5, radius)))
+		if not _pit:
+			var pad: float = road[2] * 0.5 + SupplyNet.ROAD_CLEAR + _feet[0].size.x * 0.5
+			_paint(_review, Rect2(a, delta).abs().grow(pad + EPS), 1)
+		for rot in _feet.size():
+			var foot := _feet[rot].grow(radius + ((0.25 if _easy else 1.0) if _pit else 0.0))
+			for i in steps + 1:
+				var point := a + delta * (float(i) / steps)
+				_solid(Rect2(point - foot.end, foot.size), 1 << rot)
+
+# WayField covers finite segments, including their endpoints.
+func _mark_way(a: Vector2, b: Vector2, width: float) -> void:
+	var segment := b - a
+	var length_sq := maxf(segment.length_squared(), 0.000001)
+	for rot in 4:
+		var foot := _feet[rot]
+		var pad := minf(foot.size.x, foot.size.y) * 0.5 + 0.6 if _easy else maxf(foot.size.x, foot.size.y) * 0.5 + 1.0
+		var offset := Vector2.ONE * pad
+		var u := foot.position + offset if _easy else Vector2.ZERO
+		var v := foot.end - offset if _easy else Vector2.ZERO
+		var steps := maxi(1, ceili(u.distance_to(v) / 3.0))
+		var reach := width * 0.5 + pad
+		var rect := Rect2(a, segment).abs().grow(reach + EPS)
+		var lo := (rect.position - u.max(v) - _origin) / CELL - Vector2.ONE * 0.5
+		var hi := (rect.end - u.min(v) - _origin) / CELL - Vector2.ONE * 0.5
+		for y in range(maxi(0, ceili(lo.y)), mini(_side, ceili(hi.y))):
+			for x in range(maxi(0, ceili(lo.x)), mini(_side, ceili(hi.x))):
+				var k := y * _side + x
+				var flag := 1 << rot
+				if _blocked[k] & flag:
+					continue
+				var at := _origin + Vector2(x+0.5, y+0.5) * CELL
+				var start := at + foot.position + offset if _easy else at
+				var end := at + foot.position + foot.size - offset if _easy else at
+				for j in steps + 1:
+					var point := start.lerp(end, float(j) / steps)
+					var t := clampf((point - a).dot(segment) / length_sq, 0.0, 1.0)
+					if point.distance_to(a + segment * t) < reach:
+						_blocked[k] |= flag
+						break

@@ -25,6 +25,7 @@ var _reach: float
 # Snapshot geometry only on a changed world signature. Each inactive tool retains
 # its previous snapshot until it consumes the delta, even across several edits.
 var _terrain := {}
+var trench_bounds: Array[Rect2] = []
 var _bases := {}
 var _box_rects: Array[Rect2] = []
 var _shape_changes := -1
@@ -46,6 +47,15 @@ func _capture_terrain(g) -> void:
 		for point in stroke.line:
 			bounds = bounds.expand(point)
 		_terrain[bounds.grow(TrenchNet.CELL)] = hash([stroke.id, stroke.dug])
+	trench_bounds.assign(_terrain.keys())
+	if tr.runs != null:
+		for key in tr.runs._f:
+			var corner := Vector2(key) * TrenchRuns.TILE - Vector2.ONE * tr.runs.half
+			trench_bounds.append(Rect2(corner, Vector2.ONE * TrenchRuns.TILE))
+	if g.arena.way != null:
+		for seg in g.arena.way.segs:
+			var bounds := Rect2(seg.a, seg.b - seg.a).abs().grow(seg.w * 0.5)
+			_terrain[bounds] = hash(seg)
 	for building in g.arena.buildings:
 		if building.fallen:
 			_terrain[building.rect] = true
@@ -114,6 +124,8 @@ func capture(c: CommandLayer, tool := -1) -> void:
 			context.append_array([f.get_instance_id(), f.team, f.built, f.hp > 0, f.global_transform, f.force])
 	if g.arena.plan != null:
 		context.append(g.arena.plan.roads.hash())
+	if g.arena.way != null:
+		context.append(g.arena.way.segs.hash())
 	_force = net.ally_force(_team)
 	_spacing = maxf(net.own_spacing(), maxf(net.min_spacing(), net.enemy_spacing()))
 	var pit := TankPit.footprint(Vector3.ZERO, 0.0, TankPit.dims_for(_team, g))

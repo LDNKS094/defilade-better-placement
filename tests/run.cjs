@@ -38,6 +38,7 @@ function main(args) {
   const fourWay = args.includes('--save-four-way');
   const save = factoryOnly || fourWay || args.includes('--save');
   const probe = save ? 'save.gd' : args.includes('--angles') ? 'angles.gd'
+    : args.includes('--workers') ? 'workers.gd'
     : args.includes('--houses') ? 'houses.gd' : 'placement.gd';
   const body = read(path.join(__dirname, probe));
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');

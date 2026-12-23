@@ -28,6 +28,14 @@ func reset_tiles(slot: Vector2i, changes: Array[Rect2]) -> void:
 func _init(mask: BuildMask, cache) -> void:
 	_mask = mask
 	_cache = cache
+	mask.tree_exiting.connect(close, CONNECT_ONE_SHOT)
+	mask.command._bf_placement.stop_range_jobs.connect(close, CONNECT_ONE_SHOT)
+
+func close() -> void:
+	for atlas in _maps.values():
+		atlas.close()
+	finish(false)
+	_maps.clear()
 
 func invalidate(slot: Vector2i) -> void:
 	_warmed.erase(slot)
@@ -45,6 +53,8 @@ func finish(complete: bool) -> void:
 	tool = -1
 
 func interrupt(c: CommandLayer) -> void:
+	for atlas in _maps.values():
+		atlas.poll()
 	if tool >= 0 and (c.build_mode or c.spectating or c.get_tree().paused or (started and c.team != _mask._team)):
 		finish(false)
 
