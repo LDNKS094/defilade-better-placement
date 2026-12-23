@@ -92,6 +92,10 @@ func _new_round(fresh: bool) -> void:
 			_angles.values = saved[2]
 		_clear_regions(changes)
 		_restore_pixels(_cells)
+	elif not _scheduler.started and _cursor_range():
+		# A cold scan has no anchors yet. Keep provisional green out of _asked.
+		_px = _cand.duplicate()
+		_dirty = true
 	elif _tool == Tool.FACTORY:
 		_angles.values = PackedByteArray()
 		_angles.values.resize(_n * _n)
@@ -113,6 +117,7 @@ func _clear_regions(regions: Array[Rect2]) -> void:
 func _restore_pixels(boxes: Array) -> void:
 	if _scheduler.started:
 		return
+	var fill_unknown := _cursor_range()
 	for box: Rect2i in boxes:
 		for j in range(box.position.y, box.end.y):
 			for i in range(box.position.x, box.end.x):
@@ -125,7 +130,7 @@ func _restore_pixels(boxes: Array) -> void:
 					answer = _anchor_answer((i + 1) & ~1, (j + 1) & ~1)
 					if answer == 0:
 						answer = _anchor_answer((i + 2) & ~3, (j + 2) & ~3)
-				_px[k] = 255 if answer == 2 else 0
+				_px[k] = 255 if answer == 2 or (answer == 0 and fill_unknown) else 0
 	_dirty = true
 
 func _anchor_answer(i: int, j: int) -> int:
@@ -224,10 +229,13 @@ func _regions() -> Array[Vector3]:
 		return []
 	return super._regions()
 
+func _cursor_range() -> bool:
+	return _cursor.is_finite() or (_tool == Tool.FOB and _stake_free())
+
 func _restart_walk() -> void:
 	_sampling._grid.clear()
 	super._restart_walk()
-	_inner_pass = _walking and not _scheduler.started and (_cursor.is_finite() or (_tool == Tool.FOB and _stake_free()))
+	_inner_pass = _walking and not _scheduler.started and _cursor_range()
 	_has_outer = false
 
 # Defer unknown fringe cells until the inner disc has finished all native strides.
@@ -285,7 +293,7 @@ func _upload() -> void:
 		_dirty = false
 		return
 	# Coalesce movement and native idle uploads, regardless of which runs first.
-	if _cursor.is_finite() or (_tool == Tool.FOB and _stake_free()):
+	if _cursor_range():
 		if not RenderingServer.frame_pre_draw.is_connected(_publish_move):
 			RenderingServer.frame_pre_draw.connect(_publish_move)
 		return

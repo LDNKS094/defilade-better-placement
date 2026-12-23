@@ -177,6 +177,7 @@ func resume_fob(c):
 	var k = anchor.y * b._n + anchor.x
 	b._asked[k] = 2
 	b._asked[k + 1] = 1
+	b._asked[k + 4] = 1
 	c.tool = Tool.MINE
 	b.tick(0.016)
 	c.tool = Tool.FOB
@@ -185,6 +186,8 @@ func resume_fob(c):
 	b._move_region(disc)
 	check(b._px[k - 1] == 255 and b._asked[k - 1] == 0, "missing temporary coarse fill")
 	check(b._px[k + 1] == 0 and b._asked[k + 1] == 1, "coarse fill overwrote denial")
+	check(b._px[k + 3] == 0 and b._asked[k + 3] == 0, "ignored coarse denial")
+	check(b._px[k + 8] == 255 and b._asked[k + 8] == 0, "unknown fill polluted answers")
 	check(b.asked == before, "restore ran placement checks")
 	check(RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing move upload")
 	b._publish_move()
@@ -226,6 +229,7 @@ func obstacle_removal(c):
 	var centre = Vector2(320, 0)
 	b._cursor = centre
 	b._new_round(false)
+	check(b._px == b._cand and b._asked.count(0) == b._asked.size(), "cold cursor fill")
 	finish_mask(b)
 	var sample = b._discs[0]
 	var before = b.asked
