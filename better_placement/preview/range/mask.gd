@@ -21,11 +21,33 @@ float bp_filter(sampler2D field, vec2 uv, float step_size, bool detail) {
 	return mix(mix(texture(field, lo).r, texture(field, vec2(hi.x, lo.y)).r, w.x),
 			mix(texture(field, vec2(lo.x, hi.y)).r, texture(field, hi).r, w.x), w.y);
 }
+// Estimate the edge normal from opposite sides of a four-metre window.
+// Weak contrast indicates a narrow feature. Keep the original profile there.
+float bp_smooth_edge(vec2 p, float pixel) {
+	float base = bp_filter(bp_detail, p, pixel, true);
+	if (base <= 0.0 || base >= 1.0) { return base; }
+	vec4 rows = vec4(0.0);
+	vec4 cols = vec4(0.0);
+	for (int y = 0; y < 4; y++) {
+		for (int x = 0; x < 4; x++) {
+			float v = textureLod(bp_detail, p + (vec2(float(x), float(y)) - 1.5) * pixel, 0.0).r;
+			rows[y] += v;
+			cols[x] += v;
+		}
+	}
+	float mean = dot(rows, vec4(0.0625));
+	vec2 contrast = vec2(cols.w - cols.x, rows.w - rows.x) * 0.25;
+	float blend = smoothstep(0.85, 1.0, length(contrast));
+	// Preserve sampled islands and gaps even beside a longer straight edge.
+	blend *= 1.0 - smoothstep(0.33, 0.49, abs(mean - textureLod(bp_detail, p, 0.0).r));
+	blend *= smoothstep(0.0, 0.1, min(base, 1.0 - base));
+	return mix(base, clamp(2.0 * mean - 0.5, 0.0, 1.0), blend);
+}
 float bp_mask_at(vec2 uv) {
 	if (bp_grid.z == 0.0) { return bp_filter(mask, uv, texel, false); }
 	vec2 p = ((uv / texel - bp_grid.xy) * 2.0 - 0.5) / bp_grid.z;
 	if (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, vec2(1.0)))) { return 0.0; }
-	return bp_filter(bp_detail, p, 1.0 / bp_grid.z, true);
+	return bp_smooth_edge(p, 1.0 / bp_grid.z);
 }
 """
 
