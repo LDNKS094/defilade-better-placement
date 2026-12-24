@@ -7,8 +7,24 @@ var _width: int
 var _hills: TerraceSet
 var _old_rect: bool
 var _ruins := []
+var _reachable := {}
 var _apron: Vector2
 var _base: Rect2
+const TOP_MASK := TerraceSet.B_LEVEL | TerraceSet.B_LIP | TerraceSet.B_FLANK | TerraceSet.B_RAMP
+var _columns := {}
+var _front_columns := {}
+var _top_y := PackedFloat32Array()
+var _top_x := PackedFloat32Array()
+var _top_samples := PackedVector2Array()
+
+# Local index for the two radii used by a footprint. Nearest edge distance
+# at a tile centre can change by at most the tile half-diagonal.
+const TILE := 10.0
+const DIAG := TILE * 0.707107 + 0.001 # Half-diagonal plus rounding margin
+const FULL := [true]
+var _empty := [false, PackedVector2Array(), []]
+var _tiles := {}
+var _front_tiles := {}
 
 func _init(mask, pit: bool) -> void:
 	var game = mask.game
@@ -24,6 +40,19 @@ func _init(mask, pit: bool) -> void:
 		_copy_hills(Terraces.cur)
 		if not pit:
 			_base = game.supply.base_ground(Vector3.ZERO, mask._team)
+			_prepare_top_samples()
+
+# Preserve the native sample positions and float rounding on both axes.
+func _prepare_top_samples() -> void:
+	var nx := ceili(_base.size.x / 3.0)
+	var ny := ceili(_base.size.y / 3.0)
+	for x in nx + 1:
+		_top_x.append(_base.size.x * x / nx)
+	for y in ny + 1:
+		_top_y.append(_base.size.y * y / ny)
+	for dy in _top_y:
+		for dx in _top_x:
+			_top_samples.append(Vector2(dx, dy))
 
 # rock_near also tests polygons and ramp geometry after its grid lookup.
 func _copy_hills(source: TerraceSet) -> void:
@@ -41,6 +70,8 @@ func _copy_hills(source: TerraceSet) -> void:
 		copy.outline = t.outline.duplicate()
 		copy.level = t.level
 		copy.id = t.id
+		copy.ramps.assign(t.ramps)
+		_reachable[t.id] = source.reachable(t)
 		_hills.terraces.append(copy)
 	for ramp in source.ramps:
 		var copy := TerraceSet.Ramp.new()
@@ -65,9 +96,73 @@ func _wet(r: Rect2, pad: float) -> bool:
 	return _edge(r.position) < pad or _edge(r.end) < pad or _edge(r.get_center()) < pad \
 			or _edge(Vector2(r.end.x, r.position.y)) < pad or _edge(Vector2(r.position.x, r.end.y)) < pad
 
-func _rock(r: Rect2) -> bool:
+func _tile(id: Vector2i, radius: float) -> Array:
+	var c := (Vector2(id) + Vector2.ONE * 0.5) * TILE
+	var outer := (radius + DIAG) * (radius + DIAG)
+	var inner := (radius - DIAG) * (radius - DIAG)
+	var edges := PackedVector2Array()
+	for t in _hills.terraces:
+		if not t.bounds.grow(radius + DIAG).has_point(c):
+			continue
+		# Both sample radii include Terraces.FOOT, larger than DIAG.
+		if Geometry2D.is_point_in_polygon(c, t.outline):
+			return FULL
+		var a := t.outline[-1]
+		for b in t.outline:
+			var d := c.distance_squared_to(Geometry2D.get_closest_point_to_segment(c, a, b))
+			if d < inner:
+				return FULL
+			if d <= outer:
+				edges.append(a)
+				edges.append(b)
+			a = b
+	var ramps := []
+	for r in _hills.ramps:
+		var v := r.v_of(c)
+		if v < r.lip_v_min - radius - DIAG or v > r.run_perp + radius + DIAG:
+			continue
+		if absf(r.u_of(c)) <= maxf(r.hw_foot, r.hw) + radius + DIAG * (1 + absf(r.shear)):
+			ramps.append(r)
+	return _empty if edges.is_empty() and ramps.is_empty() else [false, edges, ramps]
+
+func _near(p: Vector2, radius: float, tiles: Dictionary) -> bool:
+	var id := Vector2i((p / TILE).floor())
+	var key := Vector3(id.x, id.y, radius)
+	if not tiles.has(key):
+		tiles[key] = _tile(id, radius)
+	var tile: Array = tiles[key]
+	if tile[0]:
+		return true
+	var edges: PackedVector2Array = tile[1]
+	for i in range(0, edges.size(), 2):
+		if p.distance_squared_to(Geometry2D.get_closest_point_to_segment(p, edges[i], edges[i + 1])) < radius * radius:
+			return true
+	for r: TerraceSet.Ramp in tile[2]:
+		if r.contains(p, radius):
+			return _coarse(p, radius)
+	for poly in _hills.shut:
+		if Geometry2D.is_point_in_polygon(p, poly):
+			return _coarse(p, radius)
+	return false
+
+# A padded ramp can reach beyond its rasterized slot. Keep the native grid gate.
+func _coarse(p: Vector2, radius: float) -> bool:
+	var pad := Vector2.ONE * (radius + TerraceSet.CELL)
+	var hi := _hills._cpx - 1
+	var lo := Vector2i(((p - pad - _hills._lo) / TerraceSet.CCELL).floor()).clampi(0, hi)
+	var end := Vector2i(((p + pad - _hills._lo) / TerraceSet.CCELL).floor()).clampi(0, hi)
+	for j in range(lo.y, end.y + 1):
+		for i in range(lo.x, end.x + 1):
+			if _hills._c[j * _hills._cpx + i]:
+				return true
+	return false
+
+func _rock(r: Rect2, foreground := false) -> bool:
+	var tiles := _front_tiles if foreground else _tiles
+	if _hills._px == 0:
+		return false
 	var pad := 0.5 + Terraces.FOOT
-	if not _hills.rock_near(r.get_center(), pad + r.size.length() * 0.5):
+	if not _near(r.get_center(), pad + r.size.length() * 0.5, tiles):
 		return false
 	if _old_rect:
 		return true
@@ -76,15 +171,71 @@ func _rock(r: Rect2) -> bool:
 	var reach := pad + step.length() * 0.5
 	for j in cells.y:
 		for i in cells.x:
-			if _hills.rock_near(r.position + Vector2(i+0.5, j+0.5) * step, reach):
+			if _near(r.position + Vector2(i+0.5, j+0.5) * step, reach, tiles):
 				return true
 	return false
 
 func pit_blocked(foot: Rect2) -> bool:
 	return (not _water.is_empty() and _wet(foot, Arena.WATER_MARGIN)) or (_hills != null and _rock(foot))
 
+# Neighbouring footprints with the same x reuse most sampled raster rows.
+# Each row stores its common masked height, or zero if the samples disagree.
+class TopColumn:
+	const UNKNOWN := 255
+	var indices := PackedInt32Array()
+	var levels := PackedByteArray()
+
+func _room(rect: Rect2, top: TerraceSet.Terrace, foreground: bool) -> bool:
+	var columns := _front_columns if foreground else _columns
+	var column: TopColumn = columns.get(rect.position.x)
+	if column == null:
+		column = TopColumn.new()
+		for dx in _top_x:
+			var x := (rect.position + Vector2(dx, 0)).x
+			var col := floori((x - _hills._lo.x) / TerraceSet.CELL)
+			if col < 0 or col >= _hills._px:
+				return false
+			column.indices.append(col)
+		column.levels.resize(_hills._px)
+		column.levels.fill(TopColumn.UNKNOWN)
+		columns[rect.position.x] = column
+	for dy in _top_y:
+		var y := (rect.position + Vector2(0, dy)).y
+		var j := floori((y - _hills._lo.y) / TerraceSet.CELL)
+		if j < 0 or j >= _hills._px:
+			return false
+		if column.levels[j] == TopColumn.UNKNOWN:
+			var off := j * _hills._px
+			var level: int = _hills._r[off + column.indices[0]] & TOP_MASK
+			for col in column.indices:
+				if (_hills._r[off + col] & TOP_MASK) != level:
+					level = 0
+					break
+			column.levels[j] = level
+		if column.levels[j] != top.level:
+			return false
+	return true
+
+# Project the whole footprint onto both ramp axes before testing individual samples.
+func _blocks_lane(rect: Rect2, top: TerraceSet.Terrace) -> bool:
+	var c := rect.get_center()
+	var half := rect.size * 0.5
+	for ri: int in top.ramps:
+		var ramp: TerraceSet.Ramp = _hills.ramps[ri]
+		var v := ramp.v_of(c)
+		var reach := half.dot(ramp.n_out.abs()) + 0.01
+		if v + reach < -RiverRoads.LANE_OUT or v - reach > ramp.run_perp + RiverRoads.LANE_OUT:
+			continue
+		var width := maxf(ramp.hw, ramp.hw_foot) + maxf(0.0, v + reach) * absf(ramp.shear)
+		if absf((c - ramp.head).dot(ramp.t_ch)) > half.dot(ramp.t_ch.abs()) + width + 0.01:
+			continue
+		for offset in _top_samples:
+			if RiverRoads.road_lane(ramp, rect.position + offset):
+				return true
+	return false
+
 # 0 needs live road connectivity, 1 blocked, 2 clear.
-func fob(at: Vector2, half: float) -> int:
+func fob(at: Vector2, half: float, foreground := false) -> int:
 	if not _water.is_empty():
 		var foot := Rect2(at - Vector2.ONE * half, Vector2.ONE * half * 2)
 		if _wet(foot, WaterNet.HULL_KEEP) or _edge(at + _apron) < RiverRoads.KEEP:
@@ -95,14 +246,11 @@ func fob(at: Vector2, half: float) -> int:
 	rect.position += at
 	var top = _hills.terrace_at(at)
 	if top == null:
-		return 1 if _rock(rect) else 2
-	var nx := ceili(rect.size.x / 3.0)
-	var ny := ceili(rect.size.y / 3.0)
-	for j in ny + 1:
-		for i in nx + 1:
-			var p := rect.position + Vector2(rect.size.x * i / nx, rect.size.y * j / ny)
-			if (_hills.byte_at(p) & TerraceSet.B_LEVEL) != top.level or not _hills.top_roomy(p):
-				return 1
+		return 1 if _rock(rect, foreground) else 2
+	if not _reachable[top.id]:
+		return 1
+	if not _room(rect, top, foreground) or _blocks_lane(rect, top):
+		return 1
 	for site in _ruins:
 		if site[0] == top.id and site[1].intersects(rect):
 			return 1

@@ -23,4 +23,4 @@ static func uses_line(tool: int) -> bool:
 
 static func cursor_range(tool: int) -> bool:
 	return (tool != Tool.FOB and facility_kind(tool) < 0
-			and (rotates(tool) or tool == Tool.HMG or (uses_line(tool) and tool != Tool.NETTING)))
+			and (rotates(tool) or tool in [Tool.HMG, Tool.HESCO] or (uses_line(tool) and tool != Tool.NETTING)))

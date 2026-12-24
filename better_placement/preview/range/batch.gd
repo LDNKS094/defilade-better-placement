@@ -1,0 +1,391 @@
+extends RefCounted
+
+# The same obstacle pass targets either BuildMask samples or native surface cells.
+# Grid cells carry two answers. A wall box can block mines without blocking walls.
+const Tool = CommandLayer.Tool
+const MINE := 1
+const WALL := 2
+const BLOCK := MINE | WALL
+const POINT := 4
+const ROAD := 8
+const ROCK := 16
+const RUN := 32
+const KNOWN := 64
+const EPS := 0.001
+
+var _origin: Vector2
+var _step: float
+var _width: int
+var _bounds: Rect2
+var _flags := PackedByteArray()
+var _surface := PackedByteArray()
+var _stamp := -1
+var _axis := PackedInt32Array()
+
+func _window(start: Vector2, step: float, size: Vector2i) -> void:
+	_origin = start
+	_step = step
+	_width = size.x
+	_bounds = Rect2(start, Vector2(size) * step)
+	_flags.resize(size.x * size.y)
+	_flags.fill(0)
+
+# Conservative bounds only. The final test keeps each native inclusion rule.
+func _clip(rect: Rect2) -> Rect2i:
+	if not _bounds.intersects(rect.grow(EPS)):
+		return Rect2i()
+	var lo := Vector2i(((rect.position - _origin - Vector2.ONE * EPS) / _step).ceil()).max(Vector2i.ZERO)
+	var hi := Vector2i(((_bounds.end.min(rect.end + Vector2.ONE * EPS) - _origin) / _step).floor()) + Vector2i.ONE
+	hi = hi.min(Vector2i(_width, _flags.size() / _width))
+	return Rect2i(lo, hi - lo)
+
+func _mark(rect: Rect2, bit: int) -> void:
+	var q := _clip(rect)
+	for y in range(q.position.y, q.end.y):
+		for k in range(y * _width + q.position.x, y * _width + q.end.x):
+			_flags[k] |= bit
+
+func _rectangle(rect: Rect2) -> void:
+	var q := _clip(rect)
+	for y in range(q.position.y, q.end.y):
+		for x in range(q.position.x, q.end.x):
+			if rect.has_point(_origin + Vector2(x, y) * _step):
+				_flags[y * _width + x] |= BLOCK
+
+func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, tool: int) -> void:
+	var arena: Arena = game.arena
+	var grid := tool == Tool.MINE or tool == Tool.CWALL or tool == Tool.HMG
+	if tool != Tool.HMG:
+		_boxes(arena, radius, tool, grid)
+	if game.supply.points != null:
+		for post in game.supply.points.points:
+			var at := Vector2(post.at.x, post.at.z)
+			_mark(Rect2(at, Vector2.ZERO).grow(CapturePost.FOOT_R + radius), POINT)
+	if arena.way != null and arena.way.live():
+		for seg in arena.way.segs:
+			var reach: float = seg.w * 0.5 + road_pad
+			if reach > 0.0:
+				_mark(Rect2(seg.a, seg.b - seg.a).abs().grow(reach), ROAD)
+	if tool != Tool.HMG and Terraces.on and Terraces.cur != null:
+		_rocks(Terraces.cur, rock_pad)
+	var runs: TrenchRuns = game.trench.runs
+	if runs != null:
+		var area := _bounds.grow(radius if grid else 0.0)
+		var base := Vector2.ONE * runs.half
+		var lo := Vector2i(((area.position + base) / TrenchRuns.TILE).floor())
+		var hi := Vector2i(((area.end + base) / TrenchRuns.TILE).floor())
+		for y in range(lo.y, hi.y + 1):
+			for x in range(lo.x, hi.x + 1):
+				if runs._f.has(Vector2i(x, y)):
+					var tile := Rect2(Vector2(x, y) * TrenchRuns.TILE - base, Vector2.ONE * TrenchRuns.TILE)
+					_mark(tile.grow(radius if grid else 0.0), RUN)
+
+func _boxes(arena: Arena, radius: float, tool: int, grid: bool) -> void:
+	var half := 0.85 if tool == Tool.HESCO else radius
+	var skip_dead := TrenchNet.dead_box_fix()
+	for id in arena.box_indices_in(_bounds.grow(half)):
+		var box: Dictionary = arena.boxes[id]
+		if skip_dead and box.get("dead", false):
+			continue
+		if tool == Tool.HESCO and box.get("hesco_line", false):
+			continue
+		var center: Vector3 = box.center
+		var size: Vector3 = box.size
+		var rect := Rect2(center.x - size.x * 0.5, center.z - size.z * 0.5, size.x, size.z)
+		var q := _clip(rect.grow(half))
+		var bit := MINE if grid and box.get("wall", false) else BLOCK
+		for y in range(q.position.y, q.end.y):
+			for x in range(q.position.x, q.end.x):
+				var p := _origin + Vector2(x, y) * _step
+				if absf(p.x - center.x) < size.x * 0.5 + half and absf(p.y - center.z) < size.z * 0.5 + half:
+					_flags[y * _width + x] |= bit
+
+func _rocks(hills: TerraceSet, radius: float) -> void:
+	if hills._px == 0:
+		return
+	var pad := radius + TerraceSet.CELL
+	var area := _bounds.grow(pad)
+	var lo := Vector2i(((area.position - hills._lo) / TerraceSet.CCELL).floor()).max(Vector2i.ZERO)
+	var hi := Vector2i(((area.end - hills._lo) / TerraceSet.CCELL).floor()).min(Vector2i.ONE * (hills._cpx - 1))
+	for y in range(lo.y, hi.y + 1):
+		for x in range(lo.x, hi.x + 1):
+			if hills._c[y * hills._cpx + x] != 0:
+				var tile := Rect2(hills._lo + Vector2(x, y) * TerraceSet.CCELL, Vector2.ONE * TerraceSet.CCELL)
+				_mark(tile.grow(pad), ROCK)
+
+# BuildMask samples and TrenchNet cells are aligned to different grids.
+# Cache their axis conversion once per match, without rounding cell boundaries.
+func _grid(mask: BuildMask, box: Rect2i, pending: PackedInt32Array) -> void:
+	var tr: TrenchNet = mask.game.trench
+	if _axis.is_empty():
+		_axis.resize(mask._n)
+		for i in mask._n:
+			var pos := mask._origin.x + (i + 0.5) * BuildMask.CELL_M
+			_axis[i] = tr.cell_of(Vector3(pos, 0, pos)).x
+		_surface.resize(tr.gn * tr.gn)
+	var nest := mask._tool == Tool.HMG
+	var snap_enabled := nest and MgNest.lip_on and tr.runs != null
+	if _stamp != mask._key:
+		_stamp = mask._key
+		_surface.fill(0)
+	var first := Vector2i(_axis[box.position.x], _axis[box.position.y]).max(Vector2i.ZERO)
+	var end := Vector2i(_axis[box.end.x - 1] + 1, _axis[box.end.y - 1] + 1).min(Vector2i.ONE * tr.gn)
+	var built := false
+	var bit := WALL if mask._tool == Tool.CWALL else MINE
+	for k in pending:
+		if snap_enabled:
+			var snap: int = mask._nest.answers[k]
+			if snap == 0:
+				snap = mask._nest.answer(mask.command, k)
+			if snap != mask._nest.OPEN:
+				mask._asked[k] = snap
+				mask._px[k] = 255 if snap == 2 else 0
+				continue
+		var x := _axis[k % mask._n]
+		var y := _axis[k / mask._n]
+		var answer := 1
+		if x >= 0 and y >= 0 and x < tr.gn and y < tr.gn:
+			var id := y * tr.gn + x
+			if _surface[id] == 0:
+				if not built:
+					var w := tr.centre_of(first)
+					_window(Vector2(w.x, w.z), TrenchNet.CELL, end - first)
+					_obstacles(mask.game, TrenchNet.CELL * 0.5, TrenchNet.CELL * 0.5, TrenchNet.CELL * 0.75, mask._tool)
+					built = true
+				var flags := _flags[(y - first.y) * _width + x - first.x]
+				var cell := Vector2i(x, y)
+				_surface[id] = KNOWN | (_nest_bits(tr, cell, flags) if nest else _grid_bits(tr, cell, flags))
+			if not (_surface[id] & bit):
+				answer = 2
+		mask._asked[k] = answer
+		mask._px[k] = 255 if answer == 2 else 0
+
+# TrenchNet.can_place_nest checks roads and parapets but ignores ordinary boxes.
+func _nest_bits(tr: TrenchNet, cell: Vector2i, flags: int) -> int:
+	if tr.works.has(cell) or tr.wire.has(cell) or tr.mines.has(cell) or tr.traps.has(cell) or tr.nests.has(cell):
+		return BLOCK
+	var w := tr.centre_of(cell)
+	if maxf(absf(w.x), absf(w.z)) > tr.half - TrenchNet.CELL:
+		return BLOCK
+	if (flags & ROAD and tr._on_way(w)) or (flags & POINT and tr._on_point(w, TrenchNet.CELL * 0.5)):
+		return BLOCK
+	if (tr.cells.has(cell) or flags & RUN) and tr.nest_over_channel(cell):
+		return BLOCK
+	return BLOCK if tr.parapet_near(w, 1.4) != null else 0
+
+func _grid_bits(tr: TrenchNet, cell: Vector2i, flags: int) -> int:
+	if (flags & BLOCK) == BLOCK or tr.cells.has(cell) or tr.works.has(cell):
+		return BLOCK
+	if tr.wire.has(cell) or tr.mines.has(cell) or tr.traps.has(cell):
+		return BLOCK
+	var w := tr.centre_of(cell)
+	var half := TrenchNet.CELL * 0.5
+	if maxf(absf(w.x), absf(w.z)) > tr.half - TrenchNet.CELL or tr._carve_near(w, half):
+		return BLOCK
+	if (flags & POINT and tr._on_point(w, half)) or (flags & ROCK and Terraces.rock_near(w, TrenchNet.CELL * 0.75)):
+		return BLOCK
+	if flags & RUN and not _clear_tile(tr.runs, w) and not tr._runs_clear(cell, TrenchNet.RUNS_SURFACE_CLEAR):
+		return BLOCK
+	var bits := flags & BLOCK
+	if flags & ROAD and tr._on_way(w):
+		bits |= WALL if tr.mines_on_road else BLOCK
+	if tr.game.walls == null or tr.game.walls.has(cell):
+		bits |= WALL
+	return bits
+
+# Each bilinear sample is bounded by the four nodes in its own tile.
+# Include both copies of a seam. Only uncertain cells need the native 9 x 9 test.
+func _clear_tile(runs: TrenchRuns, w: Vector3) -> bool:
+	var half := TrenchNet.CELL * 0.5 + EPS
+	var p := Vector2(w.x, w.z) + Vector2.ONE * runs.half
+	var lo := Vector2i(((p - Vector2.ONE * half) / TrenchRuns.RES).floor()).max(Vector2i.ZERO)
+	var hi := Vector2i(((p + Vector2.ONE * half) / TrenchRuns.RES).ceil())
+	var first := lo / TrenchRuns.TN
+	var last := hi / TrenchRuns.TN
+	for j in range(first.y, last.y + 1):
+		for i in range(first.x, last.x + 1):
+			var tile := Vector2i(i, j)
+			if not runs._f.has(tile):
+				continue
+			var field: PackedFloat32Array = runs._f[tile]
+			var off := tile * TrenchRuns.TN
+			var a := (lo - off).max(Vector2i.ZERO)
+			var b := (hi - off).min(Vector2i.ONE * TrenchRuns.TN)
+			for y in range(a.y, b.y + 1):
+				var row := y * TrenchRuns.NODES
+				for k in range(row + a.x, row + b.x + 1):
+					if field[k] < TrenchNet.RUNS_SURFACE_CLEAR + EPS:
+						return false
+	return true
+
+func sample(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
+	mask._walking = false
+	mask.asked += pending.size()
+	if pending.is_empty():
+		return
+	if mask._tool == Tool.MINE or mask._tool == Tool.CWALL or mask._tool == Tool.HMG:
+		_grid(mask, box, pending)
+		return
+	var tr: TrenchNet = mask.game.trench
+	var brush := mask._tool == Tool.TRENCH
+	var hesco := mask._tool == Tool.HESCO
+	var trap := mask._tool == Tool.TANKTRAP
+	var radius: float
+	var edge: float
+	var channel := 0.0
+	_window(mask._origin + (Vector2(box.position) + Vector2.ONE * 0.5) * BuildMask.CELL_M, BuildMask.CELL_M, box.size)
+	if brush:
+		# Match _ghost_brush before dragging. Only a stroke has a tangent.
+		radius = TrenchBrush.width_of(mask._brush_kind) * 0.5 + 0.15
+		edge = tr.half - TrenchBrush.EDGE
+		_ground(tr, radius, mask._tool)
+	else:
+		var handler = tr.line_handler(mask.command._line_job())
+		channel = 0.85 if hesco else (handler.CORE * 0.5 if trap else 0.45)
+		radius = 0.95 if hesco else channel + (0.35 if trap else 0.15)
+		edge = tr.half - handler.FIELD_LINES.EDGE
+		_ground(tr, radius, mask._tool)
+		_line_ground(tr, channel)
+		_lines(tr, handler, mask._tool)
+	var road_pad := radius - TrenchNet.WAY_SHOULDER
+	var water: WaterNet = mask.game.arena.water if hesco else null
+	for k in pending:
+		var x := k % mask._n - box.position.x
+		var y := k / mask._n - box.position.y
+		var flags := _flags[y * _width + x]
+		var ok := not (flags & BLOCK)
+		if ok:
+			var p := mask._origin + (Vector2(k % mask._n, k / mask._n) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+			var w := Vector3(p.x, 0, p.y)
+			ok = maxf(absf(p.x), absf(p.y)) <= edge
+			if ok and flags & POINT:
+				ok = not tr._on_point(w, radius)
+			if ok and flags & ROAD:
+				ok = not tr._on_way(w, road_pad)
+			if ok and flags & ROCK:
+				ok = not Terraces.rock_near(w, radius)
+			if ok and not brush and flags & RUN:
+				ok = tr.runs.sdf(p.x, p.y) >= channel + TrenchNet.RUNS_SURFACE_CLEAR
+			if ok and water != null and not water._sd.is_empty():
+				ok = water.edge_at(p) >= 1.2
+		mask._asked[k] = 2 if ok else 1
+		mask._px[k] = 255 if ok else 0
+
+func _ground(tr: TrenchNet, radius: float, tool: int) -> void:
+	_obstacles(tr.game, radius, radius - TrenchNet.WAY_SHOULDER, radius, tool)
+	for rect in tr.carves:
+		_rectangle(rect.grow(radius))
+	for rect in tr.holes:
+		_rectangle(rect.grow(radius))
+	for house in tr.game.arena.buildings:
+		if house.fallen or not _bounds.intersects(house.rect):
+			continue
+		if house.wings.is_empty():
+			_rectangle(house.rect)
+		else:
+			for wing in house.wings:
+				_rectangle(wing)
+
+func _line_ground(tr: TrenchNet, channel: float) -> void:
+	for cell in tr.cells:
+		_mark_cell(tr, cell)
+	for cell in tr.works:
+		if String(tr.job_at(cell)).is_empty() and tr.works[cell].get("meta", {}).is_empty():
+			_mark_cell(tr, cell)
+
+	# TrenchNet.section_near reconstructs every planned piece per point.
+	# Reconstruct each active span once, then test just its expanded bounds.
+	var reach := channel + 1.2
+	for stroke in tr.strokes.values():
+		for k in stroke.spans.size():
+			if not tr.works.has(TrenchNet.section_key(stroke.id, k)):
+				continue
+			if not TrenchBrush.is_line(stroke.kind):
+				_planned_segment(stroke.mid(0), stroke.mid(0), reach)
+				continue
+			var span: Vector2 = stroke.spans[k]
+			var shape := TrenchBrush.piece(stroke.line, stroke.arc, span.x, span.y)
+			for i in range(1, shape.size()):
+				_planned_segment(shape[i - 1], shape[i], reach)
+
+func _mark_cell(tr: TrenchNet, cell: Vector2i) -> void:
+	if not tr.in_bounds(cell):
+		return
+	var w := tr.centre_of(cell)
+	var q := _clip(Rect2(Vector2(w.x, w.z), Vector2.ZERO).grow(TrenchNet.CELL * 0.5))
+	for y in range(q.position.y, q.end.y):
+		for x in range(q.position.x, q.end.x):
+			var p := _origin + Vector2(x, y) * _step
+			if tr.cell_of(Vector3(p.x, 0, p.y)) == cell:
+				_flags[y * _width + x] |= BLOCK
+
+func _planned_segment(a: Vector2, b: Vector2, reach: float) -> void:
+	var q := _clip(Rect2(a, b - a).abs().grow(reach))
+	for y in range(q.position.y, q.end.y):
+		for x in range(q.position.x, q.end.x):
+			if FrontWorks._seg_dist(_origin + Vector2(x, y) * _step, a, b) < reach:
+				_flags[y * _width + x] |= BLOCK
+
+func _lines(tr: TrenchNet, handler, tool: int) -> void:
+	if tool == Tool.HESCO:
+		for col in handler._cols_near(_bounds.get_center(), _bounds.size.length() * 0.5 + handler.FOOT * 1.5):
+			_column(col.at, col.yaw, handler)
+		for spot in handler._staked_spots(0, true):
+			_column(Vector2(spot.x, spot.y), spot.z, handler)
+
+	for line in tr.lines.values():
+		if tool == Tool.TANKTRAP and line.job == TrenchNet.JOB_TRAPS:
+			_traps(line, tr, handler.GAP_MIN + handler.CORE_REACH - 0.05)
+		var reach := 0.0
+		if tool == Tool.WIRE:
+			reach = handler.CROWD
+		elif line.job == TrenchNet.JOB_WIRE:
+			reach = 1.15 if tool == Tool.HESCO else handler.CORE * 0.5 + 1.0
+		elif tool == Tool.HESCO and line.job == TrenchNet.JOB_TRAPS:
+			reach = 1.6
+		elif tool == Tool.HESCO and line.job == DitchLine.JOB:
+			reach = 3.0
+		if reach > 0:
+			_crowding(line, tr, reach)
+
+func _crowding(line, tr: TrenchNet, reach: float) -> void:
+	for i in range(1, line.line.size()):
+		var a: Vector2 = line.line[i - 1]
+		var b: Vector2 = line.line[i]
+		var q := _clip(Rect2(a, b - a).abs().grow(reach))
+		for y in range(q.position.y, q.end.y):
+			for x in range(q.position.x, q.end.x):
+				var p := _origin + Vector2(x, y) * _step
+				var foot := Geometry2D.get_closest_point_to_segment(p, a, b)
+				if foot.distance_to(p) >= reach:
+					continue
+				var k := tr._line_section_at(line, line.arc[i - 1] + foot.distance_to(a))
+				if k >= 0 and (line.laid[k] == 1 or tr.works.has(TrenchNet.line_key(line.id, k))):
+					_flags[y * _width + x] |= BLOCK
+
+func _column(at: Vector2, yaw: float, handler) -> void:
+	var q := _clip(Rect2(at, Vector2.ZERO).grow(handler.FOOT * 1.5))
+	for y in range(q.position.y, q.end.y):
+		for x in range(q.position.x, q.end.x):
+			var p := _origin + Vector2(x, y) * _step
+			if handler._overlap(p, 0.0, at, yaw) > handler.OVERLAP_SLACK:
+				_flags[y * _width + x] |= BLOCK
+
+func _traps(line, tr: TrenchNet, reach: float) -> void:
+	var spots: PackedVector3Array = line.data.get("spots", PackedVector3Array())
+	var sections: Dictionary = line.data.get("by_k", {})
+	var cut: Dictionary = line.data.get("cut", {})
+	for k: int in sections:
+		if k < 0 or k >= line.laid.size():
+			continue
+		if line.laid[k] == 0 and not tr.works.has(TrenchNet.line_key(line.id, k)):
+			continue
+		for j: int in sections[k]:
+			if cut.has(j):
+				continue
+			var p := Vector2(spots[j].x, spots[j].y)
+			var q := _clip(Rect2(p, Vector2.ZERO).grow(reach))
+			for y in range(q.position.y, q.end.y):
+				for x in range(q.position.x, q.end.x):
+					if p.distance_to(_origin + Vector2(x, y) * _step) < reach:
+						_flags[y * _width + x] |= BLOCK

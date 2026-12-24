@@ -3,8 +3,8 @@ const FOB = CommandLayer.Tool.FOB
 
 func probe():
 	var c = g.command
-	var b = c.build_mask
-	var scheduler = b._scheduler
+	var scheduler = c.build_mask._scheduler
+	var b = scheduler._mask
 	scheduler.finish(false)
 	if b._n <= 0:
 		b._alloc()
@@ -24,7 +24,13 @@ func probe():
 	if cells.is_empty():
 		return "No house cells"
 	b._asked.fill(0)
-	var first = cells.keys()[0]
+	var first := -1
+	for k in cells:
+		if b._ranges.circles.is_empty() or not b._ranges.excluded[k]:
+			first = k
+			break
+	if first < 0:
+		return "No house beyond the spacing limit"
 	var before = FobHouse.hatch_searches
 	scheduler.houses = c._bf_placement._house_range.new()
 	scheduler.tool = FOB
@@ -38,10 +44,12 @@ func probe():
 	scheduler._job = scheduler._maps[Vector2i(FOB, c.team)]
 	b._active = false
 	b._fade = 0.0
-	scheduler.schedule(c, 1.0)
+	if scheduler.begin_tick(c, 1.0):
+		scheduler.schedule(c)
 	if scheduler.houses != search or search.pending != first:
 		return "House progress lost at rotation"
 	c.build_mode = true
+	c.tool = FOB
 	scheduler.interrupt(c)
 	c.build_mode = false
 	if scheduler.houses != null or g.has_meta("bp_range_house"):
@@ -71,6 +79,9 @@ func probe():
 			pass
 		if b._asked[k] != expected[k]:
 			return "FOB walkers disagree at " + str(cells[k])
+	var planner = scheduler.houses
+	if planner._plan != null or b._ranges.house_plans[c.team].is_empty():
+		return "Second walker did not reuse finished plans"
 	scheduler.finish(false)
 	if g.has_meta("bp_range_house") or FobHouse.hatch_searches != before:
 		return "Warm-up touched live planning"
@@ -78,5 +89,34 @@ func probe():
 		var ok = c.ground_error(FOB, cells[k], c.team).is_empty()
 		if expected[k] != (2 if ok else 1):
 			return "House mismatch at " + str(cells[k])
+	# Keep the same plan across frames, but a live enemy changes eligibility.
+	var open := -1
+	for k in cells:
+		if expected[k] == 2:
+			open = k
+			break
+	if open < 0:
+		return "No open house to check occupancy"
+	get_tree().paused = true
+	await wait_frames(1)
+	var soldier = g.soldiers[0]
+	var pos = soldier.global_position
+	var team = soldier.team
+	soldier.team = c.team ^ 1
+	soldier.global_position = cells[open]
+	var occupied = planner.sample(b, open, true)
+	soldier.global_position = pos
+	soldier.team = team
+	await wait_frames(1)
+	get_tree().paused = false
+	if occupied != 1 or planner.sample(b, open, true) != 2:
+		return "Stale house occupancy across frames"
+	var plans: Dictionary = b._ranges.house_plans[c.team]
+	var site = FobHouse.site_of(g, cells[open])
+	var count := plans.size()
+	var dirty: Array[Rect2] = [Rect2(site.rect.get_center(), Vector2.ONE)]
+	b._ranges.invalidate_houses(c.team, dirty)
+	if plans.has(site) or not dirty.has(site.rect) or plans.is_empty() or plans.size() >= count:
+		return "House invalidation lost locality"
 	print("PROBE house cells ", cells.size(), " native searches ", FobHouse.hatch_searches - before)
 	return ""

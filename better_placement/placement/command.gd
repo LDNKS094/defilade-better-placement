@@ -35,6 +35,50 @@ func _take_input(event: InputEvent) -> void:
 		return
 	super._take_input(event)
 
+# Only the ghost and the tooltip may reuse the current frame's verdict.
+var _bf_read_pit_preview := false
+var _bf_pit_key := []
+var _bf_pit_why := ""
+
+func _draw_area_why() -> void:
+	_bf_read_pit_preview = true
+	super._draw_area_why()
+	_bf_read_pit_preview = false
+
+func _area_error(at: Vector3, pit_yaw := INF, bk_flip := -1) -> String:
+	if tool != Tool.TANKPIT or not _bf_local_input():
+		return super._area_error(at, pit_yaw, bk_flip)
+	var oblique: bool = _bf_free_rotation and _bf_local_pit() and call("_bf_oblique_pit", pit_yaw)
+	var key := [Engine.get_process_frames(), team, at, pit_yaw, oblique, budget()]
+	if _bf_read_pit_preview and key == _bf_pit_key:
+		return _bf_pit_why
+	var why: String
+	if oblique:
+		why = _bf_placement._pit.check_site(self, at, pit_yaw, _bf_placement._collision.solid_boxes)
+	elif _bf_read_pit_preview:
+		# Native idle scans bracket road queries. The cursor runs outside that scope.
+		var plan = game.arena.plan
+		var open_batch: bool = plan != null and not plan._batch_on
+		if open_batch:
+			plan.batch_begin()
+		game.set_meta("bp_pit_preview", self)
+		why = super._area_error(at, pit_yaw, bk_flip)
+		game.remove_meta("bp_pit_preview")
+		if open_batch:
+			plan.batch_end()
+	else:
+		why = super._area_error(at, pit_yaw, bk_flip)
+	_bf_pit_key = key
+	_bf_pit_why = why
+	return why
+
+func _bf_near_pit(live: Rect2) -> Array:
+	var arena: Arena = game.arena
+	var nearby := []
+	for i in arena.box_indices_in(live):
+		nearby.append(arena.boxes[i])
+	return nearby
+
 func _bf_local_pit() -> bool:
 	return tool == Tool.TANKPIT and _bf_has_anchor()
 

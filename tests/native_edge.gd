@@ -15,7 +15,7 @@ func probe():
 			return "Native shader replaced"
 		var initial = b._discs[0]
 		var radius = BuildMask.PTR_R if tool == Tool.FOB else 54.0
-		if initial.z != radius or b._inner_pass:
+		if initial.z != radius:
 			return "Extra sampling margin"
 		b._asked.fill(2)
 		var view = Vector3(320.25, -0.75, radius)

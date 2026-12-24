@@ -1,7 +1,59 @@
 extends RefCounted
 
 const Tool = CommandLayer.Tool
-var _grid := {}
+var _batch
+var _large
+
+# Quick tools publish a complete disc. Only queue uncached cells, once each.
+var _pending := PackedInt32Array()
+var _index := 0
+
+func prepare(mask: BuildMask, box: Rect2i) -> void:
+	_index = 0
+	_pending.clear()
+	var left := mask._n
+	var right := 0
+	for j in range(box.position.y, box.end.y):
+		var row := j * mask._n
+		for k in range(row + box.position.x, row + box.end.x):
+			if mask._cand[k] == 0:
+				continue
+			if mask._asked[k] == 0:
+				_pending.append(k)
+				left = mini(left, k - row)
+				right = maxi(right, k - row)
+			else:
+				mask._px[k] = 255 if mask._asked[k] == 2 else 0
+	mask._walking = not _pending.is_empty()
+	if not mask._walking or (mask._tool == Tool.TRENCH and not TrenchBrush.is_line(mask._brush_kind)):
+		return
+	var large: bool = mask._tool in mask._ranges.LARGE or CommandLayer.TOOL_FACILITY[mask._tool] >= 0
+	if _batch == null:
+		_batch = mask.command._bf_placement._range_batch.new()
+	var top := _pending[0] / mask._n
+	var bottom := _pending[-1] / mask._n
+	var area := Rect2i(left, top, right - left + 1, bottom - top + 1)
+	if large:
+		if _large == null:
+			_large = mask.command._bf_placement._large_range.new()
+		_large.sample(mask, _batch, _pending, area)
+	else:
+		_batch.sample(mask, _pending, area)
+
+func next() -> int:
+	if _index == _pending.size():
+		return -1
+	_index += 1
+	return _pending[_index - 1]
+
+func _point(mask: BuildMask, k: int) -> Vector2:
+	return mask._origin + (Vector2(k % mask._n, k / mask._n) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+
+func resolve(mask: BuildMask, cell: int) -> void:
+	var p := _point(mask, cell)
+	var ok := query(mask, Vector3(p.x, 0, p.y))
+	mask._asked[cell] = 2 if ok else 1
+	mask._px[cell] = 255 if ok else 0
 
 func query(mask, at: Vector3) -> bool:
 	if mask._tool == Tool.FACTORY:
@@ -9,14 +61,9 @@ func query(mask, at: Vector3) -> bool:
 		return mask._angles.query(at, mask)
 	var c: CommandLayer = mask.command
 	var p := Vector2(at.x, at.z)
-	if mask._tool in [Tool.MINE, Tool.CWALL, Tool.HMG]:
-		var cell := c.trench.cell_of(at)
-		if not _grid.has(cell):
-			if mask._tool == Tool.HMG:
-				_grid[cell] = c._can_place(cell) and c._open_nest_ok(cell)
-			else:
-				_grid[cell] = c._bf_grid_clear(cell)
-		return _grid[cell]
+	if mask._tool == Tool.HMG:
+		var site := c.trench.nest_lip(at, c.team)
+		return c.trench.can_place_nest(c.trench.cell_of(at)) if site.is_empty() else site.ok
 	if mask._tool == Tool.TANKPIT:
 		return _pit_clear(mask.game, mask._team, at)
 	if mask._tool == Tool.OUTPOST:
@@ -28,14 +75,8 @@ func query(mask, at: Vector3) -> bool:
 	if c.brush_active():
 		if not TrenchBrush.is_line(mask._brush_kind):
 			return c._stamp_ok(c._stamp_at(p))
-		var flags := TrenchBrush.check_line(PackedVector2Array([p]), mask._brush_kind,
-				c.trench, c.trench.runs, c.trench.half)
-		return flags[0] == TrenchBrush.Bad.OK
-	if c.line_tool_active():
-		var handler = c.trench.line_handler(c._line_job())
-		if mask._tool == Tool.TANKTRAP:
-			return handler._ground_ok(p, PackedVector3Array(), 0, PackedByteArray())
-		return handler.check(PackedVector2Array([p]), c.team)[0] == 0
+		var radius := TrenchBrush.width_of(mask._brush_kind) * 0.5 + 0.15
+		return maxf(absf(p.x), absf(p.y)) <= c.trench.half - TrenchBrush.EDGE and not c.trench.blocked_at(at, radius)
 	return c._can_place(c.trench.cell_of(at))
 
 # Each candidate keeps its automatic heading while the live ghost turns.

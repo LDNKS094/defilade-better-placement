@@ -3,10 +3,14 @@ const Tool = CommandLayer.Tool
 
 func probe():
 	var c = g.command
-	var b = c.build_mask
-	var scheduler = b._scheduler
+	var scheduler = c.build_mask._scheduler
+	var b = scheduler._mask
 	scheduler.finish(false)
 	get_tree().paused = true
+	# This test submits fresh snapshots, independent of the opening jobs.
+	for opening in scheduler._maps.values():
+		opening.cancel()
+		opening.close()
 	if b._n <= 0:
 		b._alloc()
 	for tool in [Tool.FOB, Tool.TANKPIT]:
@@ -16,7 +20,7 @@ func probe():
 		b._ranges.capture(c, tool)
 		b._begin(tool, c.team)
 		var changes: Array[Rect2] = []
-		scheduler.reset_tiles(slot, changes)
+		scheduler.reset_tiles(b, slot, changes)
 		var atlas = scheduler._maps[slot]
 		b._asked.fill(0)
 		atlas.prepare(b)
@@ -31,13 +35,42 @@ func probe():
 		while atlas._task >= 0:
 			atlas.poll()
 			await wait_frames(1)
+		# Select a distant completed tile before the normal queue reaches it.
+		var last = atlas._pending.keys()[-1]
+		var visible: Rect2i = atlas._bounds(last)
+		var queued: int = atlas._pending.size()
+		scheduler.import_visible(b, [Rect2i(visible.end - Vector2i.ONE, Vector2i.ONE)])
+		if atlas._pending.has(last) or atlas._pending.size() != queued - 1:
+			return "Failed to take exactly the visible tile"
+		# Read the published obstacle layers before importing their remaining tiles.
+		var early := {}
 		for id in atlas._pending.keys():
+			if tool == Tool.FOB:
+				var centre: Vector2i = atlas._bounds(id).get_center()
+				var answer: int = atlas.finish_ground(b, centre)
+				if answer:
+					early[centre.y * b._n + centre.x] = answer
 			if not atlas._import_tile(id, b._asked):
 				return "Missing result"
 		atlas.poll()
 		if b._asked[key] != 3 or atlas._worker != null:
 			return "Stale tile or retained job"
 		b._asked[key] = 0
+		if b._asked.has(atlas._codes.ROAD_ONLY) or b._asked.has(atlas._codes.DOOR_ONLY):
+			return "Internal road marker reached the foreground"
+		for id in atlas._review_tiles:
+			var box: Rect2i = atlas._bounds(id)
+			var data: PackedByteArray = atlas._review_tiles[id]
+			for i in data.size():
+				if data[i] > atlas._codes.CLEAR:
+					atlas._next = box.position + Vector2i(i % box.size.x, i / box.size.x)
+					var index: int = atlas._next.y * b._n + atlas._next.x
+					b._asked[index] = atlas._sample(b, index)
+		if tool == Tool.FOB and early.is_empty():
+			return "No early FOB answers"
+		for index in early:
+			if early[index] != b._asked[index]:
+				return "Early FOB answer disagrees with imported tile"
 		var wrong := 0
 		g.arena.plan.batch_begin()
 		for k in b._asked.size():
@@ -90,12 +123,25 @@ func probe():
 		return "Unreaped worker"
 	print("PROBE interruption, road invalidation and shutdown passed")
 	get_tree().paused = false
+	c.build_mask.tick(0.31)
+	if c.build_mask.due() or c.build_mask.idle_step() or scheduler.tool >= 0:
+		return "Range work resumed after shutdown"
 	return ""
 
 func check_pit_change(c, b, atlas) -> String:
 	var bp = c._bf_placement
-	var at := Vector3(320, 0, 0)
-	var cell := Vector2i(((Vector2(at.x, at.z) - b._origin) / BuildMask.CELL_M).floor())
+	# Verify the starting cell before requiring removal to restore it.
+	var at := Vector3.INF
+	var cell := Vector2i.ZERO
+	for x in range(320, -321, -16):
+		cell = Vector2i(((Vector2(x, 0) - b._origin) / BuildMask.CELL_M).floor())
+		var p: Vector2 = atlas._at(cell)
+		var here := Vector3(p.x, 0, p.y)
+		if atlas._pending.has(cell / atlas.SIDE) and b._sampling._pit_clear(g, c.team, here):
+			at = here
+			break
+	if not at.is_finite():
+		return "No clear pit test cell"
 	var key: int = cell.y * b._n + cell.x
 	var tile: Vector2i = cell / atlas.SIDE
 	var far := Vector2i(2, 2)

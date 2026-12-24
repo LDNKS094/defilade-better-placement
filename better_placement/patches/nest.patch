@@ -1,0 +1,5 @@
+# Only preview samples supply a geometry cache. Keep all native occupancy checks.
+@id nest_geometry
+@target TrenchNet.nest_lip
+@match runs.lip_site(Vector2(at.x,at.z),pf.normalized())
+@replace (get_meta("bp_nest_preview").lip_site(runs,Vector2(at.x,at.z),pf.normalized()) as Dictionary if has_meta("bp_nest_preview") else $original)

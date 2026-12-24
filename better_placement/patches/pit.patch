@@ -1,0 +1,4 @@
+@id near_pit
+@target TankPit.placement_error
+@match g.arena.boxes
+@replace (g.get_meta("bp_pit_preview")._bf_near_pit(live) if g.has_meta("bp_pit_preview") else $original)

@@ -19,6 +19,8 @@ function checkFiles(game) {
   check('patches/factory.patch');
   check('patches/facility.patch');
   check('patches/fob.patch');
+  check('patches/pit.patch');
+  check('patches/nest.patch');
   for (const file of files) {
     const source = read(path.join(mod,file));
     for (const [, name] of source.matchAll(/"([\w/]+\.gd)"/g)) check(name);
@@ -39,9 +41,12 @@ function main(args) {
   const save = factoryOnly || fourWay || args.includes('--save');
   const probe = save ? 'save.gd' : args.includes('--angles') ? 'angles.gd'
     : args.includes('--native-edge') ? 'native_edge.gd'
+    : args.includes('--background') ? 'background.gd'
     : args.includes('--workers') ? 'workers.gd'
+    : args.includes('--nest') ? 'nest.gd'
     : args.includes('--houses') ? 'houses.gd' : 'placement.gd';
-  const body = read(path.join(__dirname, probe));
+  const body = read(path.join(__dirname, probe))
+    .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')));
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
   const fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))

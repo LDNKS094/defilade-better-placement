@@ -5,11 +5,6 @@ const COMMAND := """
 func _bf_oblique_pit(yaw: float) -> bool:
 	return is_finite(yaw) and not is_zero_approx(sin(yaw)) and not is_zero_approx(cos(yaw))
 
-func _area_error(at: Vector3, pit_yaw := INF, bk_flip := -1) -> String:
-	if _bf_local_pit() and _bf_oblique_pit(pit_yaw):
-		return _bf_placement._pit.check_site(self, at, pit_yaw, _bf_placement._collision.solid_boxes)
-	return super._area_error(at, pit_yaw, bk_flip)
-
 func _commit_area() -> void:
 	var yaw := _pit_yaw() if _bf_local_pit() else INF
 	if not _bf_oblique_pit(yaw):

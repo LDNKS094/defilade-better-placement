@@ -32,6 +32,10 @@ var _range_terrain: GDScript
 var _house_range: GDScript
 var _scheduler: GDScript
 var _sampling: GDScript
+var _range_batch: GDScript
+var _large_range: GDScript
+var _facility_range: GDScript
+var _nest_range: GDScript
 
 func _mod_init(api) -> void:
 	_api = api
@@ -109,6 +113,10 @@ func _attach_command(command: CommandLayer) -> void:
 		_house_range = _extensions.script_for("preview/range/house.gd")
 		_scheduler = _extensions.script_for("preview/range/scheduler.gd")
 		_sampling = _extensions.script_for("preview/range/sampling.gd")
+		_nest_range = _extensions.script_for("preview/range/nest.gd")
+		_facility_range = _extensions.script_for("preview/range/facilities.gd")
+		_large_range = _extensions.script_for("preview/range/large.gd")
+		_range_batch = _extensions.script_for("preview/range/batch.gd")
 		_coverage = _extensions.script_for("preview/range/factory_coverage.gd")
 		extra += _extensions.script_for(RANGE_PREVIEW).COMMAND_RANGE
 	if _extensions.attach_script(command, "placement/command.gd", extra) != null:

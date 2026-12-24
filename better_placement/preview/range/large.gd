@@ -1,0 +1,300 @@
+extends RefCounted
+
+# Foreground only. Reuse the small tools' grid and clip to the missing samples.
+const Tool = CommandLayer.Tool
+const STEP := BuildMask.CELL_M
+const BLOCK := 1
+const CELL := 2
+const POINT := 4
+const WAY := 8
+const GROUND := 16 # Includes the raster's ROCK bit and park exceptions.
+const EPS := 0.001
+
+var _grid
+var _origin: Vector2
+var _bounds: Rect2
+var _width: int
+var _flags: PackedByteArray
+var _facilities
+
+func sample(mask: BuildMask, grid, pending: PackedInt32Array, box: Rect2i) -> void:
+	mask._walking = false
+	mask.asked += pending.size()
+	_grid = grid
+	_origin = mask._origin + (Vector2(box.position) + Vector2.ONE * 0.5) * STEP
+	grid._window(_origin, STEP, box.size)
+	_width = box.size.x
+	_bounds = grid._bounds
+	_flags = grid._flags
+	if mask._tool == Tool.BUNKER_FORT:
+		_fort(mask, pending, box)
+	elif mask._tool == Tool.TANKPIT:
+		_pits(mask, pending, box)
+	else:
+		if _facilities == null:
+			_facilities = mask.command._bf_placement._facility_range.new()
+		_facilities.sample(mask, self, pending, box)
+
+func _clip(rect: Rect2) -> Rect2i:
+	return _grid._clip(rect)
+
+# Shift each obstacle into the domain of possible placement centres.
+func _overlap(rect: Rect2, foot: Rect2) -> Rect2i:
+	return _clip(Rect2(rect.position - foot.end, rect.size + foot.size))
+
+func _block(rect: Rect2, foot: Rect2) -> void:
+	var q := _overlap(rect, foot)
+	for y in range(q.position.y, q.end.y):
+		for x in range(q.position.x, q.end.x):
+			var k := y * _width + x
+			if not (_flags[k] & BLOCK) and rect.intersects(Rect2(_origin + Vector2(x, y) * STEP + foot.position, foot.size)):
+				_flags[k] |= BLOCK
+
+func _point(at: Vector2, foot: Rect2) -> void:
+	# Rect2.has_point includes the near side only. Clip once per axis.
+	var q := _overlap(Rect2(at, Vector2.ZERO), foot)
+	if not q.has_area():
+		return
+	var lo := q.position
+	var hi := q.end
+	var first := _origin + Vector2(lo) * STEP + foot.position
+	var last := _origin + Vector2(hi - Vector2i.ONE) * STEP + foot.position
+	if at.x >= first.x + foot.size.x:
+		lo.x += 1
+	if at.y >= first.y + foot.size.y:
+		lo.y += 1
+	if at.x < last.x:
+		hi.x -= 1
+	if at.y < last.y:
+		hi.y -= 1
+	for y in range(lo.y, hi.y):
+		for k in range(y * _width + lo.x, y * _width + hi.x):
+			_flags[k] |= BLOCK
+
+func _fort(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
+	var arena: Arena = mask.game.arena
+	var net: SupplyNet = mask.game.supply
+	var r := FobBunker.REACH + 0.4
+	var foot := Rect2(-r, -r, r * 2, r * 2)
+	for house in arena.buildings:
+		if house != null and not house.fallen:
+			_block(house.rect.grow(1.0), foot)
+	for fac: Facility in net.facilities:
+		if not is_instance_valid(fac):
+			continue
+		_block(fac.footprint_rect().grow(1.0), foot)
+		if fac.kind == Facility.Kind.FACTORY:
+			var q := _clip(fac.footprint_rect().grow(r + Facility.exit_lane(Vector3.ZERO).end.length()))
+			for j in range(q.position.y, q.end.y):
+				for i in range(q.position.x, q.end.x):
+					var p := _origin + Vector2(i, j) * STEP
+					if Facility.on_lane(fac, Rect2(p.x - r, p.y - r, r * 2, r * 2)):
+						_flags[j * _width + i] |= BLOCK
+	for f in net.dug_hosts():
+		if is_instance_valid(f) and f.hp > 0:
+			_block(f.traffic_rect().grow(2.0), foot)
+	for gate: Vector3 in net.gates:
+		if gate.is_finite():
+			_point(Vector2(gate.x, gate.z), foot.grow(SupplyNet.GRADE_W * 0.5))
+	var plan := arena.plan
+	if plan != null:
+		for id in range(net._base_roads, plan.roads.size()):
+			var road = plan.roads[id]
+			var reach: float = road.width * 0.5 + (SupplyNet.ROAD_CLEAR + r)
+			var q := _clip(Rect2(road.a, road.b - road.a).abs().grow(reach))
+			for j in range(q.position.y, q.end.y):
+				for i in range(q.position.x, q.end.x):
+					var p := _origin + Vector2(i, j) * STEP
+					if plan._seg_distance(p, road.a, road.b) < reach:
+						_flags[j * _width + i] |= BLOCK
+	_trenches(mask.game.trench, foot, mask._ranges)
+	var hills := Terraces.on and SupplyNet.rock_rule_on and Terraces.cur != null
+	var river := net.river != null
+	for k in pending:
+		var x := k % mask._n - box.position.x
+		var y := k / mask._n - box.position.y
+		var flags := _flags[y * _width + x]
+		var ok := not (flags & BLOCK)
+		if ok:
+			var p := _origin + Vector2(x, y) * STEP
+			ok = maxf(absf(p.x), absf(p.y)) + r + 2.0 <= arena.half
+			if ok and hills:
+				ok = net.ground_y(Vector3(p.x, 0, p.y)) <= 0.1
+			if ok and (river or flags & CELL):
+				var rect := Rect2(p.x - r, p.y - r, r * 2, r * 2)
+				ok = (not river or arena.water.rect_dry(rect, 0.0)) and (not (flags & CELL) or not net._on_trench(rect))
+		mask._asked[k] = 2 if ok else 1
+		mask._px[k] = 255 if ok else 0
+
+func _pits(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
+	var arena: Arena = mask.game.arena
+	var plan := arena.plan
+	var opened := plan != null and not plan._batch_on
+	if opened:
+		plan.batch_begin()
+	var dims := TankPit.dims_for(mask._team, mask.game)
+	var home: Vector3 = arena.spawns[mask._team % arena.spawns.size()]
+	var spawn := Vector2(home.x, home.z)
+	# A disc inside one 90-degree sector needs only one footprint.
+	var delta := _bounds.get_center() - spawn
+	if absf(absf(delta.x) - absf(delta.y)) > (_bounds.size.x + _bounds.size.y) * 0.5 + EPS:
+		var yaw := TankPit._yaw_for(mask.game, Vector3(_origin.x, 0, _origin.y), mask._team)
+		_pit_direction(mask, pending, box, TankPit.footprint(Vector3.ZERO, yaw, dims))
+	else:
+		_split_directions(mask, pending, box, spawn, dims)
+	if opened:
+		plan.batch_end()
+
+func _split_directions(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, spawn: Vector2, dims: Dictionary) -> void:
+	var groups := [PackedInt32Array(), PackedInt32Array(), PackedInt32Array(), PackedInt32Array()]
+	for k in pending:
+		var p := mask._origin + (Vector2(k % mask._n, k / mask._n) + Vector2.ONE * 0.5) * STEP
+		var d := p - spawn
+		var rot: int
+		if absf(absf(d.x) - absf(d.y)) < EPS or d.length_squared() < 0.01:
+			rot = posmod(roundi(TankPit._yaw_for(mask.game, Vector3(p.x, 0, p.y), mask._team) / (PI * 0.5)), 4)
+		elif absf(d.x) > absf(d.y):
+			rot = 1 if d.x > 0 else 3
+		else:
+			rot = 0 if d.y > 0 else 2
+		groups[rot].append(k)
+	for rot in 4:
+		if not groups[rot].is_empty():
+			var foot := TankPit.footprint(Vector3.ZERO, rot * PI * 0.5, dims)
+			_pit_direction(mask, groups[rot], box, foot)
+
+func _pit_direction(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot: Rect2) -> void:
+	var arena: Arena = mask.game.arena
+	var tr: TrenchNet = mask.game.trench
+	var rect := foot.grow(1.0)
+	var ground := foot.grow(0.25) if TankPit.easy_place else rect
+	var live := rect.grow(-0.5)
+	var reach: float = mask._ranges._reach
+	_flags.fill(BLOCK)
+	for k in pending:
+		_flags[(k / mask._n - box.position.y) * _width + k % mask._n - box.position.x] = 0
+	for id in arena.box_indices_in(_bounds.grow(reach)):
+		var obstacle: Rect2 = mask._ranges._box_rects[id]
+		if obstacle.has_area():
+			_block(obstacle, live)
+	for pit: TankPit in mask.game.pits:
+		if is_instance_valid(pit):
+			_block(pit.carve.grow(0.5 if TankPit.easy_place else 2.0), rect)
+	for carve in tr.carves:
+		_grid._rectangle(carve)
+	for sp in arena.spawns:
+		_point(Vector2(sp.x, sp.z), ground.grow(Arena.SPAWN_CLEAR))
+	for other: Rect2 in arena._no_build:
+		if not _bounds.grow(reach).intersects(other):
+			continue
+		if arena._is_park(other):
+			_grid._mark(other.grow(reach), GROUND)
+		else:
+			_block(other, ground)
+	var plan := arena.plan
+	if plan != null:
+		for id in plan._batch_near(_bounds.grow(reach + plan._batch_max_w * 0.5)):
+			var road = plan.roads[id]
+			var pad: float = road.width * 0.5
+			var delta: Vector2 = road.b - road.a
+			var area := ground.grow(pad)
+			if _overlap(Rect2(road.a, delta).abs(), area).has_area():
+				var steps := maxi(1, ceili(delta.length() / maxf(0.5, pad)))
+				for i in steps + 1:
+					_point(road.a + delta * (float(i) / steps), area)
+	var way := arena.way
+	if way != null and way.live():
+		for seg in way.segs:
+			var path := Rect2(seg.a, seg.b - seg.a).abs().grow(reach + seg.w * 0.5)
+			if path.intersects(_bounds):
+				_grid._mark(path, WAY)
+	if mask.game.supply.points != null:
+		for post in mask.game.supply.points.points:
+			var at := Vector2(post.at.x, post.at.z)
+			_grid._mark(Rect2(at, Vector2.ZERO).grow(reach + CapturePost.FOOT_R), POINT)
+	if Terraces.on and Terraces.cur != null:
+		_grid._rocks(Terraces.cur, reach + Terraces.FOOT + 0.5)
+	_trenches(tr, rect, mask._ranges)
+	var wet := arena.water != null and arena.water.has_water()
+	for k in pending:
+		var x := k % mask._n - box.position.x
+		var y := k / mask._n - box.position.y
+		var flags := _flags[y * _width + x]
+		var ok := not (flags & BLOCK)
+		if ok:
+			var p := _origin + Vector2(x, y) * STEP
+			var base := Rect2(p + ground.position, ground.size)
+			var far := base.position.abs().max(base.end.abs())
+			ok = maxf(absf(p.x), absf(p.y)) <= arena.half - 6.0 and maxf(far.x, far.y) <= arena.half - 3.0
+			if ok and flags & GROUND:
+				ok = arena.ground_free(base, 0)
+			elif ok and wet:
+				ok = arena.water.rect_dry(base, Arena.WATER_MARGIN)
+			if ok and flags & POINT:
+				var mid := p + rect.get_center()
+				ok = CapturePoints.ground_error(mask.game, Vector3(mid.x, 0, mid.y), maxf(rect.size.x, rect.size.y) * 0.5).is_empty()
+			if ok and flags & WAY:
+				ok = _way_clear(way, p, foot)
+			if ok and flags & CELL:
+				ok = not mask.game.supply._on_trench(Rect2(p + rect.position, rect.size))
+		mask._asked[k] = 2 if ok else 1
+		mask._px[k] = 255 if ok else 0
+
+func _way_clear(way: WayField, p: Vector2, foot: Rect2) -> bool:
+	if not TankPit.easy_place:
+		return not way.covers(p, maxf(foot.size.x, foot.size.y) * 0.5 + 1.0)
+	var hw := minf(foot.size.x, foot.size.y) * 0.5 + 0.6
+	var a := p + foot.position + Vector2.ONE * hw
+	var b := p + foot.end - Vector2.ONE * hw
+	var steps := maxi(1, ceili(a.distance_to(b) / 3.0))
+	for i in steps + 1:
+		if way.covers(a.lerp(b, float(i) / steps), hw):
+			return false
+	return true
+
+# Clip the original sampling lattice to the shared trench bands.
+func _trenches(tr: TrenchNet, foot: Rect2, cache) -> void:
+	if not SupplyNet.trench_rule_on:
+		return
+	for cell in tr.cells:
+		var w := tr.centre_of(cell)
+		var rect := Rect2(Vector2(w.x, w.z), Vector2.ZERO).grow(TrenchNet.CELL)
+		_grid._mark(Rect2(rect.position - foot.end, rect.size + foot.size), CELL)
+	var runs := tr.runs
+	if not SupplyNet.run_rule_on or runs == null:
+		return
+	var extent := Rect2(_bounds.position + foot.position, _bounds.size + foot.size).grow(1.0)
+	var lo := Vector2i(((extent.position + Vector2.ONE * runs.half) / TrenchRuns.TILE).floor())
+	var hi := Vector2i(((extent.end + Vector2.ONE * runs.half) / TrenchRuns.TILE).floor())
+	const D := SupplyNet.RUN_STEP
+	var span := ((foot.size + Vector2.ONE * 0.01) / D).floor() * D
+	for y in range(lo.y, hi.y + 1):
+		for x in range(lo.x, hi.x + 1):
+			var tile := Vector2i(x, y)
+			if not runs._f.has(tile):
+				continue
+			for band: Rect2 in cache.run_strips(runs, tile):
+				var q := _overlap(band, foot)
+				for j in range(q.position.y, q.end.y):
+					var z0 := _origin.y + j * STEP + foot.position.y
+					var z := z0 + maxf(0, ceilf((band.position.y - z0) / D)) * D
+					var end_z := minf(z0 + span.y, band.end.y)
+					if z > end_z:
+						continue
+					for i in range(q.position.x, q.end.x):
+						var k := j * _width + i
+						if _flags[k] & BLOCK:
+							continue
+						var x0 := _origin.x + i * STEP + foot.position.x
+						var u := x0 + maxf(0, ceilf((band.position.x - x0) / D)) * D
+						var end_x := minf(x0 + span.x, band.end.x)
+						while u <= end_x:
+							var v := z
+							while v <= end_z:
+								if runs.sdf(u, v) < D * 0.75:
+									_flags[k] |= BLOCK
+									break
+								v += D
+							if _flags[k] & BLOCK:
+								break
+							u += D

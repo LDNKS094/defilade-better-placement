@@ -6,9 +6,20 @@ const SIDE := 32
 const CELL := BuildMask.CELL_M
 const STRIDES := [4, 2, 1]
 var levels := {}
+var distant := false
+var _near := {}
+var _recheck := {}
 var _worker
 var _task := -1
 var _pending := {}
+var _visible: Array[Vector2i] = []
+var _review_tiles := {}
+var _remaining := {}
+var _housing
+var _codes: Script
+var _door_frame := -1
+var _obstacles: Array
+var _offsets: Array[Vector3]
 var _queue: Array[Vector2i] = []
 var _tile := Rect2i()
 var _stride := 0
@@ -23,19 +34,28 @@ func reset(mask, changes: Array[Rect2]) -> void:
 	_origin = mask._origin
 	_team = mask._team
 	_tool = mask._tool
+	_housing = null
+	_door_frame = -1
 	if changes.is_empty():
 		levels.clear()
+		_recheck.clear()
+		_review_tiles.clear()
+		_remaining.clear()
 		_pending.clear()
-		if _task >= 0:
-			_worker.cancel()
+		_visible.clear()
+		cancel()
 	for rect in changes:
 		var a := Vector2i(((rect.position - _origin) / (CELL * SIDE)).floor()).max(Vector2i.ZERO)
 		var b := Vector2i(((rect.end - _origin) / (CELL * SIDE)).ceil())
 		var count := ceili(float(_side) / SIDE)
 		for j in range(a.y, mini(b.y, count)):
 			for i in range(a.x, mini(b.x, count)):
+				if levels.has(Vector2i(i, j)):
+					_recheck[Vector2i(i, j)] = true
 				levels.erase(Vector2i(i, j))
 				_pending.erase(Vector2i(i, j))
+				_review_tiles.erase(Vector2i(i, j))
+				_remaining.erase(Vector2i(i, j))
 
 func _bounds(id: Vector2i) -> Rect2i:
 	var start := id * SIDE
@@ -44,20 +64,75 @@ func _bounds(id: Vector2i) -> Rect2i:
 func _at(cell: Vector2i) -> Vector2:
 	return _origin + (Vector2(cell) + Vector2.ONE * 0.5) * CELL
 
-# Native spacing applies to FOB only. House sites precede the spacing checks.
-func _zones(c: CommandLayer) -> Array[Vector3]:
+static func zones(c: CommandLayer) -> Array[Vector3]:
 	var circles: Array[Vector3] = []
 	var net = c.game.supply
-	if _tool != Tool.FOB or FrontFobsAnywhere.battle_on(net) or not net.rule_on("--nofobspacing"):
+	if FrontFobsAnywhere.battle_on(net):
 		return circles
+	var spaced: bool = net.rule_on("--nofobspacing")
+	var own: float = net.own_spacing() if spaced else 0.0
 	for f in net.fobs:
-		if not is_instance_valid(f) or f.hp <= 0 or (f.team != _team and not f.built):
+		if not is_instance_valid(f) or f.hp <= 0 or (f.team != c.team and not f.built):
 			continue
-		var radius: float = net.own_spacing() if f.team == _team else net.enemy_spacing()
+		var radius: float = own if f.team == c.team else net.enemy_spacing()
 		var p: Vector3 = f.global_position
 		if radius > absf(p.y):
 			circles.append(Vector3(p.x, p.z, sqrt(radius * radius - p.y * p.y)))
+	if net._has_base(c.team) and c.team < net.gates.size():
+		var gate: Vector3 = net.gates[c.team]
+		var depot: float = own if spaced else net.own_depot_clear()
+		if gate.is_finite() and gate != Vector3.ZERO and depot > absf(gate.y):
+			circles.append(Vector3(gate.x, gate.z, sqrt(depot * depot - gate.y * gate.y)))
 	return circles
+
+# Rasterize once per spacing change. Candidate pixels still use exact cell centres.
+static func mark_spacing(mask) -> void:
+	var cache = mask._ranges
+	var circles := zones(mask.command)
+	var key := hash([circles, cache._fallen])
+	if cache.spacing_key == key:
+		return
+	cache.spacing_key = key
+	cache.circles = circles
+	var n: int = mask._n
+	var start: Vector2 = mask._origin + Vector2.ONE * CELL * 0.5
+	var image := Image.create_empty(n, n, false, Image.FORMAT_R8)
+	image.fill(Color.BLACK)
+	for z in circles:
+		var centre := (Vector2(z.x, z.y) - start) / CELL
+		var radius := z.z / CELL
+		for y in range(maxi(0, floori(centre.y - radius) + 1), mini(n, ceili(centre.y + radius))):
+			var hw := sqrt(maxf(0.0, radius * radius - (y - centre.y) * (y - centre.y)))
+			var left := maxi(0, floori(centre.x - hw) + 1)
+			var right := mini(n, ceili(centre.x + hw))
+			if right > left:
+				image.fill_rect(Rect2i(left, y, right - left, 1), Color.WHITE)
+	cache.excluded = image.get_data()
+
+	if not FobHouse.enabled:
+		return
+	# Only buildings crossing a spacing boundary can disagree with the ground mask.
+	for building in mask.game.arena.buildings:
+		if not FobHouse.eligible(building):
+			continue
+		var rect: Rect2 = building.rect
+		var centre := rect.get_center()
+		var half := rect.size.length() * 0.5
+		var boundary := false
+		var denied := false
+		for z in circles:
+			var gap := centre.distance_to(Vector2(z.x, z.y)) - z.z
+			boundary = boundary or absf(gap) <= half
+			denied = denied or gap < 0.0
+		if not boundary:
+			continue
+		var lo := Vector2i(((rect.position - start) / CELL).floor()).max(Vector2i.ZERO)
+		var hi := Vector2i(((rect.end - start) / CELL).ceil()).min(Vector2i(n, n))
+		for j in range(lo.y, hi.y):
+			for i in range(lo.x, hi.x):
+				var p := start + Vector2(i, j) * CELL
+				if FobHouse.site_of(mask.game, Vector3(p.x, 0, p.y)) == building:
+					cache.excluded[j * n + i] = 255 if denied else 0
 
 func _blocked(box: Rect2i, limit: Vector2, zones: Array[Vector3], arena: Arena) -> bool:
 	var lo := _at(box.position)
@@ -100,14 +175,14 @@ func prepare(mask) -> void:
 	if _tool == Tool.FOB:
 		limit.x = c.game.arena.half - Fob.foot_half(mask._ranges._main) - 4.4
 		limit.y = c.game.arena.half - Fob.door_off(mask._ranges._main) - 3.0
-	var zones := _zones(c)
-	if _tool == Tool.FOB and not FrontFobsAnywhere.battle_on(net) and net._has_base(_team) and gate.is_finite() and gate != Vector3.ZERO:
-		var depot: float = edge if net.rule_on("--nofobspacing") else net.own_depot_clear()
-		if depot > absf(gate.y):
-			zones.append(Vector3(home.x, home.y, sqrt(depot * depot - gate.y * gate.y)))
+	var zones: Array[Vector3] = []
+	if _tool == Tool.FOB:
+		zones = mask._ranges.circles
 	var jobs := PackedInt64Array()
 	var answers: PackedByteArray = mask._asked
 	_queue.clear()
+	_near.clear()
+	distant = false
 	_stride = 0
 	var count := ceili(float(_side) / SIDE)
 	var total := count * count
@@ -127,6 +202,10 @@ func prepare(mask) -> void:
 				continue
 			var score := _score(_at(box.get_center()), c.game.camera, home, flags, edge)
 			# Native integer sort. Low digits identify the tile, high digits order passes.
+			if _recheck.has(id):
+				score -= 200000.0
+			if score < 0:
+				_near[id] = true
 			for pass_id in range(level, STRIDES.size()):
 				jobs.append(-roundi(score + pass_id * 160) * total + j * count + i)
 	jobs.sort()
@@ -152,8 +231,12 @@ func _start(mask, zones: Array[Vector3]) -> void:
 	if tiles.is_empty():
 		return
 	_worker = mask.command._bf_placement._range_worker.new()
+	_codes = _worker.get_script()
 	_worker.capture(mask, zones)
 	_task = WorkerThreadPool.add_task(_worker.run.bind(tiles), false, "Better Placement range")
+	if _tool == Tool.FOB and FobHouse.enabled:
+		_housing = mask.command._bf_placement._house_range.new()
+		_housing.queue_sites(mask, mask._scheduler._centre)
 
 func poll() -> void:
 	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
@@ -161,32 +244,74 @@ func poll() -> void:
 		_task = -1
 	if _task < 0 and _pending.is_empty():
 		_worker = null
+		_housing = null
+
+func cancel() -> void:
+	if _task >= 0:
+		_worker.cancel()
 
 func close() -> void:
 	if _task >= 0:
-		_worker.cancel()
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
 	_worker = null
 	_pending.clear()
 
-func _import_tile(id: Vector2i, answers: PackedByteArray) -> bool:
+# A completed tile may still be waiting behind the background review queue.
+# Only _pending retains permission to consume it after local invalidation.
+func import_visible(boxes: Array, answers: PackedByteArray) -> void:
+	_visible.clear()
+	if _pending.is_empty():
+		return
+	for box: Rect2i in boxes:
+		var lo := box.position / SIDE
+		var hi := (box.end + Vector2i.ONE * (SIDE - 1)) / SIDE
+		for y in range(lo.y, hi.y):
+			for x in range(lo.x, hi.x):
+				var id := Vector2i(x, y)
+				if _pending.has(id) and not _import_tile(id, answers):
+					_visible.append(id)
+					if _tool == Tool.FOB and _worker.can_query:
+						_worker.mark_fob_obstacles(_bounds(id).intersection(box), answers)
+	if _task >= 0 and _tool == Tool.FOB and not boxes.is_empty():
+		var centre: Vector2i = boxes[0].get_center() / SIDE
+		_visible.sort_custom(func(a, b): return a.distance_squared_to(centre) > b.distance_squared_to(centre))
+		_worker.focus(_visible)
+
+func collect_visible(mask: BuildMask) -> void:
+	for i in range(_visible.size() - 1, -1, -1):
+		var id := _visible[i]
+		if not _pending.has(id) or _import_tile(id, mask._asked, mask):
+			_visible.remove_at(i)
+
+func _import_tile(id: Vector2i, answers: PackedByteArray, visible: BuildMask = null) -> bool:
 	var data: PackedByteArray = _worker.take(id)
 	if data.is_empty():
 		return false
 	_pending.erase(id)
 	var box := _bounds(id)
 	var index := 0
-	var complete := true
+	var missing: Array[int] = []
+	var clear: int = _codes.CLEAR
 	for y in range(box.position.y, box.end.y):
 		var row := y * _side
 		for x in range(box.position.x, box.end.x):
 			if answers[row + x] == 0:
-				answers[row + x] = data[index]
-				if data[index] == 0:
-					complete = false
+				var value := data[index]
+				answers[row + x] = 0 if value > clear else value
+				if answers[row + x] == 0:
+					missing.append(row + x)
+				elif visible != null and visible._cand[row + x]:
+					visible._px[row + x] = 255 if value == clear else 0
+					visible._dirty = true
 			index += 1
-	levels[id] = STRIDES.size() if complete else 0
+	if missing.is_empty():
+		levels[id] = STRIDES.size()
+	else:
+		levels[id] = 0
+		_remaining[id] = missing
+		if data.has(_codes.ROAD_ONLY) or data.has(_codes.DOOR_ONLY):
+			_review_tiles[id] = data
 	return true
 
 func step(mask) -> bool:
@@ -199,13 +324,39 @@ func step(mask) -> bool:
 	while _stride != 0 or not _queue.is_empty():
 		if _stride == 0:
 			var id: Vector2i = _queue.back()
+			distant = not _near.has(id)
 			if _pending.has(id):
 				if not _import_tile(id, answers):
+					if _housing != null and not _housing.warm(mask, start + BuildMask.IDLE_US):
+						_housing = null
 					break
 				if Time.get_ticks_usec() - start >= BuildMask.IDLE_US or mask.game._idle_spent():
 					break
+			# Imported tiles already have exact answers at every other cell.
+			# Retain the unfinished cell across time slices and tool switches.
+			if _remaining.has(id):
+				var missing: Array = _remaining[id]
+				while not missing.is_empty():
+					var cell: int = missing.back()
+					if answers[cell] == 0:
+						_next = Vector2i(cell % _side, cell / _side)
+						answers[cell] = _sample(mask, cell)
+						if answers[cell]:
+							n += 1
+					if answers[cell]:
+						missing.pop_back()
+					if Time.get_ticks_usec() - start >= BuildMask.IDLE_US or mask.game._idle_spent():
+						break
+				if not missing.is_empty():
+					break
+				_remaining.erase(id)
+				_review_tiles.erase(id)
+				levels[id] = STRIDES.size()
 			_queue.pop_back()
+			_recheck.erase(id)
 			if levels.get(id, 0) == STRIDES.size():
+				if Time.get_ticks_usec() - start >= BuildMask.IDLE_US or mask.game._idle_spent():
+					break
 				continue
 			_tile = _bounds(id)
 			_stride = STRIDES[levels.get(id, 0)]
@@ -225,7 +376,48 @@ func step(mask) -> bool:
 	mask.spent_us += Time.get_ticks_usec() - start
 	return _stride != 0 or not _queue.is_empty()
 
+# Only use hints owned by the current tile generation. Zero asks the normal
+# walker to run its complete placement test.
+func finish_ground(mask, cell: Vector2i) -> int:
+	var id := cell / SIDE
+	var code: int
+	var p := _at(cell)
+	if _review_tiles.has(id):
+		var data: PackedByteArray = _review_tiles[id]
+		var local := cell - id * SIDE
+		code = data[local.y * _bounds(id).size.x + local.x]
+		if code <= _codes.CLEAR:
+			return 0
+	elif _pending.has(id) and _worker.can_query:
+		# Only a still-authorized tile may use the in-flight snapshot.
+		code = _worker.fob_answer(p, cell.y * _side + cell.x, true)
+		if code <= _codes.CLEAR:
+			return code
+	else:
+		return 0
+	var w := Vector3(p.x, 0, p.y)
+	var net: SupplyNet = mask.game.supply
+	if code == _codes.ROAD_ONLY:
+		return 2 if net._road_up_error(w, _team).is_empty() else 1
+	# Same offsets as FobDoors.any_open_at, sharing the obstacle list for
+	# this frame. Keep the native check for water, cliffs and map bounds.
+	if _door_frame != Engine.get_process_frames():
+		_door_frame = Engine.get_process_frames()
+		_obstacles = net._obstacles()
+		var main: bool = mask._ranges._main
+		var d := Fob.door_off(main)
+		var x := HescoPlan.gate_x(main) if HescoFob.on else 0.0
+		_offsets = [Vector3(x, 0, d), Vector3(d, 0, 0), Vector3(-x, 0, -d), Vector3(-d, 0, 0)]
+	for offset in _offsets:
+		if SupplyNet.FOB_DOORS.open(net, w, w + offset, _obstacles):
+			return 2
+	return 0
+
 func _sample(mask, k: int) -> int:
+	if not _review_tiles.is_empty():
+		var answer := finish_ground(mask, _next)
+		if answer:
+			return answer
 	if mask._scheduler.houses != null:
 		return mask._scheduler.houses.sample(mask, k)
 	var p := _at(_next)
@@ -242,4 +434,6 @@ func _advance() -> void:
 		if _next.y >= _tile.end.y:
 			var id := _tile.position / SIDE
 			levels[id] = levels.get(id, 0) + 1
+			if levels[id] == STRIDES.size():
+				_review_tiles.erase(id)
 			_stride = 0

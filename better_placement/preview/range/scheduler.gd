@@ -5,46 +5,81 @@ const Tool = CommandLayer.Tool
 const FOCUS_STEP_M := 40.0
 var tool := -1
 var started := false
-var _timer := BuildMask.KEY_EVERY
+var closed := false
+var _timer := 0.0
+var _opening: Array[int] = [Tool.FOB, Tool.TANKPIT]
 var _centre := Vector2.ZERO
 var _signature := 0
 var _warmed := {}
 var _cache
 var _mask
+var _front: BuildMask
+var _dirty_slots := {}
 var _maps := {}
 var _job
+var _visible_job := false
 var houses
 var _last := Tool.TANKPIT
 
 func global_job(t: int) -> bool:
 	return t == Tool.TANKPIT or (t == Tool.FOB and _cache.stake_free)
 
-func reset_tiles(slot: Vector2i, changes: Array[Rect2]) -> void:
+func reset_tiles(source: BuildMask, slot: Vector2i, changes: Array[Rect2]) -> void:
 	if global_job(slot.x):
 		if not _maps.has(slot):
 			_maps[slot] = _mask.command._bf_placement._atlas.new()
-		_maps[slot].reset(_mask, changes)
+		_maps[slot].reset(source, changes)
+
+func import_visible(mask: BuildMask, boxes: Array):
+	if not global_job(mask._tool):
+		return null
+	var atlas = _maps[Vector2i(mask._tool, mask._team)]
+	atlas.import_visible(boxes, mask._asked)
+	return atlas
 
 func _init(mask: BuildMask, cache) -> void:
-	_mask = mask
+	_front = mask
+	_mask = mask.get_script().new()
+	_mask.game = mask.game
+	_mask.command = mask.command
+	_mask._background = true
+	_mask._scheduler = self
+	_mask._ranges = cache
+	_mask._sampling = mask.command._bf_placement._sampling.new()
 	_cache = cache
 	mask.tree_exiting.connect(close, CONNECT_ONE_SHOT)
 	mask.command._bf_placement.stop_range_jobs.connect(close, CONNECT_ONE_SHOT)
 
 func close() -> void:
+	if closed:
+		return
+	closed = true
+	_front._stop_range()
+	for atlas in _maps.values():
+		atlas.cancel()
 	for atlas in _maps.values():
 		atlas.close()
 	finish(false)
 	_maps.clear()
+	_mask.free()
 
 func invalidate(slot: Vector2i) -> void:
 	_warmed.erase(slot)
+	_dirty_slots[slot] = true
+
+func release_visible() -> void:
+	if _visible_job:
+		finish(false)
 
 func finish(complete: bool) -> void:
 	if started:
 		if complete:
-			_warmed[Vector2i(tool, _mask._team)] = _signature
-		_mask._save_answers()
+			var slot := Vector2i(tool, _mask._team)
+			_warmed[slot] = _signature
+			_dirty_slots.erase(slot)
+		if not _visible_job:
+			_mask._save_answers()
+		_visible_job = false
 		_mask._tool = -1
 		_mask._walking = false
 	houses = null
@@ -55,7 +90,10 @@ func finish(complete: bool) -> void:
 func interrupt(c: CommandLayer) -> void:
 	for atlas in _maps.values():
 		atlas.poll()
-	if tool >= 0 and (c.build_mode or c.spectating or c.get_tree().paused or (started and c.team != _mask._team)):
+	if tool < 0:
+		return
+	var takeover := c.build_mode and c.tool == tool and not _visible_job
+	if takeover or c.spectating or c.get_tree().paused or (started and c.team != _mask._team):
 		finish(false)
 
 func _eligible(c: CommandLayer, t: int) -> bool:
@@ -75,53 +113,100 @@ func _current(c: CommandLayer) -> bool:
 	_cache.capture(c, tool)
 	return _eligible(c, tool) and _signature == _stamp(c, tool, _cache.key(tool))
 
-func schedule(c: CommandLayer, delta: float) -> void:
-	if _mask._active or _mask._fade > 0.0 or c.build_mode or c.spectating or c.get_tree().paused:
-		return
+# Share one snapshot within this synchronous tick only. Idle work can run after edits.
+func begin_tick(c: CommandLayer, delta: float) -> bool:
+	interrupt(c)
+	if c.spectating or c.get_tree().paused:
+		return false
 	_timer -= delta
 	if _timer > 0.0:
-		return
+		return false
 	_timer = BuildMask.KEY_EVERY
-	if started:
-		# Keep a partial house search across time slices while its inputs match.
-		var pending_house: bool = houses != null and houses.pending >= 0
-		if (_job == null or pending_house) and _current(c):
-			return
-		finish(false)
+	_cache.capture(c, c.tool if c.build_mode else -1, true)
+	return true
+
+func schedule(c: CommandLayer) -> void:
 	var cam: Camera3D = c.game.camera
 	var eye := cam.global_position
 	var back := cam.global_basis.z
 	var focus := eye - back * (eye.y / back.y)
 	_centre = Vector2(focus.x, focus.z).snapped(Vector2.ONE * FOCUS_STEP_M)
-	_cache.capture(c)
-	tool = -1
+	if MgNest.lip_on and c.trench.runs != null:
+		_front._nest.refresh(c, _cache, _cache.key(Tool.HMG))
+	# Launch one snapshot per opening tick. The normal idle queue owns all reviews.
+	while not _opening.is_empty():
+		var t: int = _opening.pop_front()
+		if t != _front._tool and global_job(t) and _eligible(c, t):
+			tool = t
+			_start_job(c)
+			finish(false)
+			_timer = 0.0
+			return
+	var next := -1
+	var best := 4
+	var current := false
 	var order: Array = _cache.BASE + _cache.FOLLOW
 	if _last == Tool.FOB:
 		order = _cache.BASE + [Tool.OUTPOST, Tool.TANKPIT, Tool.FOB]
 	for t in order:
-		if _eligible(c, t) and _warmed.get(Vector2i(t, c.team)) != _stamp(c, t, _cache.key(t)):
-			tool = t
-			break
+		if not _eligible(c, t):
+			continue
+		if t == _front._tool and not global_job(t):
+			continue
+		var slot := Vector2i(t, c.team)
+		var key: int = _cache.key(t)
+		var stamp := _stamp(c, t, key)
+		if t == _front._tool and stamp != _front._key:
+			continue
+		if t == tool:
+			current = _signature == stamp
+		if _warmed.get(slot) == stamp:
+			continue
+		var saved: Array = _cache.answers.get(slot, [])
+		var changed: bool = (started and t == tool and _signature != stamp) or (not saved.is_empty() and saved[0] != key)
+		if _warmed.has(slot) or changed:
+			invalidate(slot)
+		var rank := 1 if _dirty_slots.has(slot) else 2
+		if rank == 2 and _maps.has(slot) and _maps[slot].distant:
+			rank = 3
+		if rank < best:
+			best = rank
+			next = t
+	if started:
+		if (next == tool or (houses != null and houses.pending >= 0 and best > 1)) and current:
+			return
+		finish(false)
+	tool = next
 
-func step(c: CommandLayer) -> bool:
-	if c.build_mode or c.get_tree().paused or c.game._idle_spent():
-		return false
-	if not started:
-		if _mask._n <= 0:
-			_mask._alloc()
-		started = true
-		if tool == Tool.FOB and FobHouse.enabled:
-			houses = c._bf_placement._house_range.new()
+func _start_job(c: CommandLayer) -> void:
+	if _mask._n <= 0:
+		_mask._alloc()
+	started = true
+	if tool == Tool.FOB and FobHouse.enabled:
+		houses = c._bf_placement._house_range.new()
+	# Once the visible disc is exact, its atlas may fill offscreen cells.
+	# The atlas never touches the foreground walker or display buffers.
+	_visible_job = tool == _front._tool
+	if _visible_job:
+		_mask._team = c.team
+		_signature = _front._key
+	else:
 		_mask._begin(tool, c.team)
 		_signature = _stamp(c, tool, _mask._key)
-		if global_job(tool):
-			_last = tool
-			_job = _maps[Vector2i(tool, c.team)]
-			_job.prepare(_mask)
+	if global_job(tool):
+		_last = tool
+		_job = _maps[Vector2i(tool, c.team)]
+		_job.prepare(_front if _visible_job else _mask)
+
+func step(c: CommandLayer) -> bool:
+	if c.get_tree().paused or c.game._idle_spent():
+		return false
+	if not started:
+		_start_job(c)
 		if c.game._idle_spent():
 			return true
 	if _job != null:
-		if not _job.step(_mask):
+		if not _job.step(_front if _visible_job else _mask):
 			finish(_current(c))
 		return true
 	_mask._active = true

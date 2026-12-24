@@ -6,6 +6,9 @@ const CELL := BuildMask.CELL_M
 const REVIEW := 0
 const BLOCKED := 1
 const CLEAR := 2
+const ROAD_ONLY := 3 # Internal tile result. Never publish as a BuildMask answer.
+const DOOR_ONLY := 4
+const SOUTH := 16 # Review bit separate from boundary and obstacle flags.
 const EPS := 0.01
 const ALL := 15
 
@@ -23,15 +26,20 @@ var _ways: Array = []
 var _roads: Array = []
 var _regions: Array[Rect2] = []
 var _houses: Array[Rect2] = []
+var _points := PackedVector2Array()
 var _buildings: Array[Rect2] = []
 var _fh: float
 var _door: float
+var _alternate_doors: bool
 var _zones: Array[Vector3]
 var _blocked := PackedByteArray()
 var _review := PackedByteArray()
 var _house := PackedByteArray()
 var _lock := Mutex.new()
 var _ready := {}
+# Main thread only. The first published tile fences all writes to the obstacle layers.
+var can_query := false
+var _focus: Array[Vector2i] = []
 var _cancelled := false
 
 func capture(mask, zones: Array[Vector3]) -> void:
@@ -64,6 +72,7 @@ func capture(mask, zones: Array[Vector3]) -> void:
 		_zones = zones
 		_fh = Fob.foot_half(mask._ranges._main)
 		_door = Fob.door_off(mask._ranges._main)
+		_alternate_doors = SupplyNet.FOB_DOORS.on
 		var h := Fob.pad_for(mask._ranges._main) * 0.5
 		_feet.append(Rect2(-Vector2.ONE * h, Vector2.ONE * h * 2))
 		reach = _fh
@@ -92,10 +101,18 @@ func capture(mask, zones: Array[Vector3]) -> void:
 	if g.supply.points != null:
 		for point in g.supply.points.points:
 			var pos := Vector2(point.at.x, point.at.z)
-			_regions.append(Rect2(pos, Vector2.ZERO).grow(reach + CapturePost.FOOT_R))
-	# The cache replaces this array on world changes. Never pass live trench objects.
+			if _pit or CapturePoints.laying_own:
+				_regions.append(Rect2(pos, Vector2.ZERO).grow(reach + CapturePost.FOOT_R))
+			else:
+				_points.append(pos)
+	# Snapshot only rectangles. No live trench objects cross into the worker.
 	for rect in mask._ranges.trench_bounds:
 		_regions.append(rect.grow(reach + SupplyNet.RUN_STEP))
+	var runs: TrenchRuns = g.trench.runs
+	if SupplyNet.trench_rule_on and SupplyNet.run_rule_on and runs != null:
+		for tile in runs._f:
+			for band: Rect2 in mask._ranges.run_strips(runs, tile):
+				_regions.append(band.grow(reach))
 
 func cancel() -> void:
 	_lock.lock()
@@ -108,33 +125,59 @@ func _stopped() -> bool:
 	_lock.unlock()
 	return stopped
 
+# Only the worker mutates the remaining tile map. New views replace old
+# requests and never wait for a tile to finish.
+func focus(ids: Array[Vector2i]) -> void:
+	var next := ids.duplicate()
+	_lock.lock()
+	_focus = next
+	_lock.unlock()
+
 func take(id: Vector2i) -> PackedByteArray:
 	_lock.lock()
+	if not can_query and not _ready.is_empty():
+		can_query = true
 	var tile: PackedByteArray = _ready.get(id, PackedByteArray())
 	_ready.erase(id)
 	_lock.unlock()
 	return tile
 
 func run(tiles: Dictionary) -> void:
+	if _stopped():
+		return
 	_blocked.resize(_side * _side)
 	_review.resize(_side * _side)
 	for rect in _regions:
+		if _stopped():
+			return
 		_paint(_review, rect.grow(EPS), ALL)
 	if _pit:
 		_pit_obstacles()
 	else:
 		_fob_obstacles()
+	if _stopped():
+		return
 	_mark_roads()
-	for id in tiles:
+	var order := tiles.keys()
+	order.reverse()
+	while not tiles.is_empty():
+		_lock.lock()
+		var id: Vector2i = order.pop_back() if _focus.is_empty() else _focus.pop_back()
+		_lock.unlock()
+		if not tiles.has(id):
+			continue
 		var rect: Rect2i = tiles[id]
+		tiles.erase(id)
 		var data := PackedByteArray()
 		data.resize(rect.get_area())
 		var index := 0
 		for y in range(rect.position.y, rect.end.y):
+			if _stopped():
+				return
 			for x in range(rect.position.x, rect.end.x):
 				var at := _origin + Vector2(x + 0.5, y + 0.5) * CELL
 				var k := y * _side + x
-				data[index] = _pit_answer(at, k) if _pit else _fob_answer(at, k)
+				data[index] = _pit_answer(at, k) if _pit else fob_answer(at, k)
 				index += 1
 		_lock.lock()
 		var stop := _cancelled
@@ -160,17 +203,41 @@ func _solid(rect: Rect2, flags: int) -> void:
 	_paint(_blocked, rect, flags)
 	_paint(_review, rect.grow(EPS), flags)
 
+# CapturePoints.ground_error uses the distance to the closest footprint
+# edge. The bounding square alone also includes legal corner cells.
 func _fob_obstacles() -> void:
+	var extent := Vector2.ONE * (_fh + CapturePost.FOOT_R)
+	for point in _points:
+		var lo := Vector2i(((point - extent - _origin) / CELL).floor()).max(Vector2i.ZERO)
+		var hi := Vector2i(((point + extent - _origin) / CELL).ceil()).min(Vector2i.ONE * _side)
+		for y in range(lo.y, hi.y):
+			for x in range(lo.x, hi.x):
+				var at := _origin + Vector2(x + 0.5, y + 0.5) * CELL
+				var dx := maxf(absf(point.x - at.x) - _fh, 0.0)
+				var dz := maxf(absf(point.y - at.y) - _fh, 0.0)
+				if dx * dx + dz * dz < CapturePost.FOOT_R * CapturePost.FOOT_R:
+					_blocked[y * _side + x] = 1
 	_house.resize(_side * _side)
 	for r in _houses:
+		if _stopped():
+			return
 		_paint(_house, r.grow(EPS), 1)
 	for r in _buildings:
+		if _stopped():
+			return
 		_solid(r.grow(_fh + 1.0), 1)
 		var entrance := r.grow(SupplyNet.HOUSE_CLEAR + EPS)
 		entrance.position.y -= _door
-		_paint(_review, entrance, 1)
+		_paint(_review, entrance, SOUTH)
 
-func _fob_answer(at: Vector2, k: int) -> int:
+# Houses use their own conversion rules even when the ground is blocked.
+func mark_fob_obstacles(box: Rect2i, answers: PackedByteArray) -> void:
+	for row in range(box.position.y, box.end.y):
+		for k in range(row * _side + box.position.x, row * _side + box.end.x):
+			if _blocked[k] and not _house[k] and answers[k] == 0:
+				answers[k] = BLOCKED
+
+func fob_answer(at: Vector2, k: int, foreground := false) -> int:
 	if absf(at.x) + _fh + 4.4 > _half or at.y - _fh - 4.4 < -_half or at.y + _door + 3.0 > _half:
 		return BLOCKED
 	if _house[k]:
@@ -183,8 +250,16 @@ func _fob_answer(at: Vector2, k: int) -> int:
 			return BLOCKED
 		if d <= (z.z + EPS) * (z.z + EPS):
 			return REVIEW
-	var ground: int = _terrain.fob(at, _fh)
-	return REVIEW if ground == CLEAR and _review[k] else ground
+	var ground: int = _terrain.fob(at, _fh, foreground)
+	if ground == BLOCKED:
+		return BLOCKED
+	# The expanded entrance includes a thin uncertain border. A proven open
+	# door suffices there too. A failed check must retain the native verdict.
+	if ground == CLEAR and _review[k] == SOUTH and _alternate_doors:
+		return DOOR_ONLY
+	if _review[k]:
+		return REVIEW
+	return ROAD_ONLY if ground == REVIEW else CLEAR
 
 func _pit_obstacles() -> void:
 	for rot in 4:
@@ -255,6 +330,8 @@ func _mark_way(a: Vector2, b: Vector2, width: float) -> void:
 		var lo := (rect.position - u.max(v) - _origin) / CELL - Vector2.ONE * 0.5
 		var hi := (rect.end - u.min(v) - _origin) / CELL - Vector2.ONE * 0.5
 		for y in range(maxi(0, ceili(lo.y)), mini(_side, ceili(hi.y))):
+			if _stopped():
+				return
 			for x in range(maxi(0, ceili(lo.x)), mini(_side, ceili(hi.x))):
 				var k := y * _side + x
 				var flag := 1 << rot

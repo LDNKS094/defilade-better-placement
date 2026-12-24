@@ -2,28 +2,31 @@
 
 ## Unreleased
 
-Changes since v0.2.0.
+- Placement ranges now appear in full, without filling in as you move the cursor.
+- Improved range preview performance for fortifications and buildings.
+- Fixed stale placement ranges after construction and demolition.
+- Added placement ranges and matching preview outlines for HESCO barriers.
 
-### Saved matches
+## v0.3.1
 
-- Better Placement now supports saving and loading matches.
-- New matches and vanilla saves use your current rotation setting. Matches saved with Better Placement keep their original rotation mode.
-- After removing Better Placement, start a new match to avoid unexpected issues with existing saves.
-
-### Placement previews
-
-- Factory previews highlight locations where at least one sampled orientation fits.
-- Placement highlights follow the cursor. Turn off edge fading to keep the original shader and outline.
-
-### Performance
-
-- Placement previews now appear and update faster, including some base-game previews.
-- Free-placement FOB and tank pit previews now warm up faster across the map in the background.
-- Background FOB previews spread house conversion checks across frames.
+- Added an experimental placement range display with optional edge fading.
+- Significantly improved placement range performance and reduced stuttering.
 
 ### Fixes
 
-- Reduced gaps when opening a placement preview or moving quickly across the map.
-- Tank pit previews update when construction starts or is cancelled.
-- Factory exit clearance follows the actual exit.
-- Outposts can now connect to rotated FOBs.
+- Reduced gaps in placement previews when opening a tool or moving the cursor quickly.
+- Fixed stale placement ranges after starting or cancelling tank pit construction.
+
+## v0.3.0
+
+- Added support for saving and loading matches. Saved matches keep their rotation mode.
+- Made placement previews appear and update faster, including some base-game previews.
+
+### Fixes
+
+- Fixed factory exit clearance checks for rotated factories.
+- Fixed Outpost connections and range indicators around rotated FOBs.
+
+## v0.2.0
+
+- Added support for Defilade Early Access.

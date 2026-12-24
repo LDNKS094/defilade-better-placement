@@ -1,0 +1,338 @@
+func paused_range(c):
+	c.build_mode = false
+	var b = c.build_mask
+	if b._scheduler.tool < 0: b._scheduler.tool = Tool.FOB
+	get_tree().paused = true
+	b.tick(0.016)
+	check(not b._scheduler.started and b._scheduler.tool == -1, "paused takeover")
+	c.build_mode = true
+	for tool in [Tool.FACTORY, Tool.BARRACKS, Tool.MEDIC_TENT, Tool.RESEARCH, Tool.HELIPAD, Tool.SILO, Tool.DOCKS, Tool.MINE]:
+		b._ranges.answers.erase(Vector2i(tool, c.team))
+		var before = b.asked
+		c.tool = tool
+		b.tick(0.016)
+		check(not b._walking, "unfinished first tick " + Tool.find_key(tool))
+		check(b._px.count(255) == b._asked.count(2), "incomplete first upload " + Tool.find_key(tool))
+		check(b._active and b._tool == tool and b.asked > before, "paused samples " + str(tool))
+		check(c._bf_sampling == null, "sampling context leaked")
+		check(not g.has_meta("bp_facility_turn") and not g.has_meta("bp_mask_buildings"), "facility scope leaked")
+	get_tree().paused = false
+	c.build_mode = false
+
+func finish_mask(b):
+	for i in 200:
+		if not b._walking: return
+		b.idle_step(true)
+	check(not b._walking, "mask did not finish")
+
+func check_full_scan(b):
+	var pixels = b._px.duplicate()
+	b._new_round(false)
+	finish_mask(b)
+	check(b._px == pixels, "local update differs from full scan")
+
+func steady_range(c, b):
+	var pixels = b._px.duplicate()
+	var roads = g.arena.plan.roads
+	for add in [true, false]:
+		if add:
+			roads.append(roads[0])
+		else:
+			roads.pop_back()
+		b._key = b._key_now()
+		b._new_round(false)
+		check(b._px == pixels, "changed while invalidating " + str(c.tool))
+		for i in 200:
+			if not b._walking: break
+			b.idle_step(true)
+			if b._px != pixels:
+				check(false, "unstable scan " + str(c.tool))
+				break
+		check(not b._walking, "unfinished stable scan")
+
+func range_cache(c):
+	c.build_mode = true
+	var b = c.build_mask
+	c.tool = Tool.FACTORY
+	b.tick(0.016)
+	finish_mask(b)
+	b._new_round(false)
+	check(not b._walking, "factory pending after refresh")
+	steady_range(c, b)
+	var initial = b._px.duplicate()
+	check(b._asked.has(2), "no valid factory positions")
+	check(b._mat.get_shader_parameter("mask") == b._tex, "native texture")
+	c.tool = Tool.BARRACKS
+	b.tick(0.016)
+	finish_mask(b)
+	check(not b._ranges.answers.has(Vector2i(Tool.MINE, c.team)), "quick tool retained")
+	var start = b.asked
+	c.tool = Tool.FACTORY
+	b.tick(0.016)
+	finish_mask(b)
+	check(b.asked == start and b._px == initial, "factory reuse")
+	bp._tool = c.tool
+	bp._anchor = Vector3.ZERO
+	bp._direction = Vector3.RIGHT
+	c._dragging = true
+	b.tick(0.016)
+	check(not b._active and b._fade == 0, "hide rotated range")
+	bp._end_drag()
+	c._dragging = false
+	b.tick(0.016)
+	finish_mask(b)
+	check(b._active and b.asked == start, "cancel rotation reuse")
+	var fac = Facility.new()
+	g.supply.add_child(fac)
+	fac.game = g
+	fac.net = g.supply
+	fac.kind = Facility.Kind.BARRACKS
+	fac.built = true
+	fac.hp = 100
+	fac.team = c.team
+	var disc = b._discs[0]
+	fac.global_position = Vector3(disc.x + 30, 0, disc.y)
+	g.supply.facilities.append(fac)
+	b.tick(0.31)
+	finish_mask(b)
+	check(b.asked > start and b.asked - start < b._asked.size() - b._asked.count(0) and b._px != initial, "local build")
+	check_full_scan(b)
+	c.tool = Tool.BARRACKS
+	b.tick(0.016)
+	fac.set_meta("bp_tool", Tool.BARRACKS)
+	fac.rotation.y = PI / 4
+	fac.global_position.x -= 60.0
+	c.tool = Tool.FACTORY
+	b.tick(0.016)
+	finish_mask(b)
+	check_full_scan(b)
+	g.supply.facilities.erase(fac)
+	fac.free()
+	b.tick(0.31)
+	finish_mask(b)
+	check(b._px == initial, "invalidate on removal")
+	c.tool = Tool.MINE
+	b.tick(0.016)
+	finish_mask(b)
+	var origin = b._cursor
+	var region = b._discs[0]
+	var pixels = b._px.duplicate()
+	start = b.asked
+	b._cursor = origin + Vector2(16, 0)
+	b._follow(b._disc())
+	finish_mask(b)
+	var moved = b.asked
+	b._cursor = origin
+	b._follow(b._disc())
+	finish_mask(b)
+	check(moved > start and moved - start < 1000 and b.asked == moved and b._px == pixels, "cursor cache")
+	var sample = pixels.find(255)
+	check(sample >= 0, "no open mine cell")
+	if sample >= 0:
+		var p = b._sampling._point(b, sample)
+		var cell = c.trench.cell_of(Vector3(p.x, 0, p.y))
+		c.trench.mines[cell] = {"team": c.team}
+		b.tick(0.31)
+		if b._discs[0] != region: b._move_region(region)
+		check(not b._walking and b._px[sample] == 0, "mine occupancy stale")
+		c.tool = Tool.CWALL
+		b.tick(0.016)
+		if b._discs[0] != region: b._move_region(region)
+		check(not b._walking and b._px[sample] == 0, "wall ignored mine")
+		c.trench.mines.erase(cell)
+		c.tool = Tool.MINE
+		b.tick(0.016)
+		if b._discs[0] != region: b._move_region(region)
+		check(b._px == pixels, "stale shared grid after mine removed")
+	bp._tool = -1
+	c.build_mode = false
+	b.tick(0.016)
+
+func resume_fob(c):
+	var b = c.build_mask
+	c.build_mode = true
+	c.tool = Tool.FOB
+	b.tick(0.31)
+	var disc = b._sample_disc(Vector3(320, 0, BuildMask.PTR_R))
+	b._new_round(false)
+	b._move_region(disc)
+	var anchor = Vector2i((Vector2(disc.x, disc.y) - b._origin) / BuildMask.CELL_M).snapped(Vector2i(4, 4))
+	var k = anchor.y * b._n + anchor.x
+	b._asked[k] = 2
+	b._asked[k + 1] = 1
+	b._asked[k + 4] = 1
+	c.tool = Tool.MINE
+	b.tick(0.016)
+	c.tool = Tool.FOB
+	b.tick(0.016)
+	var before = b.asked
+	b._move_region(disc)
+	check(b._px[k - 1] == 0 and b._asked[k - 1] == 0, "guessed from neighbour")
+	check(b._px[k + 1] == 0 and b._asked[k + 1] == 1, "lost denial")
+	check(b.asked == before, "restore ran placement checks")
+	var previous = b._img.get_data()
+	check(b._walking and not b._pass.visible, "cold range visible")
+	b.idle_step(true)
+	b._upload()
+	b._push_fade()
+	check(b._walking and not b._pass.visible and b._img.get_data() == previous, "partial upload")
+	finish_mask(b)
+	check(RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing complete upload")
+	b._publish_move()
+	check(b._pass.visible and not b._dirty and b._img.get_data() == b._px, "complete range hidden")
+	check(b._mat.get_shader_parameter("bp_feather") == 30.0, "FOB fade")
+	b._new_round(false)
+	b._move_region(disc)
+	finish_mask(b)
+	var expected = b._px.duplicate()
+	check(expected.count(255) > 0, "empty FOB reference")
+	b._move_region(Vector3(344, 0, disc.z))
+	finish_mask(b)
+	b._move_region(disc)
+	before = b.asked
+	check(not b._walking, "warm revisit deferred")
+	finish_mask(b)
+	check(b.asked == before and b._px == expected, "FOB revisit")
+	# A supply road changes only nearby answers, including after removal.
+	var roads = g.arena.plan.roads
+	for add in [true, false]:
+		if add:
+			roads.append(TownPlan.Road.new(Vector2(320, 0), Vector2(350, 0), 5.0, false, -1))
+		else:
+			roads.pop_back()
+		b._key = b._key_now()
+		b._new_round(false)
+		check(b._asked[k] == 0 and b._asked[k - 40] != 0, "road invalidation")
+		check(b._walking and not b._pass.visible, "stale road range visible")
+		b._move_region(disc)
+		finish_mask(b)
+	check(b._px == expected, "removed road retained in FOB preview")
+	var sample = b._px.find(255)
+	var p = b._origin + (Vector2(sample % b._n, sample / b._n) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+	var f = Fob.new()
+	g.supply.add_child(f)
+	f.setup(g, g.supply, c.team, Vector3(p.x, 0, p.y))
+	g.supply.fobs.append(f)
+	c.tool = Tool.MINE
+	b.tick(0.016)
+	c.tool = Tool.FOB
+	b.tick(0.016)
+	b._move_region(disc)
+	check(b._px[sample] == 0 and b._asked[sample] == 1, "new FOB first frame")
+	g.supply.fobs.erase(f)
+	f.free()
+	b._key = b._key_now()
+	b._new_round(false)
+	check(b._px[sample] == 0 and b._asked[sample] == 0, "removal needs recheck")
+	b._move_region(disc)
+	finish_mask(b)
+	check(b._px[sample] == 255, "removed FOB blocked")
+	c.build_mode = false
+	b.tick(0.016)
+
+func obstacle_removal(c):
+	var b = c.build_mask
+	c.build_mode = true
+	c.tool = Tool.TANKPIT
+	b.tick(0.31)
+	# Fixed region avoids relying on the offscreen test window's pointer.
+	var centre = Vector2(320, 0)
+	b._cursor = centre
+	b._new_round(false)
+	check(not b._walking and not b._sampling._pending.is_empty(), "cold pit batch")
+	check_batch(c, b)
+	check_pit_preview(c, b)
+	b._publish_move()
+	finish_mask(b)
+	var sample = b._discs[0]
+	var before = b.asked
+	b._cursor += Vector2(0.375, -0.125)
+	b._follow(b._disc())
+	check(b._mat.get_shader_parameter("bp_circle") == b._disc(), "subcell cursor snapped")
+	check(b._discs[0] == sample and not b._walking and b.asked == before, "small motion rescanned")
+	var cell = b._asked.find(2)
+	if cell < 0:
+		check(false, "no open pit cell")
+		return
+	var pos = b._origin + (Vector2(cell % b._n, cell / b._n) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+	var id = g.arena.add_box(Vector3(pos.x, 0, pos.y), Vector3(3, 2, 3), null,
+			{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
+	for expected in [1, 2]:
+		if expected == 2:
+			g.arena.remove_box(id)
+		b.tick(0.31)
+		b._cursor = centre
+		b._follow(b._disc())
+		finish_mask(b)
+		check(b._asked[cell] == expected, "pit cache after obstacle change")
+	c.build_mode = false
+	b.tick(0.016)
+
+var pit_live := Rect2()
+
+func _bf_near_pit(live: Rect2) -> Array:
+	pit_live = live
+	return g.command._bf_near_pit(live)
+
+func check_pit_preview(c, b):
+	# Observe the patched lookup on a real placement, then straddle its boundary.
+	for k in b._sampling._pending:
+		if b._asked[k] != 2:
+			continue
+		var p = b._sampling._point(b, k)
+		var at := Vector3(p.x, 0, p.y)
+		g.set_meta("bp_pit_preview", self)
+		var clear = c._area_error(at, 0.0)
+		g.remove_meta("bp_pit_preview")
+		if not clear.is_empty():
+			continue
+		check(pit_live.has_area(), "pit lookup patch not reached")
+		if not pit_live.has_area():
+			return
+		var edge := Vector3(pit_live.end.x + 0.5, 0, pit_live.get_center().y)
+		var id = g.arena.add_box(edge, Vector3(3, 2, 3), null,
+				{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
+		c._bf_pit_key.clear()
+		c._bf_read_pit_preview = true
+		var indexed = c._area_error(at, 0.0)
+		c._bf_read_pit_preview = false
+		var native = c._area_error(at, 0.0)
+		g.arena.remove_box(id)
+		check(not native.is_empty() and indexed == native, "pit boundary obstacle mismatch")
+		return
+	check(false, "no legal pit preview site")
+
+func check_batch(c, b):
+	var tr = c.trench
+	var line = c.tool in [Tool.WIRE, Tool.HESCO, Tool.TANKTRAP]
+	var handler = tr.line_handler(c._line_job()) if line else null
+	var mismatches = 0
+	if c.tool in b._ranges.LARGE:
+		g.arena.plan.batch_begin()
+	for k in b._sampling._pending:
+		var p = b._sampling._point(b, k)
+		var ok: bool
+		match c.tool:
+			Tool.TANKPIT, Tool.BUNKER_FORT:
+				ok = b._sampling.query(b, Vector3(p.x, 0, p.y))
+			Tool.HMG:
+				var at := Vector3(p.x, 0, p.y)
+				var site = tr.nest_lip(at, c.team)
+				var cell = tr.cell_of(at)
+				ok = (c._can_place(cell) and c._open_nest_ok(cell)) if site.is_empty() else site.ok
+			Tool.TRENCH:
+				var r := TrenchBrush.width_of(c._brush_kind) * 0.5 + 0.15
+				ok = maxf(absf(p.x), absf(p.y)) <= tr.half - TrenchBrush.EDGE and not tr.blocked_at(Vector3(p.x, 0, p.y), r)
+			Tool.WIRE:
+				ok = handler.check(PackedVector2Array([p]), c.team)[0] == 0
+			Tool.TANKTRAP:
+				ok = handler._ground_ok(p, PackedVector3Array(), 0, PackedByteArray())
+			Tool.HESCO:
+				ok = handler._ground_ok(p, 0.0, 0, {"spots": PackedVector3Array()})
+			_:
+				ok = c._bf_grid_clear(tr.cell_of(Vector3(p.x, 0, p.y)))
+		if ok != (b._px[k] == 255) or b._asked[k] != (2 if ok else 1):
+			mismatches += 1
+	if c.tool in b._ranges.LARGE:
+		g.arena.plan.batch_end()
+	check(mismatches == 0, "batch " + str(c.tool) + " mismatches " + str(mismatches))

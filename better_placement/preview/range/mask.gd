@@ -27,15 +27,30 @@ func ground_error(t: int, at: Vector3, side: int) -> String:
 
 var _cursor := Vector2.INF
 var _cursor_t := 0.0
-var _inner_pass := false
-var _has_outer := false
 var _brush_kind := -1
 var _angles
 var _ranges
 var _scheduler
+var _shared_tool := -1
+var _background := false
 var _sampling
+var _nest
+var _quick := false
+var _published := Vector2.INF
+var _visible_atlas
+var _visible_houses
 
 func _alloc() -> void:
+	if _background:
+		# Only the scene mask owns a render pass.
+		var half := float(game.arena.half) + 8.0
+		_origin = -Vector2.ONE * half
+		_n = clampi(ceili(2.0 * half / CELL_M), 64, 1024)
+		_cand_img = Image.create_empty(_n, _n, false, Image.FORMAT_R8)
+		_asked.resize(_n * _n)
+		_px.resize(_n * _n)
+		_mat = ShaderMaterial.new()
+		return
 	super._alloc()
 	if not command._bf_range_fade:
 		return
@@ -44,6 +59,8 @@ func _alloc() -> void:
 	var code := material.shader.code.replace("void fragment() {", """uniform vec3 bp_circle = vec3(0.0);
 uniform float bp_feather = 20.0;
 void fragment() {""")
+	# Avoid a flat 50% mask across narrow gaps, which lights up the whole gap.
+	code = code.replace("vec2 o = vec2(0.5 * texel);", "vec2 o = vec2(0.375 * texel);")
 	shader.code = code.replace("ALBEDO = tint;", """ALBEDO = tint;
 	if (bp_circle.z > 0.0) {
 		float remaining = bp_circle.z - distance(world.xz, bp_circle.xy);
@@ -52,6 +69,8 @@ void fragment() {""")
 	material.shader = shader
 
 func _save_answers() -> void:
+	if not _background:
+		_scheduler.release_visible()
 	_ranges.save(Vector2i(_tool, _team), _key, _asked)
 
 func _begin(t: int, side: int) -> void:
@@ -63,85 +82,127 @@ func _begin(t: int, side: int) -> void:
 		_mat.set_shader_parameter("bp_feather", 30.0 if t == Tool.FOB else 20.0)
 	if t == Tool.FACTORY and _angles == null:
 		_angles = command._bf_placement._coverage.new(self, command._bf_placement)
+	_quick = t in _ranges.QUICK or (not _background and (t in _ranges.LARGE or CommandLayer.TOOL_FACILITY[t] >= 0))
 	super._begin(t, side)
+	if not _background:
+		_push_fade()
 
 func _new_round(fresh: bool) -> void:
+	_visible_houses = null
+	if not _background and _tool == Tool.FOB and FobHouse.enabled:
+		_visible_houses = command._bf_placement._house_range.new()
+	if fresh and not _background and _cursor_range():
+		_published = Vector2.INF
+		_pass.visible = false
 	var slot := Vector2i(_tool, _team)
 	var saved: Array = _ranges.answers.get(slot, [])
 	_ranges.answers.erase(slot)
 	var changes: Array[Rect2] = []
+	var reuse: bool = fresh and not saved.is_empty() and saved[0] == _key
 	if _managed(_tool):
-		if not _scheduler.started and (not fresh or saved.is_empty() or saved[0] != _key):
-			_scheduler.invalidate(slot)
 		changes = _ranges.changes(slot)
-		if not fresh or saved.is_empty() or saved[0] != _key:
-			_scheduler.reset_tiles(slot, changes)
-		if not fresh and not changes.is_empty():
-			_clear_regions(changes)
-			_restore_pixels(_cells)
-			_restart_walk()
+		if not reuse:
+			if _tool == Tool.FOB:
+				_ranges.invalidate_houses(_team, changes)
+			if not _background and (_tool in _ranges.BASE or _tool in _ranges.FOLLOW):
+				_scheduler.release_visible()
+				if not fresh or not saved.is_empty():
+					_scheduler.invalidate(slot)
+			_scheduler.reset_tiles(self, slot, changes)
+	if _tool == Tool.FOB:
+		command._bf_placement._atlas.mark_spacing(self)
+	var local := not changes.is_empty() and (not fresh or not saved.is_empty())
+	var current: PackedByteArray = saved[1] if fresh and not saved.is_empty() else _asked
+	if local and not fresh and CommandLayer.TOOL_FACILITY[_tool] < 0 and _tool != Tool.OUTPOST:
+		if not _clear_regions(changes):
 			return
-	super._new_round(fresh)
-	if fresh and not saved.is_empty() and (saved[0] == _key or not changes.is_empty()):
-		_asked = saved[1]
-		_clear_regions(changes)
-		_restore_pixels(_cells)
-	elif not _scheduler.started and _cursor_range():
-		# A cold scan has no anchors yet. Keep provisional green out of _asked.
-		_px = _cand.duplicate()
-		_dirty = true
+		_restart_walk()
+	else:
+		if local and not fresh:
+			current = _asked.duplicate()
+		super._new_round(fresh)
+		if reuse or local:
+			_asked = current
+			_clear_regions(changes)
+	_restore_pixels(_cells)
 
-func _clear_regions(regions: Array[Rect2]) -> void:
+func _clear_regions(regions: Array[Rect2]) -> bool:
+	var visible := false
 	for rect in regions:
 		var lo := Vector2i(((rect.position - _origin) / CELL_M).floor()).max(Vector2i.ZERO)
 		var hi := Vector2i(((rect.end - _origin) / CELL_M).ceil()).min(Vector2i(_n, _n))
+		if lo.x >= hi.x or lo.y >= hi.y:
+			continue
+		if not visible:
+			for box: Rect2i in _cells:
+				if box.intersects(Rect2i(lo, hi - lo)):
+					visible = true
+					break
 		for j in range(lo.y, hi.y):
 			for i in range(lo.x, hi.x):
 				var k := j * _n + i
 				_asked[k] = 0
-				_px[k] = 0
-	_dirty = true
+	return visible
 
 func _restore_pixels(boxes: Array) -> void:
-	if _scheduler.started:
+	if _background:
 		return
-	var fill_unknown := _cursor_range()
+	_visible_atlas = _scheduler.import_visible(self, boxes)
+	if _quick:
+		# Finish each disc before collecting the next so overlaps reuse answers.
+		_walking = false
+		for box in boxes:
+			_sampling.prepare(self, box)
+		_dirty = true
+		_upload()
+		return
+	var missing := false
+	var spacing: bool = _tool == Tool.FOB and not _ranges.circles.is_empty()
 	for box: Rect2i in boxes:
 		for j in range(box.position.y, box.end.y):
 			for i in range(box.position.x, box.end.x):
 				var k := j * _n + i
 				if _cand[k] == 0:
 					continue
+				if spacing and _ranges.excluded[k] != 0:
+					_asked[k] = 1
 				var answer := _asked[k]
-				# Invert BuildMask._ask's half-open paint square, finest first.
 				if answer == 0:
-					answer = _anchor_answer((i + 1) & ~1, (j + 1) & ~1)
-					if answer == 0:
-						answer = _anchor_answer((i + 2) & ~3, (j + 2) & ~3)
-				_px[k] = 255 if answer == 2 or (answer == 0 and fill_unknown) else 0
+					missing = true
+				_px[k] = 255 if answer == 2 else 0
 	_dirty = true
-
-func _anchor_answer(i: int, j: int) -> int:
-	if i >= _n or j >= _n:
-		return 0
-	var k := j * _n + i
-	return _asked[k] if _cand[k] != 0 else 0
+	_walking = missing
+	if missing:
+		_pass.visible = false
+	else:
+		_upload()
 
 func _extend(more: Array[Vector3]) -> void:
-	var first := _cells.size()
+	var first := 0 if _walking else _cells.size()
 	super._extend(more)
 	_restore_pixels(_cells.slice(first))
 
+func _stop_range() -> void:
+	_active = false
+	if RenderingServer.frame_pre_draw.is_connected(_publish_move):
+		RenderingServer.frame_pre_draw.disconnect(_publish_move)
+	if is_instance_valid(_pass):
+		_pass.visible = false
+
 func tick(delta: float) -> void:
+	if _scheduler != null and _scheduler.closed:
+		return
 	if _ranges == null:
 		var bp = command._bf_placement
 		_ranges = bp._range_cache.new()
 		_sampling = bp._sampling.new()
+		_nest = bp._nest_range.new()
 		_scheduler = bp._scheduler.new(self, _ranges)
-	_scheduler.interrupt(command)
+	var schedule: bool = _scheduler.begin_tick(command, delta)
+	if schedule and command.build_mode:
+		_shared_tool = command.tool
 	if _tool == Tool.OUTPOST and command.tool == _tool and _ranges.picked_id(command) != _ranges.selected:
 		_key_t = 0.0
-	var was_local := _cursor.is_finite()
 	_cursor = Vector2.INF
 	if command._bf_has_anchor() and command._bf_placement._direction != Vector3.ZERO:
 		_active = false
@@ -154,20 +215,18 @@ func tick(delta: float) -> void:
 		elif command.tool == Tool.FOB and _stake_free():
 			_men_t = 0.0
 		super.tick(delta)
-	if not _active and was_local:
+	if not _active and _tool >= 0:
 		_save_answers()
 		_tool = -1
-	_scheduler.schedule(command, delta)
+	if schedule:
+		_shared_tool = -1
+		_scheduler.schedule(command)
 
 func _bf_locate() -> bool:
 	var c: CommandLayer = command
 	var p := c._area_at() if c.area_tool() else c._ground_under_mouse()
-	if c._nest_tool():
-		# The native ghost has already resolved the lip, including rejected snaps.
-		if not c._nest_site.is_empty():
-			return false
-		if c._dragging:
-			p = c.trench.centre_of(c._from)
+	if c._nest_tool() and c._dragging:
+		p = c.trench.centre_of(c._from)
 	if not p.is_finite():
 		return false
 	_cursor = Vector2(p.x, p.z)
@@ -178,7 +237,7 @@ func _bf_locate() -> bool:
 	if _active and c.tool == _tool and c.team == _team:
 		if changed:
 			_key = _key_now()
-			_new_round(false)
+			_new_round(true)
 		elif command._bf_range_fade or _cursor_t <= 0.0:
 			_follow(_disc())
 	return true
@@ -199,7 +258,8 @@ func _follow(view: Vector3) -> void:
 		if _discs.is_empty() or _discs[0] != view:
 			_move_region(view)
 		return
-	_mat.set_shader_parameter("bp_circle", view)
+	if not _quick or _published.distance_squared_to(Vector2(view.x, view.y)) <= BUFFER_M * BUFFER_M:
+		_mat.set_shader_parameter("bp_circle", view)
 	if not _discs.is_empty():
 		var d := _discs[0]
 		if Vector2(d.x - view.x, d.y - view.y).length_squared() <= RECENTER_M * RECENTER_M:
@@ -208,13 +268,14 @@ func _follow(view: Vector3) -> void:
 
 func _cursor_regions(view: Vector3) -> Array[Vector3]:
 	if command._bf_range_fade:
-		_mat.set_shader_parameter("bp_circle", view)
+		if not _quick:
+			_mat.set_shader_parameter("bp_circle", view)
 	else:
 		_cursor_t = MEN_EVERY
 	return [_sample_disc(view)]
 
 func _regions() -> Array[Vector3]:
-	if _scheduler.started:
+	if _background:
 		if _scheduler.global_job(_tool):
 			return []
 		var discs: Array[Vector3] = _scheduler.regions()
@@ -233,37 +294,44 @@ func _cursor_range() -> bool:
 	return _cursor.is_finite() or (_tool == Tool.FOB and _stake_free())
 
 func _restart_walk() -> void:
-	_sampling._grid.clear()
+	if _quick:
+		return
 	super._restart_walk()
-	_inner_pass = command._bf_range_fade and _walking and not _scheduler.started and _cursor_range()
-	_has_outer = false
+	# Only exact answers are published. Skip the native coarse painting passes.
+	if _walking:
+		_level = STRIDES.size() - 1
+		_row = _cells[0].position.y
+		_col = _cells[0].position.x
 
-# Defer unknown fringe cells until the inner disc has finished all native strides.
-# Staker-limited FOB warm-up uses the native walker. It needs answers only.
 func _ask(cell: int) -> void:
-	if _scheduler.houses != null:
+	if not _background and _tool == Tool.FOB:
+		var value: int = _visible_atlas.finish_ground(self, Vector2i(cell % _n, cell / _n)) if _visible_atlas != null else 0
+		if not value and _visible_houses != null:
+			value = _visible_houses.sample(self, cell, true)
+			if value == 0:
+				return
+		if value > 0:
+			_asked[cell] = value
+			_px[cell] = 255 if value == 2 else 0
+			_dirty = true
+			return
+	if _quick:
+		_sampling.resolve(self, cell)
+	elif _background and _scheduler.houses != null:
 		_asked[cell] = _scheduler.houses.sample(self, cell)
 	else:
 		super._ask(cell)
 
 func _next_cell() -> int:
-	if _scheduler.houses != null and _scheduler.houses.pending >= 0:
+	if _visible_houses != null and _visible_houses.pending >= 0:
+		var cell: int = _visible_houses.pending
+		if _cand[cell] and not _asked[cell]:
+			return cell
+		_visible_houses.pending = -1
+	if _quick:
+		return _sampling.next()
+	if _background and _scheduler.houses != null and _scheduler.houses.pending >= 0:
 		return _scheduler.houses.pending
-	var k := super._next_cell()
-	if not _inner_pass:
-		return k
-	var d := _discs[0]
-	var radius := d.z - BUFFER_M + RECENTER_M
-	while k >= 0:
-		var offset := _origin + (Vector2(k % _n, k / _n) + Vector2.ONE * 0.5) * CELL_M - Vector2(d.x, d.y)
-		if offset.length_squared() <= radius * radius:
-			return k
-		_has_outer = true
-		k = super._next_cell()
-	_inner_pass = false
-	if not _has_outer:
-		return -1
-	super._restart_walk()
 	return super._next_cell()
 
 func _cover_pointer() -> void:
@@ -282,14 +350,26 @@ func _move_region(disc: Vector3) -> void:
 			var cell := j * _n + i
 			if _cand[cell] == 0:
 				_px[cell] = 0
-	_restore_pixels(_cells)
 	_restart_walk()
-	_upload()
+	_restore_pixels(_cells)
 
 func _publish_move() -> void:
 	RenderingServer.frame_pre_draw.disconnect(_publish_move)
+	if _walking or not _active:
+		return
+	if not _discs.is_empty():
+		_published = Vector2(_discs[0].x, _discs[0].y)
+		if _quick and command._bf_range_fade:
+			_mat.set_shader_parameter("bp_circle", _disc())
 	super._upload()
 	super._push_bounds()
+	_push_fade()
+
+func _push_fade() -> void:
+	if _walking:
+		_pass.visible = false
+	elif not _cursor_range() or _published.is_finite():
+		super._push_fade()
 
 # Keep the shader clip rectangle paired with the last uploaded mask, including
 # when a native rescan starts between a cursor move and the next upload.
@@ -298,8 +378,10 @@ func _push_bounds() -> void:
 		super._push_bounds()
 
 func _upload() -> void:
-	if _scheduler.started:
+	if _background:
 		_dirty = false
+		return
+	if _walking or not _dirty:
 		return
 	# Coalesce movement and native idle uploads, regardless of which runs first.
 	if _cursor_range():
@@ -307,23 +389,37 @@ func _upload() -> void:
 			RenderingServer.frame_pre_draw.connect(_publish_move)
 		return
 	super._upload()
+	_push_fade()
 
 func _managed(t: int) -> bool:
-	return t in _ranges.BASE or t in _ranges.FOLLOW
+	return t in _ranges.FOLLOW or t in _ranges.QUICK or t in _ranges.LARGE or CommandLayer.TOOL_FACILITY[t] >= 0
 
 func _key_now() -> int:
 	if _managed(_tool):
-		_ranges.capture(command, _tool)
-		return _ranges.key(_tool)
+		if _tool != _shared_tool:
+			_ranges.capture(command, _tool)
+		var stamp: int = _ranges.key(_tool)
+		if _tool == Tool.HMG and MgNest.lip_on and command.trench.runs != null:
+			_nest.refresh(command, _ranges, stamp)
+		return stamp
 	var key := super._key_now()
 	return hash([key, _brush_kind if _cursor.is_finite() else -1, game.trench.works.size(), _ranges.obstacle_key(game.arena)])
 
 func due() -> bool:
-	return (_scheduler != null and _scheduler.tool >= 0) or super.due()
+	if _scheduler != null and _scheduler.closed:
+		return false
+	return super.due() or (not _background and _scheduler != null and (_scheduler.tool >= 0 or _nest.pending()) and not game.get_tree().paused)
 
 func idle_step(paused := false) -> bool:
-	if _scheduler.tool >= 0:
-		return _scheduler.step(command)
+	if _scheduler != null and _scheduler.closed:
+		return false
+	if not super.due():
+		if not _background and not paused and _nest.pending() and not game._idle_spent():
+			_nest.warm(command)
+			return true
+		return not paused and _scheduler.tool >= 0 and _scheduler.step(command)
+	if _tool == Tool.FOB and _visible_atlas != null:
+		_visible_atlas.collect_visible(self)
 	if _tool != Tool.FACTORY and not _cursor.is_finite():
 		return super.idle_step(paused)
 	# Input can switch tools between tick() and the game's idle work.

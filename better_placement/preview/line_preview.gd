@@ -111,13 +111,16 @@ func draw_line_tool(c: CommandLayer, v: PackedVector3Array, n: PackedVector3Arra
 			add_child(net_hint)
 		net_hint.refresh()
 		return
-	var dense: PackedVector2Array = c._line_lay.get("dense", PackedVector2Array())
-	if dense.size() < 2:
-		return
 	if c.tool == Tool.WIRE:
 		for i in 2:
 			if not rolls[i].is_empty():
 				_show_group(c, Vector2i(0, i), rolls[i])
+	draw_path(c, v, n, cl, afford)
+
+func draw_path(c: CommandLayer, v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray, afford: bool) -> void:
+	var dense: PackedVector2Array = c._line_lay.get("dense", PackedVector2Array())
+	if dense.size() < 2:
+		return
 	var width: float = c.trench.line_handler(c._line_job()).width()
 	if c.tool == Tool.TANKTRAP and c._line_rows >= 2:
 		width += CommandLayer.TRAP_LINE.ROW_GAP

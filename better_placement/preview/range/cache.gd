@@ -1,17 +1,25 @@
 extends RefCounted
 
-# One instance per BuildMask. Only expensive tools retain answers while inactive.
+# Shared world snapshot. Front and background walkers own separate active slots.
 const Tool = CommandLayer.Tool
 const BASE := [Tool.FACTORY, Tool.BARRACKS, Tool.MEDIC_TENT]
 const FOLLOW := [Tool.OUTPOST, Tool.FOB, Tool.TANKPIT]
-const QUICK := [Tool.MINE, Tool.CWALL, Tool.HMG, Tool.WIRE, Tool.TANKTRAP]
+const LARGE := [Tool.BUNKER_FORT, Tool.TANKPIT]
+const QUICK := [Tool.MINE, Tool.CWALL, Tool.HMG, Tool.WIRE, Tool.TANKTRAP, Tool.TRENCH, Tool.HESCO]
 
+var house_plans := {}
+var circles: Array[Vector3] = []
+var excluded := PackedByteArray()
+var spacing_key: int
+var _fallen: int
+var _road_blocks := {}
 var states := {}
 var answers := {}
 var links := {}
 var selected := 0
 var _pending: Array
 var _world: int
+var _geometry: int
 var _facilities := {}
 var _posts := {}
 var _obstacles: int
@@ -25,34 +33,92 @@ var _reach: float
 # Snapshot geometry only on a changed world signature. Each inactive tool retains
 # its previous snapshot until it consumes the delta, even across several edits.
 var _terrain := {}
+var _dug := {}
 var trench_bounds: Array[Rect2] = []
 var pit_regions := {}
 var _bases := {}
 var _box_rects: Array[Rect2] = []
 var _shape_changes := -1
 var _force: int
+var _facility_gate: int
+var _works := {}
+var _lines := {}
+var _brush := -1
+var _nest_key: int
+var trench_shape_key: int
+var _strips := {}
+
+# A bilinear sample below the threshold needs at least one low node.
+# Include one cell around each band for interpolation across its edges.
+func run_strips(runs: TrenchRuns, tile: Vector2i) -> Array:
+	if _strips.has(tile):
+		return _strips[tile]
+	var field: PackedFloat32Array = runs._f[tile]
+	var bands := []
+	var start := Vector2(tile) * TrenchRuns.TILE - Vector2.ONE * runs.half
+	const N := TrenchRuns.NODES
+	const RES := TrenchRuns.RES
+	const ROWS := 8
+	for row in range(0, TrenchRuns.TN, ROWS):
+		var first := N
+		var last := -1
+		for y in range(row, row + ROWS + 1):
+			var off := y * N
+			for i in range(off, off + first):
+				if field[i] < SupplyNet.RUN_STEP * 0.75:
+					first = i - off
+					break
+			for i in range(off + N - 1, off + last, -1):
+				if field[i] < SupplyNet.RUN_STEP * 0.75:
+					last = i - off
+					break
+		if last >= 0:
+			var pos := start + Vector2(first, row) * RES
+			bands.append(Rect2(pos, Vector2(last - first, ROWS) * RES).grow(RES + 0.001))
+	_strips[tile] = bands
+	return bands
 
 func _capture_terrain(g) -> void:
 	var tr: TrenchNet = g.trench
 	_terrain = {}
 	_bases = {}
-	for rect in tr.carves + tr.holes:
+	for rect in tr.carves:
 		_terrain[rect] = true
 	for cell in tr.cells:
 		var p := tr.centre_of(cell)
 		_terrain[Rect2(Vector2(p.x, p.z), Vector2.ZERO).grow(TrenchNet.CELL)] = true
+	var sections := {}
 	for stroke in tr.strokes.values():
 		if stroke.line.is_empty():
 			continue
 		var bounds := Rect2(stroke.line[0], Vector2.ZERO)
 		for point in stroke.line:
 			bounds = bounds.expand(point)
-		_terrain[bounds.grow(TrenchNet.CELL)] = hash([stroke.id, stroke.dug])
+		var area := bounds.grow(TrenchNet.CELL)
+		if not TrenchBrush.is_line(stroke.kind):
+			_terrain[area] = hash([stroke.id, stroke.dug])
+			continue
+		# Planning changes the full run. Digging changes individual arc spans.
+		_terrain[area] = stroke.id
+		for k in stroke.spans.size():
+			if stroke.dug[k] == 0:
+				continue
+			var key := TrenchNet.section_key(stroke.id, k)
+			if _dug.has(key):
+				sections[key] = _dug[key]
+			else:
+				var arc: Vector2 = stroke.spans[k]
+				var radius := (arc.y - arc.x) * 0.5 + TrenchNet.CELL
+				sections[key] = Rect2(stroke.mid(k), Vector2.ZERO).grow(radius)
+	_dug = sections
+	# Holes affect blocked_at, but neither FOB nor pit range uses that query.
 	trench_bounds.assign(_terrain.keys())
-	if tr.runs != null:
-		for key in tr.runs._f:
-			var corner := Vector2(key) * TrenchRuns.TILE - Vector2.ONE * tr.runs.half
-			trench_bounds.append(Rect2(corner, Vector2.ONE * TrenchRuns.TILE))
+	for rect in tr.holes:
+		_terrain[rect] = true
+	var shape := hash([_team, _terrain, _dug, g.supply.gates])
+	if shape != trench_shape_key:
+		_strips.clear()
+		trench_shape_key = shape
 	if g.arena.way != null:
 		for seg in g.arena.way.segs:
 			var bounds := Rect2(seg.a, seg.b - seg.a).abs().grow(seg.w * 0.5)
@@ -87,9 +153,19 @@ func _capture_boxes(arena: Arena) -> void:
 
 func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]) -> void:
 	var reach: float = after.reach
+	for cell in before.works:
+		if before.works[cell] != after.works.get(cell):
+			regions.append(Rect2(before.works[cell], Vector2.ZERO).grow(reach))
+	for id in before.lines:
+		if before.lines[id] != after.lines.get(id):
+			regions.append(before.lines[id][0].grow(reach))
 	for bounds: Rect2 in before.pits:
 		if not after.pits.has(bounds):
 			regions.append(bounds)
+	if not is_same(before.dug, after.dug):
+		for key in before.dug:
+			if not after.dug.has(key):
+				regions.append(before.dug[key].grow(reach))
 	if not is_same(before.terrain, after.terrain):
 		for rect: Rect2 in before.terrain:
 			if before.terrain[rect] != after.terrain.get(rect):
@@ -108,7 +184,8 @@ func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]
 func obstacle_key(arena: Arena) -> int:
 	return hash([arena.boxes.size(), arena.shape_changes])
 
-func capture(c: CommandLayer, tool := -1) -> void:
+func capture(c: CommandLayer, tool := -1, background := false) -> void:
+	var shared := background or tool == -1
 	var g = c.game
 	var net = g.supply
 	var tr: TrenchNet = g.trench
@@ -117,25 +194,65 @@ func capture(c: CommandLayer, tool := -1) -> void:
 	at_cap = net.at_base_cap(_team)
 	_main = HescoFob.main_now() or net.hq_due_now(_team)
 	# Ignore unrelated work orders such as mines. Track dug geometry itself.
-	var context := [_team, tr.cells.keys(), tr.carves, tr.holes, net.ally_force(_team), net.gates.hash()]
+	_force = net.ally_force(_team)
+	var context := [_team, tr.cells.keys(), tr.carves, tr.holes, _force, net.gates.hash()]
 	for stroke in tr.strokes.values():
 		context.append_array([stroke.id, stroke.dug])
+	var fallen := []
+	var hills := (shared or tool == Tool.FOB) and Terraces.on and SupplyNet.rock_rule_on and Terraces.cur != null and not Terraces.cur.terraces.is_empty()
+	if hills:
+		_road_blocks = {}
 	for building in g.arena.buildings:
 		if building.fallen:
-			context.append(building.rect)
+			fallen.append(building.rect)
+			if hills:
+				_road_blocks[building.rect.grow(SupplyNet.HOUSE_CLEAR)] = true
+	_fallen = hash(fallen)
+	context.append(_fallen)
 	for f in net.fobs:
 		if is_instance_valid(f):
 			context.append_array([f.get_instance_id(), f.team, f.built, f.hp > 0, f.global_transform, f.force])
+			if hills:
+				_road_blocks[f.road_rect().grow(SupplyNet.GRADE_W * 0.5)] = true
 	if g.arena.plan != null:
 		context.append(g.arena.plan.roads.hash())
 	if g.arena.way != null:
 		context.append(g.arena.way.segs.hash())
-	_force = net.ally_force(_team)
+	if tool in QUICK or (shared and MgNest.lip_on and tr.runs != null):
+		_brush = c._brush_kind if tool == Tool.TRENCH else -1
+		_works = {}
+		for cell in tr.works:
+			var centre := tr.centre_of(cell)
+			_works[cell] = Vector2(centre.x, centre.z)
+		for occupied in [tr.mines, tr.traps, tr.wire]:
+			for cell in occupied:
+				var w := tr.centre_of(cell)
+				_works[Vector2(cell)] = Vector2(w.x, w.z)
+		if shared or tool == Tool.HMG:
+			_nest_key = hash([_team, MgNest.lip_on, tr.parapets, tr._parapet_works.keys()])
+			for cell in tr.nests:
+				var w := tr.centre_of(cell)
+				_works[Vector3(cell.x, 0, cell.y)] = Vector2(w.x, w.z)
+		_lines = {}
+		for line in tr.lines.values():
+			if line.line.is_empty():
+				continue
+			var bounds := Rect2(line.line[0], Vector2.ZERO)
+			for p in line.line:
+				bounds = bounds.expand(p)
+			_lines[line.id] = [bounds, hash([line.laid, line.data.get("cut")])]
+	if tool == Tool.DOCKS:
+		var bridges := []
+		for bridge in g.arena.bridges:
+			bridges.append(is_instance_valid(bridge))
+		_facility_gate = hash(bridges)
+	elif tool in [Tool.HELIPAD, Tool.SILO]:
+		_facility_gate = hash([net.tech_open(_team), tool != Tool.SILO or NukeStrike.offered()])
 	_spacing = maxf(net.own_spacing(), maxf(net.min_spacing(), net.enemy_spacing()))
 	var pit := TankPit.footprint(Vector3.ZERO, 0.0, TankPit.dims_for(_team, g))
 	_reach = maxf(pit.position.length(), pit.end.length()) + 3.0
 	# Unfinished pits already block placement before any terrain or box changes.
-	if tool == -1 or tool == Tool.TANKPIT:
+	if shared or tool == Tool.TANKPIT:
 		pit_regions = {}
 		for existing: TankPit in g.pits:
 			if is_instance_valid(existing):
@@ -143,6 +260,8 @@ func capture(c: CommandLayer, tool := -1) -> void:
 	var world := hash(context)
 	if world != _world:
 		_capture_terrain(g)
+		# Re-registering an identical road does not change clearance.
+		_geometry = hash([_terrain, _bases, _dug, tr.runs._f.keys() if tr.runs != null else []])
 		_world = world
 	var obstacles := obstacle_key(g.arena)
 	if obstacles != _obstacles:
@@ -151,13 +270,16 @@ func capture(c: CommandLayer, tool := -1) -> void:
 	_facilities = {}
 	for f: Facility in net.facilities:
 		if is_instance_valid(f):
-			_facilities[f.get_instance_id()] = [f.footprint_rect(), f.kind, f.global_transform]
+			var rect: Rect2 = f.footprint_rect()
+			_facilities[f.get_instance_id()] = [rect, f.kind, f.global_transform]
+			if hills:
+				_road_blocks[rect.grow(SupplyNet.BASE_CLEAR)] = true
 	_posts = {}
 	for f in net.posts:
 		if is_instance_valid(f):
 			_posts[f.get_instance_id()] = [f.global_transform, f.team, f.built, f.hp > 0,
 				f.outpost != null and f.outpost.ruin]
-	if tool == -1 or tool == Tool.OUTPOST:
+	if shared or tool == Tool.OUTPOST:
 		_collect_links(c)
 
 func picked_id(c: CommandLayer) -> int:
@@ -169,7 +291,7 @@ func _collect_links(c: CommandLayer) -> void:
 	var net = g.supply
 	selected = picked_id(c)
 	links = {}
-	var force: int = net.ally_force(_team)
+	var force := _force
 	for group in [net.fobs, net.posts]:
 		for f in group:
 			if not OutpostLink.feeds(f) or f.team != _team or not net.counts_for(f.force, force):
@@ -188,31 +310,37 @@ func reachable(at: Vector3) -> bool:
 	return false
 
 func key(tool: int) -> int:
-	var tiled := tool == Tool.TANKPIT or (tool == Tool.FOB and stake_free)
-	var context := [_force] if tiled else [_world]
-	var upstream := {}
-	if tool in FOLLOW and not tiled:
-		context.append(_obstacles)
-	if tool != Tool.OUTPOST and not tiled:
-		context.append(_posts)
+	if tool == Tool.OUTPOST:
+		# The native link search can depend on the entire route to a parent.
+		_pending = [hash([_world, _obstacles, selected]), _facilities, links, _posts]
+		return hash(_pending)
+	var context := [_force]
+	if tool in [Tool.HELIPAD, Tool.SILO, Tool.DOCKS]:
+		context.append(_facility_gate)
 	if tool == Tool.FOB:
 		context.append_array([stake_free, at_cap, _main, _spacing])
-	if tool == Tool.OUTPOST:
-		context.append(selected)
-		upstream = links
-	_pending = [hash(context), _facilities, upstream, _posts if tool == Tool.OUTPOST else {}]
-	if not tiled:
-		return hash(_pending)
+	elif tool in QUICK:
+		context.append(_nest_key if tool == Tool.HMG else _brush)
+	_pending = [hash(context), _facilities, {}, _posts]
 	var pits := pit_regions if tool == Tool.TANKPIT else {}
-	var stamp := hash([_pending, _world, _obstacles, _posts, pits])
+	var works := _works if tool in QUICK else {}
+	var lines := _lines if tool in QUICK else {}
+	var stamp := hash([_pending, _geometry, _obstacles, pits, works, lines, _road_blocks if tool == Tool.FOB else null])
 	var reach := _reach
-	if tool == Tool.FOB:
+	if tool == Tool.BUNKER_FORT:
+		reach = FobBunker.REACH + 0.4 + maxf(TrenchNet.CELL, SupplyNet.ROAD_CLEAR)
+	elif tool == Tool.FOB:
 		reach = maxf(Fob.foot_half(_main) * sqrt(2.0) + SupplyNet.ROAD_CLEAR, Fob.door_off(_main) + SupplyNet.BASE_CLEAR)
+	elif CommandLayer.TOOL_FACILITY[tool] >= 0:
+		var pad: float = Facility.PAD[CommandLayer.TOOL_FACILITY[tool]]
+		reach = maxf(pad + SupplyNet.ROAD_CLEAR, Facility.exit_lane(Vector3.ZERO).end.length() + 3.0)
 	var spacing := maxf(_spacing, reach * 2) if tool == Tool.FOB else reach * 2
-	_pending[3] = _posts
+	if CommandLayer.TOOL_FACILITY[tool] >= 0:
+		spacing = maxf(spacing, Facility.NEAR_BASE + 1.0)
 	_pending.append({
-		"terrain": _terrain, "bases": _bases, "boxes": _box_rects,
-		"spacing": spacing, "reach": reach, "pits": pits,
+		"road_blocks": _road_blocks if tool == Tool.FOB else {},
+		"terrain": _terrain, "dug": _dug, "bases": _bases, "boxes": _box_rects,
+		"spacing": spacing, "reach": reach, "pits": pits, "works": works, "lines": lines,
 	})
 	return stamp
 
@@ -221,11 +349,14 @@ func changes(slot: Vector2i) -> Array[Rect2]:
 	var old: Array = states.get(slot, [])
 	states[slot] = _pending
 	var regions: Array[Rect2] = []
+	var hills := {}
 	if old.is_empty() or old[0] != _pending[0]:
 		return regions
 	for pair in [[old, _pending], [_pending, old]]:
 		if _pending.size() > 4:
 			_local_changes(pair[0][4], pair[1][4], regions)
+			if slot.x == Tool.FOB:
+				_changed_tops(pair[0][4].road_blocks, pair[1][4].road_blocks, hills)
 		for id in pair[0][1]:
 			var item: Array = pair[0][1][id]
 			if item != pair[1][1].get(id):
@@ -240,7 +371,35 @@ func changes(slot: Vector2i) -> Array[Rect2]:
 			if post != pair[1][3].get(id):
 				var pos: Vector3 = post[0].origin
 				regions.append(Rect2(Vector2(pos.x, pos.z), Vector2.ZERO).grow(OutpostLink.ENEMY_M + Outpost.RUIN_SNAP))
+	for bounds in hills:
+		regions.append(bounds)
 	return regions
+
+# A closed ramp can cut off the far end of its terrace. Match the flood
+# window from RiverRoads._flood_top, including its outer grid cells.
+func _changed_tops(before: Dictionary, after: Dictionary, hills: Dictionary) -> void:
+	const PAD := RiverRoads.LANE_OUT + 6.0 + RiverRoads.CELL
+	for obstacle: Rect2 in before:
+		if not after.has(obstacle):
+			for top in Terraces.cur.terraces:
+				if top.bounds.grow(PAD).intersects(obstacle, true):
+					hills[top.bounds] = true
+
+# Only completed geometry crosses passes. An edit at one wall can affect
+# the answer for every sampled point inside the same building.
+func invalidate_houses(team: int, changes: Array[Rect2]) -> void:
+	if changes.is_empty() or not house_plans.has(team):
+		house_plans[team] = {}
+		return
+	var plans: Dictionary = house_plans[team]
+	var count := changes.size()
+	for site in plans.keys():
+		var area: Rect2 = site.rect.grow(FobHouse.EXIT_OUT + FobHouse.EXIT_W)
+		for i in count:
+			if area.intersects(changes[i]):
+				plans.erase(site)
+				changes.append(site.rect)
+				break
 
 func _affected(item: Array, tool: int) -> Rect2:
 	var rect: Rect2 = item[0]
@@ -250,7 +409,9 @@ func _affected(item: Array, tool: int) -> Rect2:
 	rect = rect.merge(rotated * Rect2(-rect.size * 0.5, rect.size))
 	var lane := Facility.exit_lane(Vector3.ZERO).end.length()
 	var reach := lane
-	if tool in BASE:
+	if tool == Tool.BUNKER_FORT:
+		reach = FobBunker.REACH + 1.4
+	elif CommandLayer.TOOL_FACILITY[tool] >= 0:
 		var pad: float = Facility.PAD[CommandLayer.TOOL_FACILITY[tool]] * 0.5
 		reach = maxf(pad + 3.0, pad * sqrt(2.0))
 		if tool == Tool.FACTORY:
@@ -267,7 +428,10 @@ func _affected(item: Array, tool: int) -> Rect2:
 		area = area.merge(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(lane + extra))
 	return area
 
-# Coarse painted pixels are provisional. Keep only exact answers across tools.
+# Share exact answers across tools without retaining old display pixels.
 func save(slot: Vector2i, stamp: int, asked: PackedByteArray) -> void:
-	if slot.x >= 0 and slot.x not in QUICK:
+	# Keep the nest disc across selections so a gun change only rechecks its neighbourhood.
+	if slot.x in QUICK and slot.x != Tool.HMG:
+		states.erase(slot)
+	elif slot.x >= 0:
 		answers[slot] = [stamp, asked.duplicate()]

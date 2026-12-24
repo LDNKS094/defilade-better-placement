@@ -75,13 +75,20 @@ func _ghost_seg(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArr
 	super._ghost_seg(v, n, cl, a, b, w, col)
 
 func _ghost_line(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray) -> void:
+	if tool == Tool.HESCO and _bf_preview_active() and not _erasing:
+		# Keep native HescoLine instances. Replace only the generated ground mesh.
+		super._ghost_line(PackedVector3Array(), PackedVector3Array(), PackedColorArray())
+		_bf_line_preview().draw_path(self, v, n, cl, budget() >= _line_cost)
+		return
 	if not _bf_preview_active() or not _bf_placement._tools.uses_line(tool):
 		super._ghost_line(v, n, cl)
 		return
 	_bf_line_preview().draw_line_tool(self, v, n, cl)
 
 func _ghost_area(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray) -> void:
+	_bf_read_pit_preview = true
 	super._ghost_area(v, n, cl)
+	_bf_read_pit_preview = false
 	if cl.is_empty() or not _bf_local_input():
 		return
 	var preview = _bf_placement._preview
