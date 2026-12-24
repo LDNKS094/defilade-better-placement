@@ -2,7 +2,6 @@ extends RefCounted
 
 # Foreground only. Reuse the small tools' grid and clip to the missing samples.
 const Tool = CommandLayer.Tool
-const STEP := BuildMask.CELL_M
 const BLOCK := 1
 const CELL := 2
 const POINT := 4
@@ -11,6 +10,7 @@ const GROUND := 16 # Includes the raster's ROCK bit and park exceptions.
 const EPS := 0.001
 
 var _grid
+var _step: float
 var _origin: Vector2
 var _bounds: Rect2
 var _width: int
@@ -20,20 +20,29 @@ var _facilities
 func sample(mask: BuildMask, grid, pending: PackedInt32Array, box: Rect2i) -> void:
 	mask._walking = false
 	mask.asked += pending.size()
-	_grid = grid
-	_origin = mask._origin + (Vector2(box.position) + Vector2.ONE * 0.5) * STEP
-	grid._window(_origin, STEP, box.size)
-	_width = box.size.x
-	_bounds = grid._bounds
-	_flags = grid._flags
+	var start := mask._origin + (Vector2(box.position) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+	_window(grid, start, BuildMask.CELL_M, box.size)
 	if mask._tool == Tool.BUNKER_FORT:
-		_fort(mask, pending, box)
+		_fort(mask, pending, mask._px, mask._n, box.position)
 	elif mask._tool == Tool.TANKPIT:
 		_pits(mask, pending, box)
 	else:
 		if _facilities == null:
 			_facilities = mask.command._bf_placement._facility_range.new()
 		_facilities.sample(mask, self, pending, box)
+
+func fort_edges(mask: BuildMask, grid, pending: PackedInt32Array, pixels: PackedByteArray, start: Vector2, width: int, box: Rect2i) -> void:
+	_window(grid, start + Vector2(box.position), 1.0, box.size)
+	_fort(mask, pending, pixels, width, box.position)
+
+func _window(grid, start: Vector2, step: float, size: Vector2i) -> void:
+	_grid = grid
+	_origin = start
+	_step = step
+	grid._window(start, step, size)
+	_width = size.x
+	_bounds = grid._bounds
+	_flags = grid._flags
 
 func _clip(rect: Rect2) -> Rect2i:
 	return _grid._clip(rect)
@@ -47,7 +56,7 @@ func _block(rect: Rect2, foot: Rect2) -> void:
 	for y in range(q.position.y, q.end.y):
 		for x in range(q.position.x, q.end.x):
 			var k := y * _width + x
-			if not (_flags[k] & BLOCK) and rect.intersects(Rect2(_origin + Vector2(x, y) * STEP + foot.position, foot.size)):
+			if not (_flags[k] & BLOCK) and rect.intersects(Rect2(_origin + Vector2(x, y) * _step + foot.position, foot.size)):
 				_flags[k] |= BLOCK
 
 func _point(at: Vector2, foot: Rect2) -> void:
@@ -57,8 +66,8 @@ func _point(at: Vector2, foot: Rect2) -> void:
 		return
 	var lo := q.position
 	var hi := q.end
-	var first := _origin + Vector2(lo) * STEP + foot.position
-	var last := _origin + Vector2(hi - Vector2i.ONE) * STEP + foot.position
+	var first := _origin + Vector2(lo) * _step + foot.position
+	var last := _origin + Vector2(hi - Vector2i.ONE) * _step + foot.position
 	if at.x >= first.x + foot.size.x:
 		lo.x += 1
 	if at.y >= first.y + foot.size.y:
@@ -71,7 +80,7 @@ func _point(at: Vector2, foot: Rect2) -> void:
 		for k in range(y * _width + lo.x, y * _width + hi.x):
 			_flags[k] |= BLOCK
 
-func _fort(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
+func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, stride: int, offset: Vector2i) -> void:
 	var arena: Arena = mask.game.arena
 	var net: SupplyNet = mask.game.supply
 	var r := FobBunker.REACH + 0.4
@@ -87,7 +96,7 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 			var q := _clip(fac.footprint_rect().grow(r + Facility.exit_lane(Vector3.ZERO).end.length()))
 			for j in range(q.position.y, q.end.y):
 				for i in range(q.position.x, q.end.x):
-					var p := _origin + Vector2(i, j) * STEP
+					var p := _origin + Vector2(i, j) * _step
 					if Facility.on_lane(fac, Rect2(p.x - r, p.y - r, r * 2, r * 2)):
 						_flags[j * _width + i] |= BLOCK
 	for f in net.dug_hosts():
@@ -104,27 +113,28 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 			var q := _clip(Rect2(road.a, road.b - road.a).abs().grow(reach))
 			for j in range(q.position.y, q.end.y):
 				for i in range(q.position.x, q.end.x):
-					var p := _origin + Vector2(i, j) * STEP
+					var p := _origin + Vector2(i, j) * _step
 					if plan._seg_distance(p, road.a, road.b) < reach:
 						_flags[j * _width + i] |= BLOCK
 	_trenches(mask.game.trench, foot, mask._ranges)
 	var hills := Terraces.on and SupplyNet.rock_rule_on and Terraces.cur != null
 	var river := net.river != null
 	for k in pending:
-		var x := k % mask._n - box.position.x
-		var y := k / mask._n - box.position.y
+		var x := k % stride - offset.x
+		var y := k / stride - offset.y
 		var flags := _flags[y * _width + x]
 		var ok := not (flags & BLOCK)
 		if ok:
-			var p := _origin + Vector2(x, y) * STEP
+			var p := _origin + Vector2(x, y) * _step
 			ok = maxf(absf(p.x), absf(p.y)) + r + 2.0 <= arena.half
 			if ok and hills:
 				ok = net.ground_y(Vector3(p.x, 0, p.y)) <= 0.1
 			if ok and (river or flags & CELL):
 				var rect := Rect2(p.x - r, p.y - r, r * 2, r * 2)
 				ok = (not river or arena.water.rect_dry(rect, 0.0)) and (not (flags & CELL) or not net._on_trench(rect))
-		mask._asked[k] = 2 if ok else 1
-		mask._px[k] = 255 if ok else 0
+		if _step == BuildMask.CELL_M:
+			mask._asked[k] = 2 if ok else 1
+		pixels[k] = 255 if ok else 0
 
 func _pits(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 	var arena: Arena = mask.game.arena
@@ -148,7 +158,7 @@ func _pits(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 func _split_directions(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, spawn: Vector2, dims: Dictionary) -> void:
 	var groups := [PackedInt32Array(), PackedInt32Array(), PackedInt32Array(), PackedInt32Array()]
 	for k in pending:
-		var p := mask._origin + (Vector2(k % mask._n, k / mask._n) + Vector2.ONE * 0.5) * STEP
+		var p := mask._origin + (Vector2(k % mask._n, k / mask._n) + Vector2.ONE * 0.5) * _step
 		var d := p - spawn
 		var rot: int
 		if absf(absf(d.x) - absf(d.y)) < EPS or d.length_squared() < 0.01:
@@ -222,7 +232,7 @@ func _pit_direction(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foo
 		var flags := _flags[y * _width + x]
 		var ok := not (flags & BLOCK)
 		if ok:
-			var p := _origin + Vector2(x, y) * STEP
+			var p := _origin + Vector2(x, y) * _step
 			var base := Rect2(p + ground.position, ground.size)
 			var far := base.position.abs().max(base.end.abs())
 			ok = maxf(absf(p.x), absf(p.y)) <= arena.half - 6.0 and maxf(far.x, far.y) <= arena.half - 3.0
@@ -276,7 +286,7 @@ func _trenches(tr: TrenchNet, foot: Rect2, cache) -> void:
 			for band: Rect2 in cache.run_strips(runs, tile):
 				var q := _overlap(band, foot)
 				for j in range(q.position.y, q.end.y):
-					var z0 := _origin.y + j * STEP + foot.position.y
+					var z0 := _origin.y + j * _step + foot.position.y
 					var z := z0 + maxf(0, ceilf((band.position.y - z0) / D)) * D
 					var end_z := minf(z0 + span.y, band.end.y)
 					if z > end_z:
@@ -285,7 +295,7 @@ func _trenches(tr: TrenchNet, foot: Rect2, cache) -> void:
 						var k := j * _width + i
 						if _flags[k] & BLOCK:
 							continue
-						var x0 := _origin.x + i * STEP + foot.position.x
+						var x0 := _origin.x + i * _step + foot.position.x
 						var u := x0 + maxf(0, ceilf((band.position.x - x0) / D)) * D
 						var end_x := minf(x0 + span.x, band.end.x)
 						while u <= end_x:

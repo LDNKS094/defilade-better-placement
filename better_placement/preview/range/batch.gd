@@ -226,6 +226,25 @@ func sample(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 	if mask._tool == Tool.MINE or mask._tool == Tool.CWALL or mask._tool == Tool.HMG:
 		_grid(mask, box, pending)
 		return
+	var start := mask._origin + (Vector2(box.position) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+	_window(start, BuildMask.CELL_M, box.size)
+	_sample_lines(mask, pending, mask._px, mask._n, box.position)
+
+func sample_edges(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, start: Vector2, width: int, box: Rect2i) -> void:
+	if mask._tool == Tool.MINE or mask._tool == Tool.CWALL:
+		var tr: TrenchNet = mask.game.trench
+		var bit := WALL if mask._tool == Tool.CWALL else MINE
+		for k in pending:
+			var p := start + Vector2(k % width, k / width)
+			var cell := tr.cell_of(Vector3(p.x, 0, p.y))
+			var flags := _surface[cell.y * tr.gn + cell.x] if _stamp == mask._key and tr.in_bounds(cell) else 0
+			var ok: bool = not (flags & bit) if flags else mask.command._bf_grid_clear(cell)
+			pixels[k] = 255 if ok else 0
+		return
+	_window(start + Vector2(box.position), 1.0, box.size)
+	_sample_lines(mask, pending, pixels, width, box.position)
+
+func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, stride: int, offset: Vector2i) -> void:
 	var tr: TrenchNet = mask.game.trench
 	var brush := mask._tool == Tool.TRENCH
 	var hesco := mask._tool == Tool.HESCO
@@ -233,7 +252,6 @@ func sample(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 	var radius: float
 	var edge: float
 	var channel := 0.0
-	_window(mask._origin + (Vector2(box.position) + Vector2.ONE * 0.5) * BuildMask.CELL_M, BuildMask.CELL_M, box.size)
 	if brush:
 		# Match _ghost_brush before dragging. Only a stroke has a tangent.
 		radius = TrenchBrush.width_of(mask._brush_kind) * 0.5 + 0.15
@@ -250,12 +268,12 @@ func sample(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 	var road_pad := radius - TrenchNet.WAY_SHOULDER
 	var water: WaterNet = mask.game.arena.water if hesco else null
 	for k in pending:
-		var x := k % mask._n - box.position.x
-		var y := k / mask._n - box.position.y
+		var x := k % stride - offset.x
+		var y := k / stride - offset.y
 		var flags := _flags[y * _width + x]
 		var ok := not (flags & BLOCK)
 		if ok:
-			var p := mask._origin + (Vector2(k % mask._n, k / mask._n) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+			var p := _origin + Vector2(x, y) * _step
 			var w := Vector3(p.x, 0, p.y)
 			ok = maxf(absf(p.x), absf(p.y)) <= edge
 			if ok and flags & POINT:
@@ -268,8 +286,9 @@ func sample(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 				ok = tr.runs.sdf(p.x, p.y) >= channel + TrenchNet.RUNS_SURFACE_CLEAR
 			if ok and water != null and not water._sd.is_empty():
 				ok = water.edge_at(p) >= 1.2
-		mask._asked[k] = 2 if ok else 1
-		mask._px[k] = 255 if ok else 0
+		if _step == BuildMask.CELL_M:
+			mask._asked[k] = 2 if ok else 1
+		pixels[k] = 255 if ok else 0
 
 func _ground(tr: TrenchNet, radius: float, tool: int) -> void:
 	_obstacles(tr.game, radius, radius - TrenchNet.WAY_SHOULDER, radius, tool)

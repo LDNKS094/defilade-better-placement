@@ -135,7 +135,7 @@ func _begin(t: int, side: int) -> void:
 
 func _new_round(fresh: bool) -> void:
 	# Keep the published texture and its coordinates together across rescans.
-	if _detail != null and (fresh or not _scheduler.global_job(_tool)):
+	if fresh and _detail != null:
 		_detail = null
 		_mat.set_shader_parameter("bp_grid", Vector3.ZERO)
 	_visible_houses = null
@@ -416,7 +416,7 @@ func _publish_move() -> void:
 	RenderingServer.frame_pre_draw.disconnect(_publish_move)
 	if _walking or not _active:
 		return
-	if command._bf_range_fade and _visible_atlas != null and not _cells.is_empty():
+	if command._bf_range_fade and not _cells.is_empty() and (_visible_atlas != null or _sampling.local_edges(self)):
 		if _detail == null:
 			_detail = command._bf_placement._edge_view.new()
 		if not _detail.publish(self, _visible_atlas):

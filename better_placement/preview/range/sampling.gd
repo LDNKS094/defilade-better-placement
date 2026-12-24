@@ -40,6 +40,17 @@ func prepare(mask: BuildMask, box: Rect2i) -> void:
 	else:
 		_batch.sample(mask, _pending, area)
 
+func local_edges(mask) -> bool:
+	if mask._tool == Tool.TRENCH:
+		return TrenchBrush.is_line(mask._brush_kind)
+	return mask._tool in [Tool.BUNKER_FORT, Tool.MINE, Tool.CWALL, Tool.WIRE, Tool.TANKTRAP, Tool.HESCO]
+
+func sample_edges(mask, pending: PackedInt32Array, pixels: PackedByteArray, start: Vector2, width: int, box: Rect2i) -> void:
+	if mask._tool == Tool.BUNKER_FORT:
+		_large.fort_edges(mask, _batch, pending, pixels, start, width, box)
+	else:
+		_batch.sample_edges(mask, pending, pixels, start, width, box)
+
 func next() -> int:
 	if _index == _pending.size():
 		return -1

@@ -31,7 +31,9 @@ func reset() -> void:
 func publish(mask, atlas) -> bool:
 	if not waiting:
 		_build(mask, atlas)
-	if not _pending.is_empty():
+	if atlas == null:
+		_local_edges(mask)
+	elif not _pending.is_empty():
 		_sample(mask, atlas)
 		if not _pending.is_empty():
 			waiting = true
@@ -60,12 +62,12 @@ func _build(mask, atlas) -> void:
 	_pixels = crop.get_data()
 	var source: PackedByteArray = mask._px
 	var active: PackedByteArray = mask._cand
-	var stride: int = atlas.SIDE
+	var stride: int = atlas.SIDE if atlas != null else n
 	var end := box.end - Vector2i.ONE
 	for ty in range(box.position.y / stride, end.y / stride + 1):
 		for tx in range(box.position.x / stride, end.x / stride + 1):
 			var id := Vector2i(tx, ty)
-			var tile = atlas.edges.get(id)
+			var tile = atlas.edges.get(id) if atlas != null else null
 			var warm := tile is PackedByteArray
 			var lo := (id * stride).max(box.position)
 			var hi := (id * stride + Vector2i.ONE * stride).min(end)
@@ -89,6 +91,36 @@ func _build(mask, atlas) -> void:
 						_write(x, y, bits)
 					else:
 						_pending.append(k)
+
+# Only evaluate new midpoints along mixed cells. Keep one window of exact answers.
+func _local_edges(mask) -> void:
+	var pending := PackedInt32Array()
+	var n: int = mask._n
+	var lo := Vector2i.ONE * _width
+	var hi := Vector2i.ZERO
+	var first := _origin * 2
+	var offsets: Array = mask.command._bf_placement._edge_warm.OFFSETS
+	for cell in _pending:
+		var base := Vector2i(cell % n, cell / n) * 2
+		for off: Vector2i in offsets:
+			var point := base + off
+			if _used.has(point):
+				continue
+			var local := point - first
+			var index := local.y * _width + local.x
+			if _recent.has(point):
+				_pixels[index] = _recent[point]
+			else:
+				pending.append(index)
+				lo = lo.min(local)
+				hi = hi.max(local)
+			_used[point] = _pixels[index]
+	if not pending.is_empty():
+		var start: Vector2 = mask._origin + Vector2(first) + Vector2.ONE
+		mask._sampling.sample_edges(mask, pending, _pixels, start, _width, Rect2i(lo, hi - lo + Vector2i.ONE))
+		for k in pending:
+			_used[first + Vector2i(k % _width, k / _width)] = _pixels[k]
+	_pending.clear()
 
 func _write(x: int, y: int, bits: int) -> void:
 	var k := ((y - _origin.y) * _width + x - _origin.x) * 2

@@ -32,7 +32,9 @@ func publish_complete(b):
 			check(b._pass.visible and b._mat.get_shader_parameter("bp_grid") == grid, "detail dropped mid-update")
 			check(b._detail._texture.get_image().get_data() == previous, "partial edge upload")
 		check(RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing edge continuation")
-	var detailed = b._visible_atlas != null and b.command._bf_range_fade
+	var local = b._tool in [Tool.MINE, Tool.CWALL, Tool.WIRE, Tool.TANKTRAP, Tool.HESCO, Tool.BUNKER_FORT]
+	local = local or (b._tool == Tool.TRENCH and TrenchBrush.is_line(b._brush_kind))
+	var detailed = (b._visible_atlas != null or local) and b.command._bf_range_fade
 	check((b._mat.get_shader_parameter("bp_grid").z > 0.0) == detailed, "wrong detail binding")
 	if not detailed:
 		return
@@ -259,6 +261,18 @@ func resume_fob(c):
 	c.build_mode = false
 	b.tick(0.016)
 
+func check_distant_edit(b):
+	var grid = b._mat.get_shader_parameter("bp_grid")
+	var distant = g.arena.add_box(Vector3(-320, 0, -180), Vector3(3, 2, 3), null,
+			{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
+	for remove in [false, true]:
+		if remove:
+			g.arena.remove_box(distant)
+		b._key = b._key_now()
+		b._new_round(false)
+		check(b._pass.visible and grid.z > 0 and b._mat.get_shader_parameter("bp_grid") == grid, "distant edit dropped detail")
+		check(not RenderingServer.frame_pre_draw.is_connected(b._publish_move), "distant edit queued local redraw")
+
 func obstacle_removal(c):
 	var b = c.build_mask
 	c.build_mode = true
@@ -273,16 +287,7 @@ func obstacle_removal(c):
 	check_pit_preview(c, b)
 	publish_complete(b)
 	finish_mask(b)
-	var grid = b._mat.get_shader_parameter("bp_grid")
-	var distant = g.arena.add_box(Vector3(-320, 0, -180), Vector3(3, 2, 3), null,
-			{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
-	for remove in [false, true]:
-		if remove:
-			g.arena.remove_box(distant)
-		b._key = b._key_now()
-		b._new_round(false)
-		check(b._pass.visible and grid.z > 0 and b._mat.get_shader_parameter("bp_grid") == grid, "distant edit dropped detail")
-		check(not RenderingServer.frame_pre_draw.is_connected(b._publish_move), "distant edit queued local redraw")
+	check_distant_edit(b)
 	# Force a cold redraw without switching tools. Keep the published texture
 	# until both the samples and their placement on the map can change together.
 	b._detail.invalidate([], b._origin)
@@ -380,28 +385,42 @@ func check_batch(c, b):
 		g.arena.plan.batch_begin()
 	for k in b._sampling._pending:
 		var p = b._sampling._point(b, k)
-		var ok: bool
-		match c.tool:
-			Tool.TANKPIT, Tool.BUNKER_FORT:
-				ok = b._sampling.query(b, Vector3(p.x, 0, p.y))
-			Tool.HMG:
-				var at := Vector3(p.x, 0, p.y)
-				var site = tr.nest_lip(at, c.team)
-				var cell = tr.cell_of(at)
-				ok = (c._can_place(cell) and c._open_nest_ok(cell)) if site.is_empty() else site.ok
-			Tool.TRENCH:
-				var r := TrenchBrush.width_of(c._brush_kind) * 0.5 + 0.15
-				ok = maxf(absf(p.x), absf(p.y)) <= tr.half - TrenchBrush.EDGE and not tr.blocked_at(Vector3(p.x, 0, p.y), r)
-			Tool.WIRE:
-				ok = handler.check(PackedVector2Array([p]), c.team)[0] == 0
-			Tool.TANKTRAP:
-				ok = handler._ground_ok(p, PackedVector3Array(), 0, PackedByteArray())
-			Tool.HESCO:
-				ok = handler._ground_ok(p, 0.0, 0, {"spots": PackedVector3Array()})
-			_:
-				ok = c._bf_grid_clear(tr.cell_of(Vector3(p.x, 0, p.y)))
+		var ok = reference_sample(c, b, tr, handler, p)
 		if ok != (b._px[k] == 255) or b._asked[k] != (2 if ok else 1):
 			mismatches += 1
+	if b._detail != null and b._visible_atlas == null:
+		var view = b._detail
+		var points = view._recent.keys()
+		for i in range(0, points.size(), 31):
+			var point = points[i]
+			var p = b._origin + Vector2(point) + Vector2.ONE
+			var local = point - view._origin * 2
+			var pixel = view._pixels[local.y * view._width + local.x]
+			if (pixel == 255) != reference_sample(c, b, tr, handler, p):
+				mismatches += 1
 	if c.tool in b._ranges.LARGE:
 		g.arena.plan.batch_end()
 	check(mismatches == 0, "batch " + str(c.tool) + " mismatches " + str(mismatches))
+
+func reference_sample(c, b, tr, handler, p):
+	var ok: bool
+	match c.tool:
+		Tool.TANKPIT, Tool.BUNKER_FORT:
+			ok = b._sampling.query(b, Vector3(p.x, 0, p.y))
+		Tool.HMG:
+			var at := Vector3(p.x, 0, p.y)
+			var site = tr.nest_lip(at, c.team)
+			var cell = tr.cell_of(at)
+			ok = (c._can_place(cell) and c._open_nest_ok(cell)) if site.is_empty() else site.ok
+		Tool.TRENCH:
+			var r := TrenchBrush.width_of(c._brush_kind) * 0.5 + 0.15
+			ok = maxf(absf(p.x), absf(p.y)) <= tr.half - TrenchBrush.EDGE and not tr.blocked_at(Vector3(p.x, 0, p.y), r)
+		Tool.WIRE:
+			ok = handler.check(PackedVector2Array([p]), c.team)[0] == 0
+		Tool.TANKTRAP:
+			ok = handler._ground_ok(p, PackedVector3Array(), 0, PackedByteArray())
+		Tool.HESCO:
+			ok = handler._ground_ok(p, 0.0, 0, {"spots": PackedVector3Array()})
+		_:
+			ok = c._bf_grid_clear(tr.cell_of(Vector3(p.x, 0, p.y)))
+	return ok

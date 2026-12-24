@@ -74,11 +74,13 @@ func previews(c):
 			check_batch(c, b)
 			check(b._pass.visible and b._img.get_data() == b._px, "incomplete quick range")
 			if tool == Tool.WIRE:
+				check_distant_edit(b)
 				var previous = b._img.get_data()
 				b._cursor += Vector2(35, 0)
 				b._follow(b._disc())
 				check(not b._walking and b._img.get_data() == previous, "incomplete wire move")
 				publish_complete(b)
+				check_batch(c, b)
 				check(b._img.get_data() == b._px, "stale wire range")
 		if b._active and tool not in [Tool.FOB,Tool.FACTORY]:
 			check(b._mat.get_shader_parameter("bp_circle").z == 54.0 and b._discs[0].z == 62.0, "cursor radius " + str(tool))
@@ -115,6 +117,7 @@ func previews(c):
 	c.tool = Tool.TRENCH
 	b.tick(0.31)
 	check(not b._walking, "trench missed first frame")
+	publish_complete(b)
 	check_batch(c, b)
 	finish_mask(b)
 	steady_range(c, b)
