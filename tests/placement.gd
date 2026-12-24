@@ -323,5 +323,6 @@ func probe():
 		base_exits()
 		resume_fob(g.command)
 		obstacle_removal(g.command)
+		snapshot_edits(g.command)
 		planned_strokes(g.command)
 	return ", ".join(failures)

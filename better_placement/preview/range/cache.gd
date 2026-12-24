@@ -41,7 +41,8 @@ var stroke_bounds := {}
 var pit_regions := {}
 var _bases := {}
 var _box_rects: Array[Rect2] = []
-var _shape_changes := -1
+var _changed_boxes := {}
+var _occupied_key := -1
 var _force: int
 var _facility_gate: int
 var _works := {}
@@ -143,24 +144,46 @@ func _capture_terrain(g) -> void:
 			var pos: Vector3 = f.global_position
 			_bases[f.get_instance_id()] = [Vector2(pos.x, pos.z), f.team, f.built, f.hp > 0, f.global_transform, f.force]
 
+func _box_changed(index: int) -> void:
+	_changed_boxes[index] = true
+
 func _capture_boxes(arena: Arena) -> void:
-	var start := _box_rects.size() if arena.shape_changes == _shape_changes else 0
-	_shape_changes = arena.shape_changes
-	_box_rects = _box_rects.duplicate()
+	var start := _box_rects.size()
+	if not arena.is_connected(&"_bf_box_changed", _box_changed):
+		arena.connect(&"_bf_box_changed", _box_changed)
 	_box_rects.resize(arena.boxes.size())
-	for i in range(start, arena.boxes.size()):
-		var box: Dictionary = arena.boxes[i]
-		if box.dead:
-			_box_rects[i] = Rect2()
-		else:
-			var size := Vector2(box.size.x, box.size.z)
-			_box_rects[i] = Rect2(Vector2(box.center.x, box.center.z) - size * 0.5, size)
+	var dirty := {}
+	for index: int in _changed_boxes:
+		if index < start:
+			_update_box(arena, index, dirty)
+	_changed_boxes.clear()
+	for index in range(start, arena.boxes.size()):
+		_update_box(arena, index, dirty)
+	# A tool may be idle for many captures. Consume its changes only in changes().
+	for state: Array in states.values():
+		if state.size() > 4:
+			state[4].boxes.merge(dirty)
+
+func _update_box(arena: Arena, index: int, dirty: Dictionary) -> void:
+	var old := _box_rects[index]
+	var box: Dictionary = arena.boxes[index]
+	var rect := Rect2()
+	if not box.dead:
+		var size := Vector2(box.size.x, box.size.z)
+		rect = Rect2(Vector2(box.center.x, box.center.z) - size * 0.5, size)
+	_box_rects[index] = rect
+	if not states.is_empty():
+		if old != Rect2():
+			dirty[old] = true
+		if rect != Rect2():
+			dirty[rect] = true
 
 func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]) -> void:
 	var reach: float = after.reach
-	for cell in before.works:
-		if before.works[cell] != after.works.get(cell):
-			regions.append(Rect2(before.works[cell], Vector2.ZERO).grow(reach))
+	if not is_same(before.works, after.works):
+		for cell in before.works:
+			if before.works[cell] != after.works.get(cell):
+				regions.append(Rect2(before.works[cell], Vector2.ZERO).grow(reach))
 	for id in before.lines:
 		if before.lines[id] != after.lines.get(id):
 			regions.append(before.lines[id][0].grow(reach))
@@ -179,15 +202,30 @@ func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]
 		for id in before.bases:
 			if before.bases[id] != after.bases.get(id):
 				regions.append(Rect2(before.bases[id][0], Vector2.ZERO).grow(after.spacing))
-	if not is_same(before.boxes, after.boxes):
-		for i in before.boxes.size():
-			var rect: Rect2 = before.boxes[i]
-			if rect != Rect2() and (i >= after.boxes.size() or rect != after.boxes[i]):
-				regions.append(rect.grow(reach))
+	for rect: Rect2 in before.boxes:
+		regions.append(rect.grow(reach))
 
 # Arena retains dead boxes. Both removal and reshape increment shape_changes.
 func obstacle_key(arena: Arena) -> int:
 	return hash([arena.boxes.size(), arena.shape_changes])
+
+func _capture_works(tr: TrenchNet, nests: bool) -> void:
+	var stamp := hash([tr.works.keys(), tr.mines.keys(), tr.traps.keys(), tr.wire.keys(), tr.nests.keys() if nests else []])
+	if stamp == _occupied_key:
+		return
+	_occupied_key = stamp
+	_works = {}
+	for cell in tr.works:
+		var centre := tr.centre_of(cell)
+		_works[cell] = Vector2(centre.x, centre.z)
+	for occupied in [tr.mines, tr.traps, tr.wire]:
+		for cell in occupied:
+			var w := tr.centre_of(cell)
+			_works[Vector2(cell)] = Vector2(w.x, w.z)
+	if nests:
+		for cell in tr.nests:
+			var w := tr.centre_of(cell)
+			_works[Vector3(cell.x, 0, cell.y)] = Vector2(w.x, w.z)
 
 func capture(c: CommandLayer, tool := -1, background := false) -> void:
 	var _timing = c._bf_placement._measure(&"snapshot")
@@ -227,19 +265,10 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 		context.append(g.arena.way.segs.hash())
 	if tool in QUICK or (shared and MgNest.lip_on and tr.runs != null):
 		_brush = c._brush_kind if tool == Tool.TRENCH else -1
-		_works = {}
-		for cell in tr.works:
-			var centre := tr.centre_of(cell)
-			_works[cell] = Vector2(centre.x, centre.z)
-		for occupied in [tr.mines, tr.traps, tr.wire]:
-			for cell in occupied:
-				var w := tr.centre_of(cell)
-				_works[Vector2(cell)] = Vector2(w.x, w.z)
-		if shared or tool == Tool.HMG:
+		var nests := shared or tool == Tool.HMG
+		if nests:
 			_nest_key = hash([_team, MgNest.lip_on, tr.parapets, tr._parapet_works.keys()])
-			for cell in tr.nests:
-				var w := tr.centre_of(cell)
-				_works[Vector3(cell.x, 0, cell.y)] = Vector2(w.x, w.z)
+		_capture_works(tr, nests)
 		_lines = {}
 		for line in tr.lines.values():
 			if line.line.is_empty():
@@ -356,7 +385,7 @@ func key(tool: int) -> int:
 		spacing = maxf(spacing, Facility.NEAR_BASE + 1.0)
 	_pending.append({
 		"road_blocks": _road_blocks if tool == Tool.FOB else {},
-		"terrain": _terrain, "dug": _dug, "bases": _bases, "boxes": _box_rects,
+		"terrain": _terrain, "dug": _dug, "bases": _bases, "boxes": {},
 		"spacing": spacing, "reach": reach, "pits": pits, "works": works, "lines": lines,
 	})
 	return stamp

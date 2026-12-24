@@ -57,6 +57,14 @@ func probe():
 				return "Factory range missing after load"
 			if mask._angles.directions.size() != (64 if mode else 4):
 				return "Wrong factory coverage after load"
+			var cache = mask._ranges
+			var index = g.arena.add_box(Vector3(310, 0, 180), Vector3(3, 2, 3), null,
+					{"dress": false, "fixed": true, "slots": false, "body": false})
+			cache.capture(cmd, cmd.tool)
+			g.arena.remove_box(index)
+			cache.capture(cmd, cmd.tool)
+			if cache._box_rects[index] != Rect2():
+				return "Missed obstacle removal after load"
 			print("PROBE restored factory ", saved.at)
 			return ""
 		return "Factory missing after load"

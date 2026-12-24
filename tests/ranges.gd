@@ -455,3 +455,41 @@ func reference_sample(c, b, tr, handler, p):
 		_:
 			ok = c._bf_grid_clear(tr.cell_of(Vector3(p.x, 0, p.y)))
 	return ok
+
+func snapshot_edits(c):
+	var cache = bp._range_cache.new()
+	var fast := Vector2i(Tool.TANKPIT, c.team)
+	var idle := Vector2i(Tool.FOB, c.team)
+	cache.capture(c, Tool.FOB, true)
+	for slot in [fast, idle]:
+		cache.key(slot.x)
+		cache.changes(slot)
+	var a = g.arena
+	var id = a.add_box(Vector3(310, 0, 180), Vector3(3, 2, 3), null,
+			{"dress": false, "fixed": true, "slots": false, "body": false})
+	cache.capture(c, Tool.FOB, true)
+	cache.key(fast.x)
+	check(cache.changes(fast).size() == 1, "added box")
+	a.boxes[id].center.x -= 25.0
+	a._reshape(a.boxes[id])
+	cache.capture(c, Tool.FOB, true)
+	cache.key(fast.x)
+	check(cache.changes(fast).size() == 2, "reshaped box")
+	a.remove_box(id)
+	cache.capture(c, Tool.FOB, true)
+	cache.key(fast.x)
+	check(cache.changes(fast).size() == 1 and cache._box_rects[id] == Rect2(), "removed box")
+	cache.key(idle.x)
+	check(cache.changes(idle).size() == 2, "inactive tool lost changes")
+	cache.key(idle.x)
+	check(cache.changes(idle).is_empty(), "consumed changes repeated")
+	var mines = c.trench.mines
+	var cell := Vector2i(100, 100)
+	mines[cell] = {"team": c.team}
+	cache.capture(c, Tool.MINE)
+	var before = cache.key(Tool.MINE)
+	mines.erase(cell)
+	mines[cell + Vector2i.RIGHT] = {"team": c.team}
+	cache.capture(c, Tool.MINE)
+	check(before != cache.key(Tool.MINE), "equal-count move")
+	mines.erase(cell + Vector2i.RIGHT)

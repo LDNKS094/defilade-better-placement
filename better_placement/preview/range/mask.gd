@@ -77,6 +77,8 @@ var _ranges
 var _scheduler
 var _shared_tool := -1
 var _background := false
+var _idle_frame := -1
+var _range_us := 0
 var _sampling
 var _nest
 var _quick := false
@@ -255,6 +257,7 @@ func _stop_range() -> void:
 func tick(delta: float) -> void:
 	if _scheduler != null and _scheduler.closed:
 		return
+	var start := Time.get_ticks_usec()
 	var _timing = command._bf_placement._measure(&"range_tick")
 	if command._bf_placement._diagnostics != null:
 		command._bf_placement._diagnostics.placement(command)
@@ -287,6 +290,7 @@ func tick(delta: float) -> void:
 	if schedule:
 		_shared_tool = -1
 		_scheduler.schedule(command)
+	_spent(start)
 
 func _bf_locate() -> bool:
 	var c: CommandLayer = command
@@ -492,20 +496,46 @@ func _key_now() -> int:
 	var key := super._key_now()
 	return hash([key, _brush_kind if _cursor.is_finite() else -1, game.trench.works.size(), _ranges.obstacle_key(game.arena)])
 
+func _spent(start: int) -> void:
+	var frame := Engine.get_process_frames()
+	if frame != _idle_frame:
+		_idle_frame = frame
+		_range_us = 0
+	_range_us += Time.get_ticks_usec() - start
+
+func _background_due() -> bool:
+	if _background or _scheduler == null or game.get_tree().paused:
+		return false
+	if command.build_mode and _idle_frame == Engine.get_process_frames() and _range_us >= IDLE_US:
+		return false
+	return _scheduler.tool >= 0 or _nest.pending()
+
 func due() -> bool:
 	if _scheduler != null and _scheduler.closed:
 		return false
-	return super.due() or (not _background and _scheduler != null and (_scheduler.tool >= 0 or _nest.pending()) and not game.get_tree().paused)
+	return super.due() or _background_due()
 
 func idle_step(paused := false) -> bool:
 	if _scheduler != null and _scheduler.closed:
 		return false
 	var _timing = command._bf_placement._measure(&"range_idle")
 	if not super.due():
-		if not _background and not paused and _nest.pending() and not game._idle_spent():
+		if paused or not _background_due() or game._idle_spent():
+			return false
+		# One spare slice while building. Foreground work always has priority.
+		if command.build_mode:
+			_idle_frame = Engine.get_process_frames()
+			_range_us = IDLE_US
+		if _nest.pending():
 			_nest.warm(command)
 			return true
-		return not paused and _scheduler.tool >= 0 and _scheduler.step(command)
+		return _scheduler.step(command)
+	var start := Time.get_ticks_usec()
+	var worked := _foreground_step(paused)
+	_spent(start)
+	return worked
+
+func _foreground_step(paused: bool) -> bool:
 	if not _background and command._bf_placement._diagnostics != null:
 		command._bf_placement._diagnostics.range_step()
 	if _tool == Tool.FOB and _visible_atlas != null:

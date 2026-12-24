@@ -101,6 +101,9 @@ func _on_layer_added(node: Node) -> void:
 			return
 		_attach_command(node)
 		_api.get_game().set_meta(_restore.MODE, node.get("_bf_free_rotation"))
+	elif node is Arena and not node.has_signal("_bf_box_changed"):
+		if _single_process_game() and _api.get_setting("placement_range", true):
+			_extensions.attach_script(node, "preview/range/obstacles.gd")
 	elif node is TankPit or node is Vehicle:
 		_restore.unit.call_deferred(node)
 	elif (node is Facility or node is Fob) and node.get_parent() is SupplyNet:

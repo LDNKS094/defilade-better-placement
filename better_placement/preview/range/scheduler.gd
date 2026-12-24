@@ -218,8 +218,9 @@ func step(c: CommandLayer) -> bool:
 	if c.get_tree().paused or c.game._idle_spent():
 		return false
 	if not started:
+		var start := Time.get_ticks_usec()
 		_start_job(c)
-		if c.game._idle_spent():
+		if c.game._idle_spent() or (c.build_mode and Time.get_ticks_usec() - start >= BuildMask.IDLE_US):
 			return true
 	if _job != null:
 		if not _job.step(_front if _visible_job else _mask):
