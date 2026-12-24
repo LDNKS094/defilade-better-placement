@@ -60,6 +60,64 @@ func background(tool: int) -> void:
 func samples(count: int) -> void:
 	_context.new_samples = _context.get("new_samples", 0) + count
 
+# Range work may span hundreds of ordinary frames without triggering a spike.
+var _versions := {}
+var _waiting := {}
+
+func _event(data: Dictionary) -> void:
+	if not _context.has("range_events"):
+		_context.range_events = []
+	_context.range_events.append(data)
+
+func round_started(mask, fresh: bool, reuse: bool, local: bool, changes: Array[Rect2]) -> void:
+	var cache = mask._ranges
+	var slot := Vector2i(mask._tool, mask._team)
+	var state: Array = cache.states[slot]
+	var parts := {"rules": state[0], "geometry": cache._geometry, "boxes": cache._obstacles,
+			"facilities": hash(state[1]), "links": hash(state[2]), "posts": hash(state[3])}
+	if mask._tool == CommandLayer.Tool.OUTPOST:
+		parts.rules = cache.selected
+		parts.world = cache._world
+	if state.size() > 4:
+		for k in ["lines", "works", "road_blocks", "pits"]:
+			parts[k] = hash(state[4][k])
+	var changed := []
+	var previous: Dictionary = _versions.get(slot, {})
+	for k in parts:
+		if previous.has(k) and previous[k] != parts[k]:
+			changed.append(k)
+	_versions[slot] = parts
+	var mode := "reuse" if reuse else "full"
+	var area := 0.0
+	if not reuse and local:
+		mode = "local"
+		for rect in changes:
+			area += rect.get_area()
+	_event({"kind":"round", "tool":CommandLayer.Tool.find_key(mask._tool), "background":mask._background,
+			"fresh":fresh, "mode":mode, "changed":changed, "rects":changes.size(), "sum_m2":roundi(area)})
+
+func pending(mask, move: bool) -> void:
+	if _waiting.is_empty():
+		_waiting = {"tool":CommandLayer.Tool.find_key(mask._tool), "start":Time.get_ticks_usec(),
+				"moves":0, "restarts":0, "steps":0}
+	elif move:
+		_waiting.moves += 1
+	else:
+		_waiting.restarts += 1
+
+func range_step() -> void:
+	if not _waiting.is_empty():
+		_waiting.steps += 1
+
+func resolved(published: bool) -> void:
+	if _waiting.is_empty():
+		return
+	_waiting.wait_us = Time.get_ticks_usec() - _waiting.start
+	_waiting.kind = "published" if published else "cancelled"
+	if _waiting.wait_us >= FRAME_US or _waiting.restarts or not published:
+		_event(_waiting)
+	_waiting = {}
+
 func _ready() -> void:
 	layer = 110
 	_hud_format = get_parent()._locale.text(get_parent()._locale.PERF_HUD)
@@ -102,17 +160,18 @@ func _frame() -> void:
 	var spike := interval >= FRAME_US or total >= PATH_US
 	var row := {"frame": Engine.get_process_frames(), "time": now, "frame_us": interval,
 			"bp_us": total, "paths": _costs, "context": _context, "spike": spike, "monitor_us": _overhead}
-	if spike:
+	var event := _context.has("range_events")
+	if spike or event:
 		row.clock = Time.get_time_string_from_system()
 	_costs = {}
 	_context = {}
-	if spike or _tail > 0:
+	if spike or event or _tail > 0:
 		for previous in _history:
 			_file.store_line(JSON.stringify(previous))
 		_history.clear()
 		_file.store_line(JSON.stringify(row))
-		_tail = AFTER if spike else _tail - 1
-		if _tail == 0 or now >= _next_flush:
+		_tail = AFTER if spike else maxi(0, _tail - 1)
+		if (_tail == 0 and not event) or now >= _next_flush:
 			_file.flush()
 			_next_flush = now + 1000000
 	else:

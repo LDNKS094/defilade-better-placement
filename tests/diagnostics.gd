@@ -21,6 +21,7 @@ func probe():
 	c.tool = CommandLayer.Tool.WIRE
 	var b = c.build_mask
 	b.tick(0.31)
+	OS.delay_usec(42000)
 	b._cursor = Vector2.ZERO
 	b._move_region(b._sample_disc(b._disc()))
 	b._publish_move()
@@ -60,6 +61,11 @@ func probe():
 		for key in ["range_tick", "range_samples", "edge", "range_upload"]:
 			if not row.paths.has(key):
 				return "Missing timing " + key
+		var kinds = []
+		for event in row.context.get("range_events", []):
+			kinds.append(event.kind)
+		if not "round" in kinds or not "published" in kinds:
+			return "Missing range events " + str(row.context)
 		print("PROBE event ", rows[i])
 		return ""
 	return "No spike logged"

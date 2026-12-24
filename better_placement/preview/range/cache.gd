@@ -19,9 +19,11 @@ var links := {}
 var selected := 0
 var _pending: Array
 var _world: int
+var _gates: int
 var _geometry: int
 var _facilities := {}
 var _posts := {}
+var _has_ruin := false
 var _obstacles: int
 var stake_free: bool
 var at_cap: bool
@@ -199,7 +201,8 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 	_main = HescoFob.main_now() or net.hq_due_now(_team)
 	# Ignore unrelated work orders such as mines. Track dug geometry itself.
 	_force = net.ally_force(_team)
-	var context := [_team, tr.cells.keys(), tr.carves, tr.holes, _force, net.gates.hash()]
+	_gates = net.gates.hash()
+	var context := [_team, tr.cells.keys(), tr.carves, tr.holes, _force, _gates]
 	for stroke in tr.strokes.values():
 		context.append_array([stroke.id, stroke.dug])
 	var fallen := []
@@ -279,10 +282,12 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 			if hills:
 				_road_blocks[rect.grow(SupplyNet.BASE_CLEAR)] = true
 	_posts = {}
+	_has_ruin = false
 	for f in net.posts:
 		if is_instance_valid(f):
-			_posts[f.get_instance_id()] = [f.global_transform, f.team, f.built, f.hp > 0,
-				f.outpost != null and f.outpost.ruin]
+			var ruin: bool = f.outpost != null and f.outpost.ruin
+			_has_ruin = _has_ruin or ruin
+			_posts[f.get_instance_id()] = [f.global_transform, f.team, f.built, f.hp > 0, ruin]
 	if shared or tool == Tool.OUTPOST:
 		_collect_links(c)
 
@@ -314,24 +319,30 @@ func reachable(at: Vector3) -> bool:
 	return false
 
 func key(tool: int) -> int:
-	if tool == Tool.OUTPOST:
-		# The native link search can depend on the entire route to a parent.
+	var auto_link := tool == Tool.OUTPOST and selected == 0 and not _has_ruin
+	if tool == Tool.OUTPOST and not auto_link:
 		_pending = [hash([_world, _obstacles, selected]), _facilities, links, _posts]
 		return hash(_pending)
 	var context := [_force]
+	if auto_link:
+		context.append(_gates)
 	if tool in [Tool.HELIPAD, Tool.SILO, Tool.DOCKS]:
 		context.append(_facility_gate)
 	if tool == Tool.FOB:
 		context.append_array([stake_free, at_cap, _main, _spacing])
 	elif tool in QUICK:
 		context.append(_nest_key if tool == Tool.HMG else _brush)
-	_pending = [hash(context), _facilities, {}, _posts]
+	_pending = [hash(context), _facilities, links if auto_link else {}, _posts]
 	var pits := pit_regions if tool == Tool.TANKPIT else {}
 	var works := _works if tool in QUICK else {}
 	var lines := _lines if tool in QUICK else {}
-	var stamp := hash([_pending, _geometry, _obstacles, pits, works, lines, _road_blocks if tool == Tool.FOB else null])
+	var stamp := hash([_pending, _world if auto_link else _geometry, _obstacles, pits, works, lines, _road_blocks if tool == Tool.FOB else null])
 	var reach := _reach
-	if tool == Tool.BUNKER_FORT:
+	if auto_link:
+		# A changed obstacle can affect the route all the way back to the parent.
+		var entrance := maxf(OutpostPlan.REACH, maxf(Fob.door_off(true), Fob.door_off(false)))
+		reach = OutpostLink.MAX_M + entrance + OutpostLink.WINDOW + OutpostLink.CELL + Outpost.RUIN_SNAP
+	elif tool == Tool.BUNKER_FORT:
 		reach = FobBunker.REACH + 0.4 + maxf(TrenchNet.CELL, SupplyNet.ROAD_CLEAR)
 	elif tool == Tool.FOB:
 		reach = maxf(Fob.foot_half(_main) * sqrt(2.0) + SupplyNet.ROAD_CLEAR, Fob.door_off(_main) + SupplyNet.BASE_CLEAR)
@@ -339,7 +350,9 @@ func key(tool: int) -> int:
 		var pad: float = Facility.PAD[CommandLayer.TOOL_FACILITY[tool]]
 		reach = maxf(pad + SupplyNet.ROAD_CLEAR, Facility.exit_lane(Vector3.ZERO).end.length() + 3.0)
 	var spacing := maxf(_spacing, reach * 2) if tool == Tool.FOB else reach * 2
-	if CommandLayer.TOOL_FACILITY[tool] >= 0:
+	if auto_link:
+		spacing = reach
+	elif CommandLayer.TOOL_FACILITY[tool] >= 0:
 		spacing = maxf(spacing, Facility.NEAR_BASE + 1.0)
 	_pending.append({
 		"road_blocks": _road_blocks if tool == Tool.FOB else {},
@@ -354,7 +367,7 @@ func changes(slot: Vector2i) -> Array[Rect2]:
 	states[slot] = _pending
 	var regions: Array[Rect2] = []
 	var hills := {}
-	if old.is_empty() or old[0] != _pending[0]:
+	if old.size() != _pending.size() or old[0] != _pending[0]:
 		return regions
 	for pair in [[old, _pending], [_pending, old]]:
 		if _pending.size() > 4:
@@ -377,6 +390,17 @@ func changes(slot: Vector2i) -> Array[Rect2]:
 				regions.append(Rect2(Vector2(pos.x, pos.z), Vector2.ZERO).grow(OutpostLink.ENEMY_M + Outpost.RUIN_SNAP))
 	for bounds in hills:
 		regions.append(bounds)
+	if slot.x == Tool.OUTPOST and regions.size() > 1:
+		# Adjacent trench cells often cover almost the same search window.
+		var compact: Array[Rect2] = []
+		for rect in regions:
+			if not compact.is_empty() and compact[-1].intersects(rect):
+				var combined := compact[-1].merge(rect)
+				if combined.get_area() <= compact[-1].get_area() + rect.get_area():
+					compact[-1] = combined
+					continue
+			compact.append(rect)
+		return compact
 	return regions
 
 # A closed ramp can cut off the far end of its terrace. Match the flood

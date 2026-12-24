@@ -117,6 +117,8 @@ void fragment() {""")
 func _save_answers() -> void:
 	if not _background:
 		_scheduler.release_visible()
+		if command._bf_placement._diagnostics != null:
+			command._bf_placement._diagnostics.resolved(false)
 	_ranges.save(Vector2i(_tool, _team), _key, _asked)
 
 func _begin(t: int, side: int) -> void:
@@ -163,10 +165,13 @@ func _new_round(fresh: bool) -> void:
 	if _tool == Tool.FOB:
 		command._bf_placement._atlas.mark_spacing(self)
 	var local := not changes.is_empty() and (not fresh or not saved.is_empty())
+	var monitor = command._bf_placement._diagnostics
+	if monitor != null and _managed(_tool):
+		monitor.round_started(self, fresh, reuse, local, changes)
 	if _detail != null:
 		_detail.invalidate(changes if local else [], _origin)
 	var current: PackedByteArray = saved[1] if fresh and not saved.is_empty() else _asked
-	if local and not fresh and CommandLayer.TOOL_FACILITY[_tool] < 0 and _tool != Tool.OUTPOST:
+	if local and not fresh and CommandLayer.TOOL_FACILITY[_tool] < 0 and (_tool != Tool.OUTPOST or _cursor.is_finite()):
 		if not _clear_regions(changes):
 			return
 		_restart_walk()
@@ -179,6 +184,8 @@ func _new_round(fresh: bool) -> void:
 			_clear_regions(changes)
 	if _detail != null:
 		_detail.reset()
+	if monitor != null and not _background:
+		monitor.pending(self, false)
 	_restore_pixels(_cells)
 
 func _clear_regions(regions: Array[Rect2]) -> bool:
@@ -402,6 +409,8 @@ func _cover_pointer() -> void:
 		_follow(Vector3(at.x, at.y, PTR_R))
 
 func _move_region(disc: Vector3) -> void:
+	if command._bf_placement._diagnostics != null:
+		command._bf_placement._diagnostics.pending(self, true)
 	if _detail != null:
 		_detail.reset()
 	var old := _cells[0] if not _cells.is_empty() else Rect2i()
@@ -433,7 +442,7 @@ func _publish_move() -> void:
 		_published = Vector2(_discs[0].x, _discs[0].y)
 		if command._bf_range_fade:
 			_mat.set_shader_parameter("bp_circle", _disc() if _cursor.is_finite() else _next_circle)
-	super._upload()
+	_publish_range()
 	super._push_bounds()
 	_push_fade()
 
@@ -461,8 +470,13 @@ func _upload() -> void:
 		if not RenderingServer.frame_pre_draw.is_connected(_publish_move):
 			RenderingServer.frame_pre_draw.connect(_publish_move)
 		return
-	super._upload()
+	_publish_range()
 	_push_fade()
+
+func _publish_range() -> void:
+	super._upload()
+	if command._bf_placement._diagnostics != null:
+		command._bf_placement._diagnostics.resolved(true)
 
 func _managed(t: int) -> bool:
 	return t in _ranges.FOLLOW or t in _ranges.QUICK or t in _ranges.LARGE or CommandLayer.TOOL_FACILITY[t] >= 0
@@ -492,6 +506,8 @@ func idle_step(paused := false) -> bool:
 			_nest.warm(command)
 			return true
 		return not paused and _scheduler.tool >= 0 and _scheduler.step(command)
+	if not _background and command._bf_placement._diagnostics != null:
+		command._bf_placement._diagnostics.range_step()
 	if _tool == Tool.FOB and _visible_atlas != null:
 		_visible_atlas.collect_visible(self)
 	if _tool != Tool.FACTORY and not _cursor.is_finite():

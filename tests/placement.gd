@@ -253,6 +253,40 @@ func compare_facility_samples(c):
 	c.build_mode = false
 	b.tick(0.016)
 
+func check_link_edits(b, near):
+	# Real cells near a valid parent. Compare retained answers to a cold query.
+	b._cursor = Vector2(near.x, near.z)
+	b._move_region(b._sample_disc(b._disc()))
+	var points := {}
+	for box in b._cells:
+		for y in range(box.position.y, box.end.y, 4):
+			for x in range(box.position.x, box.end.x, 4):
+				var i = y * b._n + x
+				if not b._cand[i]:
+					continue
+				var p = b._origin + (Vector2(x, y) + Vector2.ONE * 0.5) * b.CELL_M
+				points[i] = Vector3(p.x, 0, p.y)
+				b._asked[i] = 2 if b._sampling.query(b, points[i]) else 1
+	check(not points.is_empty(), "empty link sample")
+	for point in [Vector3(320, 0, 180), near]:
+		var id = g.arena.add_box(point, Vector3(5, 2, 5), null,
+				{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
+		for remove in [false, true]:
+			if remove:
+				g.arena.remove_box(id)
+			b._key = b._key_now()
+			b._new_round(false)
+			var cleared = 0
+			for i in points:
+				var expected = 2 if b._sampling.query(b, points[i]) else 1
+				if not b._asked[i]:
+					cleared += 1
+				elif b._asked[i] != expected:
+					check(false, "stale link after obstacle edit")
+					return
+				b._asked[i] = expected
+			check((cleared > 0) == (point == near), "wrong link invalidation window")
+
 func outpost_range(c, f):
 	var b = c.build_mask
 	c.build_mode = true
@@ -260,6 +294,7 @@ func outpost_range(c, f):
 	b.tick(0.31)
 	var near = f.global_position + Vector3(0, 0, -60)
 	check(b._ranges.reachable(near), "missing outpost parent")
+	check_link_edits(b, near)
 	c._op_base = f
 	b.tick(0.016)
 	check(b._ranges.selected == f.get_instance_id(), "manual parent selection")
