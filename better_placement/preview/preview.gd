@@ -50,7 +50,28 @@ func _bf_line_preview():
 		_ghost.add_child(_bf_lines)
 	return _bf_lines
 
+var _bf_brush_at := Vector3.INF
+var _bf_brush_wait := 0.0
+
+func _brush_tick(delta: float) -> void:
+	if not _bf_placing() or old_brush_pace or (tool != Tool.TRENCH and tool not in LINE_TOOLS):
+		super._brush_tick(delta)
+		return
+	# Keep the native redraw cadence at rest and its work budget on long strokes.
+	var at := _ground_under_mouse()
+	_bf_brush_wait = maxf(0.0, _bf_brush_wait - delta) if _dragging else 0.0
+	if at != _bf_brush_at and _bf_brush_wait <= 0.0:
+		_brush_t = 0.0
+	var redraw := _dragging and _brush_t <= delta
+	var start := Time.get_ticks_usec() if redraw else 0
+	super._brush_tick(delta)
+	if redraw:
+		_bf_brush_at = at
+		_bf_brush_wait = float(Time.get_ticks_usec() - start) * 0.000001 * BRUSH_SHARE
+
 func _ghost_brush(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray) -> void:
+	if not _dragging:
+		_bf_brush_at = _ground_under_mouse()
 	_bf_tint_trench = tool == Tool.TRENCH and _bf_preview_active()
 	super._ghost_brush(v, n, cl)
 	# The idle cursor is a box, not a stroke segment. Leave snap markers untouched.
