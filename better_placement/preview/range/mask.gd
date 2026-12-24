@@ -5,6 +5,23 @@ const RADIUS_M := 54.0
 const BUFFER_M := 8.0
 const RECENTER_M := 4.0
 
+# Fold four weights per axis into two linear reads. At a cell centre the
+# middle weight is 3/4, so even an isolated answer stays above 1/2 in 2D.
+const FILTER := """
+float bp_mask_at(vec2 uv) {
+	vec2 f = fract(uv / texel - 0.5);
+	vec2 l = (1.0 - f) * (1.0 - f);
+	vec2 r = f * f;
+	l = l * l * 0.125;
+	r = r * r * 0.125;
+	vec2 w = f + l - r;
+	vec2 lo = uv - (f + l / (1.0 - w)) * texel;
+	vec2 hi = uv + (1.0 - f + r / w) * texel;
+	return mix(mix(texture(mask, lo).r, texture(mask, vec2(hi.x, lo.y)).r, w.x),
+			mix(texture(mask, vec2(lo.x, hi.y)).r, texture(mask, hi).r, w.x), w.y);
+}
+"""
+
 # Installed on CommandLayer only for matches with cursor ranges.
 const COMMAND_RANGE := """
 var _bf_sampling: BuildMask
@@ -56,11 +73,10 @@ func _alloc() -> void:
 		return
 	var material := _mat as ShaderMaterial
 	var shader := Shader.new()
-	var code := material.shader.code.replace("void fragment() {", """uniform vec3 bp_circle = vec3(0.0);
+	var code := material.shader.code.replace("void fragment() {", FILTER + """uniform vec3 bp_circle = vec3(0.0);
 uniform float bp_feather = 20.0;
 void fragment() {""")
-	# Avoid a flat 50% mask across narrow gaps, which lights up the whole gap.
-	code = code.replace("vec2 o = vec2(0.5 * texel);", "vec2 o = vec2(0.375 * texel);")
+	code = code.replace("float m = mask_at(uv);", "float m = bp_mask_at(uv);")
 	shader.code = code.replace("ALBEDO = tint;", """ALBEDO = tint;
 	if (bp_circle.z > 0.0) {
 		float remaining = bp_circle.z - distance(world.xz, bp_circle.xy);

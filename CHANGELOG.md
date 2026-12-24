@@ -4,6 +4,7 @@
 
 - Placement ranges now appear in full, without filling in as you move the cursor.
 - Trench and line previews now follow cursor movement more smoothly.
+- Smoothed placement range edges while preserving isolated placement points with edge fading enabled.
 - Reduced repeated drawing of building previews and camouflage net hints.
 - Improved range preview performance, especially on maps with many planned trenches.
 - Fixed stale placement ranges after construction and demolition.

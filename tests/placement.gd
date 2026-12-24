@@ -54,6 +54,7 @@ func previews(c):
 	c.build_mode = true
 	var b = c.build_mask
 	check(b.has_method("_bf_locate"), "mask layer")
+	check(b._mat.shader.code.contains("float m = bp_mask_at(uv);"), "range filter missing")
 	check(g.supply.has_method("_bf_near_gate"), "road layer")
 	check(g.map.has_method("_bf_solid"), "navigation layer")
 	if not c.has_method("_bf_clear_models"): return

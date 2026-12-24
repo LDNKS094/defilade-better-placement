@@ -35,4 +35,43 @@ func probe():
 			return "Cursor did not resume"
 		print("PROBE native edge ", tool, " cells ", native._cand.count(255))
 	native.free()
+	c.build_mode = false
+	return await check_filter(b)
+
+# Exercise every 2x2 pattern with a blank border. Odd scale places pixel centres
+# exactly over sample centres, including isolated islands and one-cell gaps.
+func check_filter(b):
+	var shader := Shader.new()
+	shader.code = """shader_type canvas_item;
+uniform sampler2D mask : filter_linear, repeat_disable;
+uniform float texel;
+""" + b.FILTER + """
+void fragment() { COLOR = vec4(vec3(bp_mask_at(UV)), 1.0); }
+"""
+	var viewport := SubViewport.new()
+	viewport.size = Vector2i(144, 144)
+	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	add_child(viewport)
+	var quad := ColorRect.new()
+	quad.size = Vector2(viewport.size)
+	var material := ShaderMaterial.new()
+	material.shader = shader
+	quad.material = material
+	viewport.add_child(quad)
+	var source := Image.create_empty(16, 16, false, Image.FORMAT_R8)
+	for pattern in 16:
+		var origin := Vector2i(pattern % 4, pattern / 4) * 4 + Vector2i.ONE
+		for i in 4:
+			if pattern & (1 << i):
+				source.set_pixelv(origin + Vector2i(i % 2, i / 2), Color.WHITE)
+	material.set_shader_parameter("mask", ImageTexture.create_from_image(source))
+	material.set_shader_parameter("texel", 1.0 / 16)
+	await wait_frames(4)
+	var image := viewport.get_texture().get_image()
+	viewport.queue_free()
+	for y in 16:
+		for x in 16:
+			var value := image.get_pixel(x * 9 + 4, y * 9 + 4).r
+			if (value >= 0.5) != (source.get_pixel(x, y).r >= 0.5):
+				return "Filter changed sample %d,%d" % [x, y]
 	return ""
