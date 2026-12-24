@@ -21,8 +21,8 @@ float bp_filter(sampler2D field, vec2 uv, float step_size, bool detail) {
 	return mix(mix(texture(field, lo).r, texture(field, vec2(hi.x, lo.y)).r, w.x),
 			mix(texture(field, vec2(lo.x, hi.y)).r, texture(field, hi).r, w.x), w.y);
 }
-// Average a 3x3 neighbourhood of cubic B-spline samples along broad edges.
-// Opposite sides of a narrow strip cancel, leaving the centre profile intact.
+// Keep a minimum 3x3 average even where opposing edges cancel,
+// so single-cell tips taper off instead of forming bright spurs.
 float bp_smooth_edge(vec2 p, float pixel) {
 	float center = bp_filter(bp_detail, p, pixel, true);
 	if (center <= 0.0 || center >= 1.0) { return center; }
@@ -38,11 +38,10 @@ float bp_smooth_edge(vec2 p, float pixel) {
 		}
 	}
 	gradient /= 3.0;
-	float blend = smoothstep(0.0, 0.25, dot(gradient, gradient));
-	// Restore contrast across thin diagonal strips where both sides cancel.
-	float thin = 1.0 - blend;
-	return clamp(mix(center, sum / 9.0, blend - 0.4 * thin * thin), 0.0, 1.0);
-}float bp_mask_at(vec2 uv) {
+	float blend = smoothstep(0.0, 0.5, dot(gradient, gradient));
+	return mix(center, sum / 9.0, mix(0.55, 1.0, blend));
+}
+float bp_mask_at(vec2 uv) {
 	if (bp_grid.z == 0.0) { return bp_filter(mask, uv, texel, false); }
 	vec2 p = ((uv / texel - bp_grid.xy) * 2.0 - 0.5) / bp_grid.z;
 	if (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, vec2(1.0)))) { return 0.0; }
