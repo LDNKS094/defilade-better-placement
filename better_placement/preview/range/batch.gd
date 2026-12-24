@@ -247,6 +247,7 @@ func sample_edges(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByte
 
 func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, stride: int, offset: Vector2i) -> void:
 	var tr: TrenchNet = mask.game.trench
+	var _timing = mask.command._bf_placement._measure(&"line_ground" if _step == BuildMask.CELL_M else &"line_edge")
 	var brush := mask._tool == Tool.TRENCH
 	var hesco := mask._tool == Tool.HESCO
 	var trap := mask._tool == Tool.TANKTRAP

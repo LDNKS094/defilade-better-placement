@@ -1,0 +1,137 @@
+extends CanvasLayer
+
+# Main-thread wall time, including native calls made inside each measured path.
+const LOG_PATH := "user://better_placement_perf.jsonl"
+const FRAME_US := 40000
+const PATH_US := 8000
+const BEFORE := 4
+const AFTER := 3
+const WINDOW_US := 3000000
+
+var _label := Label.new()
+var _file: FileAccess
+var _last := 0
+var _next_hud := 0
+var _next_flush := 0
+var _costs := {}
+var _children: Array[int] = []
+var _context := {}
+var _history := []
+var _peaks := []
+var _tail := 0
+var _overhead := 0
+var _hud_format: String
+
+# Use one scope per function. Locals in the same function can be freed in
+# declaration order. Separate function returns unwind in nesting order.
+# The stack holds durations only, never a reference back to the scope.
+class Scope extends RefCounted:
+	var owner: Node
+	var key: StringName
+	var start: int
+
+	func _init(monitor: Node, category: StringName) -> void:
+		owner = monitor
+		key = category
+		start = Time.get_ticks_usec()
+
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_PREDELETE:
+			owner.finish(key, Time.get_ticks_usec() - start)
+
+func measure(category: StringName) -> Scope:
+	_children.append(0)
+	return Scope.new(self, category)
+
+func finish(category: StringName, elapsed: int) -> void:
+	var exclusive: int = elapsed - _children.pop_back()
+	_costs[category] = _costs.get(category, 0) + exclusive
+	if not _children.is_empty():
+		_children[-1] += elapsed
+
+func placement(c: CommandLayer) -> void:
+	if c.build_mode:
+		_context.tool = CommandLayer.Tool.find_key(c.tool)
+		_context.drag = c._dragging
+
+func background(tool: int) -> void:
+	_context.background = CommandLayer.Tool.find_key(tool)
+
+func samples(count: int) -> void:
+	_context.new_samples = _context.get("new_samples", 0) + count
+
+func _ready() -> void:
+	layer = 110
+	_hud_format = get_parent()._locale.text(get_parent()._locale.PERF_HUD)
+	_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_label.position = Vector2(16, 100)
+	_label.add_theme_font_size_override("font_size", 15)
+	_label.add_theme_color_override("font_outline_color", Color.BLACK)
+	_label.add_theme_constant_override("outline_size", 5)
+	_label.text = "Better Placement"
+	add_child(_label)
+	_file = FileAccess.open(LOG_PATH, FileAccess.READ_WRITE if FileAccess.file_exists(LOG_PATH) else FileAccess.WRITE)
+	if _file == null:
+		push_error("Better Placement cannot open %s (%s)" % [LOG_PATH, FileAccess.get_open_error()])
+		return
+	_file.seek_end()
+	_file.store_line(JSON.stringify({"session": Time.get_datetime_string_from_system(), "units": "us",
+			"frame_threshold": FRAME_US, "path_threshold": PATH_US, "before": BEFORE, "after": AFTER}))
+	_file.flush()
+	_last = Time.get_ticks_usec()
+	RenderingServer.frame_post_draw.connect(_frame)
+
+func _exit_tree() -> void:
+	if RenderingServer.frame_post_draw.is_connected(_frame):
+		RenderingServer.frame_post_draw.disconnect(_frame)
+	if _file != null:
+		_file.close()
+
+func _frame() -> void:
+	var now := Time.get_ticks_usec()
+	var interval := now - _last
+	_last = now
+	var total := 0
+	var hottest := ""
+	var longest := 0
+	for key in _costs:
+		total += _costs[key]
+		if _costs[key] > longest:
+			longest = _costs[key]
+			hottest = key
+	var spike := interval >= FRAME_US or total >= PATH_US
+	var row := {"frame": Engine.get_process_frames(), "time": now, "frame_us": interval,
+			"bp_us": total, "paths": _costs, "context": _context, "spike": spike, "monitor_us": _overhead}
+	if spike:
+		row.clock = Time.get_time_string_from_system()
+	_costs = {}
+	_context = {}
+	if spike or _tail > 0:
+		for previous in _history:
+			_file.store_line(JSON.stringify(previous))
+		_history.clear()
+		_file.store_line(JSON.stringify(row))
+		_tail = AFTER if spike else _tail - 1
+		if _tail == 0 or now >= _next_flush:
+			_file.flush()
+			_next_flush = now + 1000000
+	else:
+		_history.append(row)
+		if _history.size() > BEFORE:
+			_history.pop_front()
+	_peaks.append([now, interval, total, hottest])
+	while not _peaks.is_empty() and now - _peaks[0][0] > WINDOW_US:
+		_peaks.pop_front()
+	if now >= _next_hud:
+		_next_hud = now + 200000
+		var peak_frame := 0
+		var peak_bp := 0
+		var hotspot := "-"
+		for sample: Array in _peaks:
+			peak_frame = maxi(peak_frame, sample[1])
+			if sample[2] > peak_bp:
+				peak_bp = sample[2]
+				hotspot = sample[3]
+		_label.text = _hud_format % [
+				Engine.get_frames_per_second(), interval / 1000.0, total / 1000.0, peak_frame / 1000.0, peak_bp / 1000.0, hotspot]
+	_overhead = Time.get_ticks_usec() - now

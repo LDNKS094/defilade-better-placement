@@ -44,6 +44,7 @@ func _ghost_spacing(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColo
 
 # Modify the native buffers before CommandLayer uploads its mesh.
 func _ghost_area(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray) -> void:
+	var _timing = _bf_placement._measure(&"area_preview") if _bf_local_input() else null
 	var managed: bool = _bf_placing() and _bf_placement._sync() and _bf_placement._command == self
 	if managed:
 		_bf_placement._prepare_area()

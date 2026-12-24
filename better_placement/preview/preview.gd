@@ -22,6 +22,7 @@ func _can_place(cell: Vector2i) -> bool:
 	return _bf_grid_checks[cell]
 
 func _refresh_ghost() -> void:
+	var _timing = _bf_placement._measure(&"ghost") if _bf_local_input() else null
 	if _bf_lines != null:
 		_bf_lines.clear()
 	if is_instance_valid(_bf_site_model):
@@ -58,6 +59,7 @@ func _brush_tick(delta: float) -> void:
 		super._brush_tick(delta)
 		return
 	# Keep the native redraw cadence at rest and its work budget on long strokes.
+	var _timing = _bf_placement._measure(&"brush")
 	var at := _ground_under_mouse()
 	_bf_brush_wait = maxf(0.0, _bf_brush_wait - delta) if _dragging else 0.0
 	if at != _bf_brush_at and _bf_brush_wait <= 0.0:
@@ -177,6 +179,7 @@ func _model_for(command: Node, tool: int, api, in_trench := false, posts := Pack
 		models[key].free()
 		models.erase(key)
 	if not models.has(key):
+		var _load_time = command._bf_placement._measure(&"model_load")
 		var model = _model_script.new()
 		model.visible = false
 		command._ghost.add_child(model)
@@ -265,6 +268,7 @@ func select_tool(command: Node, tool: int, api) -> void:
 		api.log_error("Invalid preview hull tool=%d size=%s" % [tool, _hull_size])
 
 func draw(placement: Node, vertices: PackedVector3Array, normals: PackedVector3Array, colours: PackedColorArray) -> void:
+	var _timing = placement._measure(&"model_draw")
 	var command: Node = placement._command
 	var tool: int = placement._tool
 	if vertices.is_empty() or not command._ghost.is_visible_in_tree():

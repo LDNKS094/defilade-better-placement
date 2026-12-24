@@ -6,6 +6,7 @@ const Tool = CommandLayer.Tool
 const RANGE_PREVIEW := "preview/range/mask.gd"
 
 var _api
+var _diagnostics
 var _tools: GDScript
 var _facility: GDScript
 var _collision: GDScript
@@ -69,9 +70,27 @@ func _mod_init(api) -> void:
 		"type": "bool", "label": _locale.text(_locale.FADE_LABEL), "default": true,
 		"description": _locale.text(_locale.FADE_HELP)
 	})
+	_set_diagnostics(api.register_setting("diagnostics", {
+		"type": "bool", "label": _locale.text(_locale.PERF), "default": false,
+		"description": _locale.text(_locale.PERF_HELP), "callback": _set_diagnostics
+	}))
 	process_priority = 100
 	get_tree().node_added.connect(_on_layer_added)
 	api.log_info("Better Placement loaded (0.3.2)")
+
+func _set_diagnostics(enabled: bool) -> void:
+	if enabled == (_diagnostics != null):
+		return
+	if enabled:
+		_diagnostics = _api.load_script("diagnostics/monitor.gd").new()
+		add_child(_diagnostics)
+	else:
+		remove_child(_diagnostics)
+		_diagnostics.queue_free()
+		_diagnostics = null
+
+func _measure(category: StringName):
+	return _diagnostics.measure(category) if _diagnostics != null else null
 
 func _single_process_game() -> bool:
 	return not _api.is_online_mp() and not _api.is_solo_split_active()
@@ -96,6 +115,7 @@ func _on_layer_added(node: Node) -> void:
 			_attach_world(node)
 
 func _attach_command(command: CommandLayer) -> void:
+	var _timing = _measure(&"setup")
 	var models: bool = _api.get_setting("building_ghost", true)
 	var ranges: bool = _api.get_setting("placement_range", true)
 	var extra := ""
@@ -152,6 +172,7 @@ func _attach_geometry(node: Node) -> bool:
 
 func _mod_unload() -> void:
 	stop_range_jobs.emit()
+	_set_diagnostics(false)
 	get_tree().node_added.disconnect(_on_layer_added)
 	set_process(false)
 	set_process_input(false)
@@ -208,10 +229,12 @@ func _sync() -> bool:
 		_cancel()
 		_command = command
 		_tool = tool
+		var _select_time = _measure(&"model_select")
 		_preview.select_tool(command, tool, _api)
 	return tool >= 0
 
 func _input(event: InputEvent) -> void:
+	var _timing = _measure(&"input")
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		_cancel()
 		return
@@ -330,6 +353,7 @@ func _commit() -> void:
 	_command.call("_refresh_ghost")
 
 func _submit(listener := Callable()) -> void:
+	var _timing = _measure(&"commit")
 	if not listener.is_null():
 		get_tree().node_added.connect(listener)
 	var scoped: bool = _checks.begin(_command)
@@ -342,6 +366,7 @@ func _submit(listener := Callable()) -> void:
 	_end_drag()
 
 func _process(_delta: float) -> void:
+	var _timing = _measure(&"update")
 	_radar.update()
 	# No area callback when the player leaves placement or switches to a brush.
 	if (not is_instance_valid(_command) or not _command.is_inside_tree()
@@ -349,6 +374,7 @@ func _process(_delta: float) -> void:
 		_sync()
 
 func _prepare_area() -> void:
+	var _timing = _measure(&"rotation")
 	if _anchor.is_finite():
 		if not _command.get("_dragging") or not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 			_end_drag()

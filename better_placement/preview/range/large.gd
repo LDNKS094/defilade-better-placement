@@ -18,6 +18,7 @@ var _flags: PackedByteArray
 var _facilities
 
 func sample(mask: BuildMask, grid, pending: PackedInt32Array, box: Rect2i) -> void:
+	var _timing = mask.command._bf_placement._measure(&"footprints")
 	mask._walking = false
 	mask.asked += pending.size()
 	var start := mask._origin + (Vector2(box.position) + Vector2.ONE * 0.5) * BuildMask.CELL_M

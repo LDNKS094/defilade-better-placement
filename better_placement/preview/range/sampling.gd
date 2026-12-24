@@ -9,6 +9,7 @@ var _pending := PackedInt32Array()
 var _index := 0
 
 func prepare(mask: BuildMask, box: Rect2i) -> void:
+	var _timing = mask.command._bf_placement._measure(&"range_samples")
 	_index = 0
 	_pending.clear()
 	var left := mask._n
@@ -24,6 +25,8 @@ func prepare(mask: BuildMask, box: Rect2i) -> void:
 				right = maxi(right, k - row)
 			else:
 				mask._px[k] = 255 if mask._asked[k] == 2 else 0
+	if mask.command._bf_placement._diagnostics != null:
+		mask.command._bf_placement._diagnostics.samples(_pending.size())
 	mask._walking = not _pending.is_empty()
 	if not mask._walking or (mask._tool == Tool.TRENCH and not TrenchBrush.is_line(mask._brush_kind)):
 		return

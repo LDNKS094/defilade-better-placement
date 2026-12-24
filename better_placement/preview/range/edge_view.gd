@@ -29,6 +29,7 @@ func reset() -> void:
 	_pending.clear()
 
 func publish(mask, atlas) -> bool:
+	var _timing = mask.command._bf_placement._measure(&"edge")
 	if not waiting:
 		_build(mask, atlas)
 	if atlas == null:
@@ -39,6 +40,13 @@ func publish(mask, atlas) -> bool:
 			waiting = true
 			return false
 	waiting = false
+	_upload_texture(mask)
+	_recent = _used
+	_used = {}
+	return true
+
+func _upload_texture(mask) -> void:
+	var _upload = mask.command._bf_placement._measure(&"edge_upload")
 	var image := Image.create_from_data(_width, _width, false, Image.FORMAT_R8, _pixels)
 	if _texture == null or _texture.get_width() != _width:
 		_texture = ImageTexture.create_from_image(image)
@@ -46,9 +54,6 @@ func publish(mask, atlas) -> bool:
 		_texture.update(image)
 	mask._mat.set_shader_parameter("bp_detail", _texture)
 	mask._mat.set_shader_parameter("bp_grid", Vector3(_origin.x, _origin.y, _width))
-	_recent = _used
-	_used = {}
-	return true
 
 func _build(mask, atlas) -> void:
 	var box: Rect2i = mask._cells[0]

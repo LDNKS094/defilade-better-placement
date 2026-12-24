@@ -24,6 +24,7 @@ func building(node) -> void:
 		return
 	if not _bp._single_process_game():
 		return
+	var _timing = _bp._measure(&"restore")
 	if not _bp._attach_building(node, node.get_meta("bp_tool"), node.basis.z):
 		return
 	if node is Fob:
@@ -45,6 +46,7 @@ func _restore_part(part, replacement):
 func unit(node) -> void:
 	if not is_instance_valid(node) or not node.has_meta("bp_rotation") or not _bp._single_process_game():
 		return
+	var _timing = _bp._measure(&"restore")
 	if node is Vehicle and node.factory_departing() and not node.has_method("_bf_align"):
 		_bp._extensions.attach(node, _bp._facility.VEHICLE_EXIT)
 	elif node is TankPit and not node.has_method("_bf_opening"):

@@ -188,6 +188,7 @@ func obstacle_key(arena: Arena) -> int:
 	return hash([arena.boxes.size(), arena.shape_changes])
 
 func capture(c: CommandLayer, tool := -1, background := false) -> void:
+	var _timing = c._bf_placement._measure(&"snapshot")
 	var shared := background or tool == -1
 	var g = c.game
 	var net = g.supply

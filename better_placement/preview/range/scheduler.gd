@@ -54,6 +54,7 @@ func close() -> void:
 	if closed:
 		return
 	closed = true
+	var _timing = _front.command._bf_placement._measure(&"worker_shutdown")
 	_front._stop_range()
 	for atlas in _maps.values():
 		atlas.cancel()
@@ -115,6 +116,7 @@ func _current(c: CommandLayer) -> bool:
 
 # Share one snapshot within this synchronous tick only. Idle work can run after edits.
 func begin_tick(c: CommandLayer, delta: float) -> bool:
+	var _timing = c._bf_placement._measure(&"background_review")
 	interrupt(c)
 	for slot in _maps:
 		var atlas = _maps[slot]
@@ -136,6 +138,7 @@ func begin_tick(c: CommandLayer, delta: float) -> bool:
 	return true
 
 func schedule(c: CommandLayer) -> void:
+	var _timing = c._bf_placement._measure(&"schedule")
 	var cam: Camera3D = c.game.camera
 	var eye := cam.global_position
 	var back := cam.global_basis.z
@@ -209,6 +212,9 @@ func _start_job(c: CommandLayer) -> void:
 		_job.prepare(_front if _visible_job else _mask)
 
 func step(c: CommandLayer) -> bool:
+	var _timing = c._bf_placement._measure(&"background_step")
+	if c._bf_placement._diagnostics != null:
+		c._bf_placement._diagnostics.background(tool)
 	if c.get_tree().paused or c.game._idle_spent():
 		return false
 	if not started:

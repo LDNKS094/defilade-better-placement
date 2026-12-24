@@ -9,7 +9,14 @@ const RANGE_HELP := "Show buildable areas around the cursor."
 const FADE_LABEL := "Fade range edges"
 const FADE_HELP := "Fade the outer edge of the placement range around the cursor."
 
+const PERF_HUD := "Better Placement · %d FPS\nFrame %.1f ms   BP %.2f ms\nPeak 3s  %.1f ms   BP %.2f ms\n%s"
+const PERF := "Performance diagnostics"
+const PERF_HELP := "Show frame times and log slow frames immediately. No restart required."
+
 const ZH_CN := {
+	PERF: "性能诊断",
+	PERF_HUD: "Better Placement · %d FPS\n整帧 %.1f ms   BP %.2f ms\n3 秒峰值  %.1f ms   BP %.2f ms\n%s",
+	PERF_HELP: "显示帧耗时并记录卡顿。即时生效，无需重启。",
 	ROTATION: "自由旋转",
 	ROTATION_HELP: "拖动时按住 Ctrl 自由旋转。读档沿用存档的旋转模式。",
 	MODELS: "真实模型预览",

@@ -134,6 +134,7 @@ func _begin(t: int, side: int) -> void:
 		_push_fade()
 
 func _new_round(fresh: bool) -> void:
+	var _timing = command._bf_placement._measure(&"invalidation")
 	# Keep the published texture and its coordinates together across rescans.
 	if fresh and _detail != null:
 		_detail = null
@@ -199,6 +200,7 @@ func _clear_regions(regions: Array[Rect2]) -> bool:
 	return visible
 
 func _restore_pixels(boxes: Array) -> void:
+	var _timing = command._bf_placement._measure(&"range_cache")
 	if _background:
 		return
 	_visible_atlas = _scheduler.import_visible(self, boxes)
@@ -246,6 +248,9 @@ func _stop_range() -> void:
 func tick(delta: float) -> void:
 	if _scheduler != null and _scheduler.closed:
 		return
+	var _timing = command._bf_placement._measure(&"range_tick")
+	if command._bf_placement._diagnostics != null:
+		command._bf_placement._diagnostics.placement(command)
 	if _ranges == null:
 		var bp = command._bf_placement
 		_ranges = bp._range_cache.new()
@@ -413,6 +418,7 @@ func _move_region(disc: Vector3) -> void:
 	_restore_pixels(_cells)
 
 func _publish_move() -> void:
+	var _timing = command._bf_placement._measure(&"range_upload")
 	RenderingServer.frame_pre_draw.disconnect(_publish_move)
 	if _walking or not _active:
 		return
@@ -480,6 +486,7 @@ func due() -> bool:
 func idle_step(paused := false) -> bool:
 	if _scheduler != null and _scheduler.closed:
 		return false
+	var _timing = command._bf_placement._measure(&"range_idle")
 	if not super.due():
 		if not _background and not paused and _nest.pending() and not game._idle_spent():
 			_nest.warm(command)
