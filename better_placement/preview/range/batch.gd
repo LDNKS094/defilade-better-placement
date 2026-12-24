@@ -20,6 +20,7 @@ var _bounds: Rect2
 var _flags := PackedByteArray()
 var _surface := PackedByteArray()
 var _stamp := -1
+var _line_rocks
 var _axis := PackedInt32Array()
 
 func _window(start: Vector2, step: float, size: Vector2i) -> void:
@@ -265,6 +266,9 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 		_ground(tr, radius, mask._tool)
 		_line_ground(tr, channel, mask._ranges)
 		_lines(tr, handler, mask._tool, mask._ranges._lines)
+	if _line_rocks == null and Terraces.on and Terraces.cur != null:
+		# Share candidates across line widths. Exact tests keep the tool radius.
+		_line_rocks = mask.command._bf_placement._range_terrain.RockIndex.new(Terraces.cur, Terraces.FOOT + BuildMask.CELL_M)
 	var road_pad := radius - TrenchNet.WAY_SHOULDER
 	var water: WaterNet = mask.game.arena.water if hesco else null
 	for k in pending:
@@ -281,7 +285,7 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 			if ok and flags & ROAD:
 				ok = not tr._on_way(w, road_pad)
 			if ok and flags & ROCK:
-				ok = not Terraces.rock_near(w, radius)
+				ok = not _line_rocks.near(p, radius + Terraces.FOOT)
 			if ok and not brush and flags & RUN:
 				ok = tr.runs.sdf(p.x, p.y) >= channel + TrenchNet.RUNS_SURFACE_CLEAR
 			if ok and water != null and not water._sd.is_empty():

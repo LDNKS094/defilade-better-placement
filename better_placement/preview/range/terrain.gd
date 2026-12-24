@@ -17,14 +17,8 @@ var _top_y := PackedFloat32Array()
 var _top_x := PackedFloat32Array()
 var _top_samples := PackedVector2Array()
 
-# Local index for the two radii used by a footprint. Nearest edge distance
-# at a tile centre can change by at most the tile half-diagonal.
-const TILE := 10.0
-const DIAG := TILE * 0.707107 + 0.001 # Half-diagonal plus rounding margin
-const FULL := [true]
-var _empty := [false, PackedVector2Array(), []]
-var _tiles := {}
-var _front_tiles := {}
+var _rocks: RockIndex
+var _front_rocks: RockIndex
 
 func _init(mask, pit: bool) -> void:
 	var game = mask.game
@@ -58,6 +52,8 @@ func _prepare_top_samples() -> void:
 func _copy_hills(source: TerraceSet) -> void:
 	_old_rect = UserArgs.args.has("--oldrockrect")
 	_hills = TerraceSet.new()
+	_rocks = RockIndex.new(_hills)
+	_front_rocks = RockIndex.new(_hills)
 	_hills._px = source._px
 	_hills._lo = source._lo
 	_hills._cpx = source._cpx
@@ -96,73 +92,88 @@ func _wet(r: Rect2, pad: float) -> bool:
 	return _edge(r.position) < pad or _edge(r.end) < pad or _edge(r.get_center()) < pad \
 			or _edge(Vector2(r.end.x, r.position.y)) < pad or _edge(Vector2(r.position.x, r.end.y)) < pad
 
-func _tile(id: Vector2i, radius: float) -> Array:
-	var c := (Vector2(id) + Vector2.ONE * 0.5) * TILE
-	var outer := (radius + DIAG) * (radius + DIAG)
-	var inner := (radius - DIAG) * (radius - DIAG)
-	var edges := PackedVector2Array()
-	for t in _hills.terraces:
-		if not t.bounds.grow(radius + DIAG).has_point(c):
-			continue
-		# Both sample radii include Terraces.FOOT, larger than DIAG.
-		if Geometry2D.is_point_in_polygon(c, t.outline):
-			return FULL
-		var a := t.outline[-1]
-		for b in t.outline:
-			var d := c.distance_squared_to(Geometry2D.get_closest_point_to_segment(c, a, b))
-			if d < inner:
+class RockIndex:
+	var _hills: TerraceSet
+	# Edge distance varies by at most the tile half-diagonal. All radii include FOOT.
+	const TILE := 10.0
+	const DIAG := TILE * 0.707107 + 0.001 # Half-diagonal plus rounding margin
+	const FULL := [true]
+	var _empty := [false, PackedVector2Array(), []]
+	var _tiles := {}
+	var _shared_reach: float
+
+	func _init(hills: TerraceSet, shared_reach := 0.0) -> void:
+		_shared_reach = shared_reach
+		_hills = hills
+
+	func _tile(id: Vector2i, radius: float) -> Array:
+		var c := (Vector2(id) + Vector2.ONE * 0.5) * TILE
+		var outer := (radius + DIAG) * (radius + DIAG)
+		var minimum := Terraces.FOOT if _shared_reach > 0.0 else radius
+		var inner := (minimum - DIAG) * (minimum - DIAG)
+		var edges := PackedVector2Array()
+		for t in _hills.terraces:
+			if not t.bounds.grow(radius + DIAG).has_point(c):
+				continue
+			if Geometry2D.is_point_in_polygon(c, t.outline):
 				return FULL
-			if d <= outer:
-				edges.append(a)
-				edges.append(b)
-			a = b
-	var ramps := []
-	for r in _hills.ramps:
-		var v := r.v_of(c)
-		if v < r.lip_v_min - radius - DIAG or v > r.run_perp + radius + DIAG:
-			continue
-		if absf(r.u_of(c)) <= maxf(r.hw_foot, r.hw) + radius + DIAG * (1 + absf(r.shear)):
-			ramps.append(r)
-	return _empty if edges.is_empty() and ramps.is_empty() else [false, edges, ramps]
+			var a := t.outline[-1]
+			for b in t.outline:
+				var d := c.distance_squared_to(Geometry2D.get_closest_point_to_segment(c, a, b))
+				if d < inner:
+					return FULL
+				if d <= outer:
+					edges.append(a)
+					edges.append(b)
+				a = b
+		var ramps := []
+		for r in _hills.ramps:
+			var v := r.v_of(c)
+			if v < r.lip_v_min - radius - DIAG or v > r.run_perp + radius + DIAG:
+				continue
+			if absf(r.u_of(c)) <= maxf(r.hw_foot, r.hw) + radius + DIAG * (1 + absf(r.shear)):
+				ramps.append(r)
+		return _empty if edges.is_empty() and ramps.is_empty() else [false, edges, ramps]
 
-func _near(p: Vector2, radius: float, tiles: Dictionary) -> bool:
-	var id := Vector2i((p / TILE).floor())
-	var key := Vector3(id.x, id.y, radius)
-	if not tiles.has(key):
-		tiles[key] = _tile(id, radius)
-	var tile: Array = tiles[key]
-	if tile[0]:
-		return true
-	var edges: PackedVector2Array = tile[1]
-	for i in range(0, edges.size(), 2):
-		if p.distance_squared_to(Geometry2D.get_closest_point_to_segment(p, edges[i], edges[i + 1])) < radius * radius:
+	func near(p: Vector2, radius: float) -> bool:
+		var id := Vector2i((p / TILE).floor())
+		var reach := maxf(radius, _shared_reach)
+		var key := Vector3(id.x, id.y, reach)
+		if not _tiles.has(key):
+			_tiles[key] = _tile(id, reach)
+		var tile: Array = _tiles[key]
+		if tile[0]:
 			return true
-	for r: TerraceSet.Ramp in tile[2]:
-		if r.contains(p, radius):
-			return _coarse(p, radius)
-	for poly in _hills.shut:
-		if Geometry2D.is_point_in_polygon(p, poly):
-			return _coarse(p, radius)
-	return false
-
-# A padded ramp can reach beyond its rasterized slot. Keep the native grid gate.
-func _coarse(p: Vector2, radius: float) -> bool:
-	var pad := Vector2.ONE * (radius + TerraceSet.CELL)
-	var hi := _hills._cpx - 1
-	var lo := Vector2i(((p - pad - _hills._lo) / TerraceSet.CCELL).floor()).clampi(0, hi)
-	var end := Vector2i(((p + pad - _hills._lo) / TerraceSet.CCELL).floor()).clampi(0, hi)
-	for j in range(lo.y, end.y + 1):
-		for i in range(lo.x, end.x + 1):
-			if _hills._c[j * _hills._cpx + i]:
+		var edges: PackedVector2Array = tile[1]
+		for i in range(0, edges.size(), 2):
+			if p.distance_squared_to(Geometry2D.get_closest_point_to_segment(p, edges[i], edges[i + 1])) < radius * radius:
 				return true
-	return false
+		for r: TerraceSet.Ramp in tile[2]:
+			if r.contains(p, radius):
+				return _coarse(p, radius)
+		for poly in _hills.shut:
+			if Geometry2D.is_point_in_polygon(p, poly):
+				return _coarse(p, radius)
+		return false
+
+	# A padded ramp can reach beyond its rasterized slot. Keep the native grid gate.
+	func _coarse(p: Vector2, radius: float) -> bool:
+		var pad := Vector2.ONE * (radius + TerraceSet.CELL)
+		var hi := _hills._cpx - 1
+		var lo := Vector2i(((p - pad - _hills._lo) / TerraceSet.CCELL).floor()).clampi(0, hi)
+		var end := Vector2i(((p + pad - _hills._lo) / TerraceSet.CCELL).floor()).clampi(0, hi)
+		for j in range(lo.y, end.y + 1):
+			for i in range(lo.x, end.x + 1):
+				if _hills._c[j * _hills._cpx + i]:
+					return true
+		return false
 
 func _rock(r: Rect2, foreground := false) -> bool:
-	var tiles := _front_tiles if foreground else _tiles
+	var rocks := _front_rocks if foreground else _rocks
 	if _hills._px == 0:
 		return false
 	var pad := 0.5 + Terraces.FOOT
-	if not _near(r.get_center(), pad + r.size.length() * 0.5, tiles):
+	if not rocks.near(r.get_center(), pad + r.size.length() * 0.5):
 		return false
 	if _old_rect:
 		return true
@@ -171,7 +182,7 @@ func _rock(r: Rect2, foreground := false) -> bool:
 	var reach := pad + step.length() * 0.5
 	for j in cells.y:
 		for i in cells.x:
-			if _near(r.position + Vector2(i+0.5, j+0.5) * step, reach, tiles):
+			if rocks.near(r.position + Vector2(i+0.5, j+0.5) * step, reach):
 				return true
 	return false
 

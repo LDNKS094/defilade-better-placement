@@ -42,13 +42,15 @@ function main(args) {
   const probe = save ? 'save.gd' : args.includes('--angles') ? 'angles.gd'
     : args.includes('--native-edge') ? 'native_edge.gd'
     : args.includes('--background') ? 'background.gd'
+    : args.includes('--rocks') ? 'rocks.gd'
     : args.includes('--workers') ? 'workers.gd'
     : args.includes('--nest') ? 'nest.gd'
     : args.includes('--houses') ? 'houses.gd' : 'placement.gd';
   const body = read(path.join(__dirname, probe))
     .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')));
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
-  const fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false');
+  const fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
+    .replaceAll('SOVIET CITY', probe === 'rocks.gd' ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
     throw Error('Close Defilade before starting the isolated match');
   const dev = fs.realpathSync(path.join(game, 'dev'));
