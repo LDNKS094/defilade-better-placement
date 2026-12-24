@@ -20,11 +20,17 @@ func paused_range(c):
 	c.build_mode = false
 
 func publish_complete(b):
+	var grid = b._mat.get_shader_parameter("bp_grid")
+	var previous = b._detail._texture.get_image().get_data() if grid.z > 0 else null
 	for step in 300:
 		b._publish_move()
 		if b._detail == null or not b._detail.waiting:
 			break
-		check(not b._pass.visible, "partial edge texture visible")
+		if previous == null:
+			check(not b._pass.visible, "partial first edge texture visible")
+		else:
+			check(b._pass.visible and b._mat.get_shader_parameter("bp_grid") == grid, "detail dropped mid-update")
+			check(b._detail._texture.get_image().get_data() == previous, "partial edge upload")
 		check(RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing edge continuation")
 	var detailed = b._visible_atlas != null and b.command._bf_range_fade
 	check((b._mat.get_shader_parameter("bp_grid").z > 0.0) == detailed, "wrong detail binding")
@@ -226,7 +232,7 @@ func resume_fob(c):
 		b._key = b._key_now()
 		b._new_round(false)
 		check(b._asked[k] == 0 and b._asked[k - 40] != 0, "road invalidation")
-		check(b._walking and not b._pass.visible, "stale road range visible")
+		check(b._walking and b._pass.visible and b._mat.get_shader_parameter("bp_grid").z > 0, "FOB dropped last complete range")
 		b._move_region(disc)
 		finish_mask(b)
 	check(b._px == expected, "removed road retained in FOB preview")
@@ -267,6 +273,22 @@ func obstacle_removal(c):
 	check_pit_preview(c, b)
 	publish_complete(b)
 	finish_mask(b)
+	var grid = b._mat.get_shader_parameter("bp_grid")
+	var distant = g.arena.add_box(Vector3(-320, 0, -180), Vector3(3, 2, 3), null,
+			{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
+	for remove in [false, true]:
+		if remove:
+			g.arena.remove_box(distant)
+		b._key = b._key_now()
+		b._new_round(false)
+		check(b._pass.visible and grid.z > 0 and b._mat.get_shader_parameter("bp_grid") == grid, "distant edit dropped detail")
+		check(not RenderingServer.frame_pre_draw.is_connected(b._publish_move), "distant edit queued local redraw")
+	# Force a cold redraw without switching tools. Keep the published texture
+	# until both the samples and their placement on the map can change together.
+	b._detail.invalidate([], b._origin)
+	b._visible_atlas.edges.clear()
+	b._move_region(b._discs[0])
+	publish_complete(b)
 	var sample = b._discs[0]
 	var before = b.asked
 	b._cursor += Vector2(0.375, -0.125)

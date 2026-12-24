@@ -11,10 +11,18 @@ var _recent := {}
 var _used := {}
 var waiting := false
 
-func clear() -> void:
-	_recent.clear()
-	_used.clear()
-	reset()
+func invalidate(changes: Array, origin: Vector2) -> void:
+	# Point keys lie on the one-metre grid between base sample centres.
+	if changes.is_empty():
+		_recent.clear()
+		_used.clear()
+		return
+	for rect: Rect2 in changes:
+		var local := Rect2(rect.position - origin - Vector2.ONE, rect.size).grow(BuildMask.CELL_M)
+		for cache in [_recent, _used]:
+			for point: Vector2i in cache.keys():
+				if local.has_point(Vector2(point)):
+					cache.erase(point)
 
 func reset() -> void:
 	waiting = false

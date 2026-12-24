@@ -62,6 +62,7 @@ var _nest
 var _quick := false
 var _published := Vector2.INF
 var _detail
+var _next_circle := Vector3.ZERO
 var _visible_atlas
 var _visible_houses
 
@@ -91,6 +92,7 @@ void fragment() {""")
 		a *= smoothstep(0.0, bp_feather, remaining);
 	}""")
 	material.shader = shader
+	material.set_shader_parameter("bp_grid", Vector3.ZERO)
 
 func _save_answers() -> void:
 	if not _background:
@@ -112,9 +114,9 @@ func _begin(t: int, side: int) -> void:
 		_push_fade()
 
 func _new_round(fresh: bool) -> void:
-	if _detail != null:
-		_detail.clear()
-	if not _background and command._bf_range_fade and _mat != null:
+	# Keep the published texture and its coordinates together across rescans.
+	if _detail != null and (fresh or not _scheduler.global_job(_tool)):
+		_detail = null
 		_mat.set_shader_parameter("bp_grid", Vector3.ZERO)
 	_visible_houses = null
 	if not _background and _tool == Tool.FOB and FobHouse.enabled:
@@ -140,6 +142,8 @@ func _new_round(fresh: bool) -> void:
 	if _tool == Tool.FOB:
 		command._bf_placement._atlas.mark_spacing(self)
 	var local := not changes.is_empty() and (not fresh or not saved.is_empty())
+	if _detail != null:
+		_detail.invalidate(changes if local else [], _origin)
 	var current: PackedByteArray = saved[1] if fresh and not saved.is_empty() else _asked
 	if local and not fresh and CommandLayer.TOOL_FACILITY[_tool] < 0 and _tool != Tool.OUTPOST:
 		if not _clear_regions(changes):
@@ -152,6 +156,8 @@ func _new_round(fresh: bool) -> void:
 		if reuse or local:
 			_asked = current
 			_clear_regions(changes)
+	if _detail != null:
+		_detail.reset()
 	_restore_pixels(_cells)
 
 func _clear_regions(regions: Array[Rect2]) -> bool:
@@ -201,7 +207,7 @@ func _restore_pixels(boxes: Array) -> void:
 	_dirty = true
 	_walking = missing
 	if missing:
-		_pass.visible = false
+		_push_fade()
 	else:
 		_upload()
 
@@ -286,18 +292,21 @@ func _follow(view: Vector3) -> void:
 		if _discs.is_empty() or _discs[0] != view:
 			_move_region(view)
 		return
-	if not _quick or _published.distance_squared_to(Vector2(view.x, view.y)) <= BUFFER_M * BUFFER_M:
-		_mat.set_shader_parameter("bp_circle", view)
+	_track_circle(view)
 	if not _discs.is_empty():
 		var d := _discs[0]
 		if Vector2(d.x - view.x, d.y - view.y).length_squared() <= RECENTER_M * RECENTER_M:
 			return
 	_move_region(_sample_disc(view))
 
+func _track_circle(view: Vector3) -> void:
+	_next_circle = view
+	if (not _quick and _detail == null) or _published.distance_squared_to(Vector2(view.x, view.y)) <= BUFFER_M * BUFFER_M:
+		_mat.set_shader_parameter("bp_circle", view)
+
 func _cursor_regions(view: Vector3) -> Array[Vector3]:
 	if command._bf_range_fade:
-		if not _quick:
-			_mat.set_shader_parameter("bp_circle", view)
+		_track_circle(view)
 	else:
 		_cursor_t = MEN_EVERY
 	return [_sample_disc(view)]
@@ -391,27 +400,28 @@ func _publish_move() -> void:
 		if _detail == null:
 			_detail = command._bf_placement._edge_view.new()
 		if not _detail.publish(self, _visible_atlas):
-			_pass.visible = false
+			_push_fade()
 			RenderingServer.frame_pre_draw.connect(_publish_move)
 			return
 	if not _discs.is_empty():
 		_published = Vector2(_discs[0].x, _discs[0].y)
-		if _quick and command._bf_range_fade:
-			_mat.set_shader_parameter("bp_circle", _disc())
+		if command._bf_range_fade:
+			_mat.set_shader_parameter("bp_circle", _disc() if _cursor.is_finite() else _next_circle)
 	super._upload()
 	super._push_bounds()
 	_push_fade()
 
 func _push_fade() -> void:
 	if _walking or (_detail != null and _detail.waiting):
-		_pass.visible = false
+		if _detail == null or not _published.is_finite() or not _active:
+			_pass.visible = false
 	elif not _cursor_range() or _published.is_finite():
 		super._push_fade()
 
 # Keep the shader clip rectangle paired with the last uploaded mask, including
 # when a native rescan starts between a cursor move and the next upload.
 func _push_bounds() -> void:
-	if not _cursor.is_finite():
+	if not _cursor.is_finite() and _detail == null:
 		super._push_bounds()
 
 func _upload() -> void:
