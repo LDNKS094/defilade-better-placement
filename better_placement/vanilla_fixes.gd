@@ -91,3 +91,41 @@ func release() -> void:
 		registry.spots.remove_at(index)
 		_bf_pad_mark.queue_free()
 """
+
+# BuildMask accepts horizontal storeys only. Add heights just around ramps,
+# keeping the native ground band for buildings and other elevated geometry.
+class RampMask:
+	const UNIFORMS := """
+uniform sampler2D bp_heights : filter_linear, repeat_disable;
+uniform vec3 bp_height_map;
+"""
+	const HEIGHT := """
+	if (abs(world.y - lift) > ground_band) {
+		vec2 terrain_uv = (world.xz - bp_height_map.xy) / bp_height_map.z;
+		lift = texture(bp_heights, terrain_uv).r;
+	}
+	"""
+
+	static func apply(material: ShaderMaterial, shader: Shader, code: String) -> void:
+		var ts := Terraces.cur
+		if not Terraces.on or ts == null or ts.ramps.is_empty():
+			shader.code = code
+			material.shader = shader
+			return
+		var heights := Image.create_empty(ts._px, ts._px, false, Image.FORMAT_RH)
+		for ramp in ts.ramps:
+			var span := maxf(ramp.hw, ramp.hw_foot) + absf(ramp.shear) * maxf(absf(ramp.lip_v_min), ramp.run_perp)
+			var start: Vector2 = ramp.head + ramp.n_out * ramp.lip_v_min
+			var end: Vector2 = ramp.head + ramp.n_out * ramp.run_perp
+			var pad := ramp.t_ch.abs() * span + Vector2.ONE * TerraceSet.CELL
+			var lo := Vector2i(((start.min(end) - pad - ts._lo) / TerraceSet.CELL).floor()).max(Vector2i.ZERO)
+			var hi := Vector2i(((start.max(end) + pad - ts._lo) / TerraceSet.CELL).ceil()).min(Vector2i.ONE * ts._px)
+			for y in range(lo.y, hi.y):
+				for x in range(lo.x, hi.x):
+					var p := ts._lo + Vector2(x + 0.5, y + 0.5) * TerraceSet.CELL
+					if ramp.contains(p, TerraceSet.CELL):
+						heights.set_pixel(x, y, Color(ts.y_at(p), 0, 0))
+		shader.code = code.replace("void fragment() {", UNIFORMS + "void fragment() {").replace("bool off =", HEIGHT + "bool off =")
+		material.shader = shader
+		material.set_shader_parameter("bp_heights", ImageTexture.create_from_image(heights))
+		material.set_shader_parameter("bp_height_map", Vector3(ts._lo.x, ts._lo.y, ts._px * TerraceSet.CELL))

@@ -106,12 +106,12 @@ func _alloc() -> void:
 uniform float bp_feather = 20.0;
 void fragment() {""")
 	code = code.replace("float m = mask_at(uv);", "float m = bp_mask_at(uv);")
-	shader.code = code.replace("ALBEDO = tint;", """ALBEDO = tint;
+	code = code.replace("ALBEDO = tint;", """ALBEDO = tint;
 	if (bp_circle.z > 0.0) {
 		float remaining = bp_circle.z - distance(world.xz, bp_circle.xy);
 		a *= smoothstep(0.0, bp_feather, remaining);
 	}""")
-	material.shader = shader
+	command._bf_placement._vanilla_fixes.RampMask.apply(material, shader, code)
 	material.set_shader_parameter("bp_grid", Vector3.ZERO)
 
 func _save_answers() -> void:

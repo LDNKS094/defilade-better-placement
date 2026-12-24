@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.3.2
 
+- Fixed placement range gaps on ramps when edge fading is enabled.
 - Placement ranges now appear in full, without filling in as you move the cursor.
 - Trench and line previews now follow cursor movement more smoothly.
 - Smoothed placement range edges when edge fading is enabled.
