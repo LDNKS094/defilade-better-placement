@@ -1,0 +1,120 @@
+extends RefCounted
+
+# The local texture starts at the first base centre. Even pixels reproduce
+# the old samples, odd pixels fill in only cells with a mixed boundary.
+var _texture: ImageTexture
+var _origin := Vector2i.ZERO
+var _width := 0
+var _pixels := PackedByteArray()
+var _pending := PackedInt32Array()
+var _recent := {}
+var _used := {}
+var waiting := false
+
+func clear() -> void:
+	_recent.clear()
+	_used.clear()
+	reset()
+
+func reset() -> void:
+	waiting = false
+	_pending.clear()
+
+func publish(mask, atlas) -> bool:
+	if not waiting:
+		_build(mask, atlas)
+	if not _pending.is_empty():
+		_sample(mask, atlas)
+		if not _pending.is_empty():
+			waiting = true
+			return false
+	waiting = false
+	var image := Image.create_from_data(_width, _width, false, Image.FORMAT_R8, _pixels)
+	if _texture == null or _texture.get_width() != _width:
+		_texture = ImageTexture.create_from_image(image)
+	else:
+		_texture.update(image)
+	mask._mat.set_shader_parameter("bp_detail", _texture)
+	mask._mat.set_shader_parameter("bp_grid", Vector3(_origin.x, _origin.y, _width))
+	_recent = _used
+	_used = {}
+	return true
+
+func _build(mask, atlas) -> void:
+	var box: Rect2i = mask._cells[0]
+	var n: int = mask._n
+	_origin = box.position
+	_width = maxi(box.size.x, box.size.y) * 2
+	var base := Image.create_from_data(n, n, false, Image.FORMAT_R8, mask._px)
+	var crop := Image.create_empty(_width / 2, _width / 2, false, Image.FORMAT_R8)
+	crop.blit_rect(base, box, Vector2i.ZERO)
+	crop.resize(_width, _width, Image.INTERPOLATE_NEAREST)
+	_pixels = crop.get_data()
+	var source: PackedByteArray = mask._px
+	var active: PackedByteArray = mask._cand
+	var stride: int = atlas.SIDE
+	var end := box.end - Vector2i.ONE
+	for ty in range(box.position.y / stride, end.y / stride + 1):
+		for tx in range(box.position.x / stride, end.x / stride + 1):
+			var id := Vector2i(tx, ty)
+			var tile = atlas.edges.get(id)
+			var warm := tile is PackedByteArray
+			var lo := (id * stride).max(box.position)
+			var hi := (id * stride + Vector2i.ONE * stride).min(end)
+			for y in range(lo.y, hi.y):
+				var row := y * n
+				var local := (y - ty * stride) * stride - tx * stride
+				for x in range(lo.x, hi.x):
+					var k := row + x
+					var bits: int = 0
+					if warm:
+						bits = tile[local + x]
+						if not bits:
+							continue
+					else:
+						var a := source[k]
+						if a == source[k + 1] and a == source[k + n] and a == source[k + n + 1]:
+							continue
+					if not active[k] or not active[k + 1] or not active[k + n] or not active[k + n + 1]:
+						continue
+					if warm:
+						_write(x, y, bits)
+					else:
+						_pending.append(k)
+
+func _write(x: int, y: int, bits: int) -> void:
+	var k := ((y - _origin.y) * _width + x - _origin.x) * 2
+	_pixels[k + 1] = 255 if bits & 1 else 0
+	_pixels[k + _width] = 255 if bits & 2 else 0
+	_pixels[k + _width + 1] = 255 if bits & 4 else 0
+	_pixels[k + _width + 2] = 255 if bits & 8 else 0
+	_pixels[k + _width * 2 + 1] = 255 if bits & 16 else 0
+
+func _sample(mask, atlas) -> void:
+	var plan = mask.game.arena.plan
+	var batch: bool = mask._tool == CommandLayer.Tool.TANKPIT and plan != null and not plan._batch_on
+	var until := Time.get_ticks_usec() + BuildMask.IDLE_US
+	if batch:
+		plan.batch_begin()
+	var n: int = mask._n
+	var offsets: Array = mask.command._bf_placement._edge_warm.OFFSETS
+	while not _pending.is_empty():
+		var k := _pending[_pending.size() - 1]
+		_pending.resize(_pending.size() - 1)
+		var pos := Vector2i(k % n, k / n)
+		var tile = atlas.edges.get(pos / atlas.SIDE)
+		var bits := 0
+		if tile is PackedByteArray:
+			bits = tile[(pos.y % atlas.SIDE) * atlas.SIDE + pos.x % atlas.SIDE]
+		else:
+			for i in offsets.size():
+				var point: Vector2i = pos * 2 + offsets[i]
+				if not _used.has(point):
+					_used[point] = _recent[point] if _recent.has(point) else atlas.edge_clear(mask, point)
+				if _used[point]:
+					bits |= 1 << i
+		_write(pos.x, pos.y, bits)
+		if Time.get_ticks_usec() >= until:
+			break
+	if batch:
+		plan.batch_end()

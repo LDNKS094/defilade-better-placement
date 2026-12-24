@@ -70,7 +70,7 @@ func previews(c):
 		if b._quick and b._cursor_range():
 			check(not b._pass.visible, "partial range visible")
 			check(not b._walking, "batch missed first frame " + str(tool))
-			b._publish_move()
+			publish_complete(b)
 			check_batch(c, b)
 			check(b._pass.visible and b._img.get_data() == b._px, "incomplete quick range")
 			if tool == Tool.WIRE:
@@ -78,7 +78,7 @@ func previews(c):
 				b._cursor += Vector2(35, 0)
 				b._follow(b._disc())
 				check(not b._walking and b._img.get_data() == previous, "incomplete wire move")
-				b._publish_move()
+				publish_complete(b)
 				check(b._img.get_data() == b._px, "stale wire range")
 		if b._active and tool not in [Tool.FOB,Tool.FACTORY]:
 			check(b._mat.get_shader_parameter("bp_circle").z == 54.0 and b._discs[0].z == 62.0, "cursor radius " + str(tool))

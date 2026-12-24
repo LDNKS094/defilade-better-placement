@@ -2,7 +2,8 @@ extends RefCounted
 
 # Only capture() reads the scene. Each job owns its geometry and publishes
 # complete tiles. Zero means the main thread must run the normal range query.
-const CELL := BuildMask.CELL_M
+var _scale := 1
+var _cell := BuildMask.CELL_M
 const REVIEW := 0
 const BLOCKED := 1
 const CLEAR := 2
@@ -44,8 +45,11 @@ var _cancelled := false
 
 func capture(mask, zones: Array[Vector3]) -> void:
 	_pit = mask._tool == CommandLayer.Tool.TANKPIT
-	_side = mask._n
-	_origin = mask._origin
+	_scale = 2 if mask.command._bf_range_fade else 1
+	_cell = BuildMask.CELL_M / _scale
+	_side = mask._n * _scale
+	# Align even samples with the original cell centres.
+	_origin = mask._origin + Vector2.ONE * ((BuildMask.CELL_M - _cell) * 0.5)
 	var g = mask.game
 	var arena: Arena = g.arena
 	_half = arena.half
@@ -175,8 +179,8 @@ func run(tiles: Dictionary) -> void:
 			if _stopped():
 				return
 			for x in range(rect.position.x, rect.end.x):
-				var at := _origin + Vector2(x + 0.5, y + 0.5) * CELL
-				var k := y * _side + x
+				var at := _origin + Vector2(x * _scale + 0.5, y * _scale + 0.5) * _cell
+				var k := (y * _side + x) * _scale
 				data[index] = _pit_answer(at, k) if _pit else fob_answer(at, k)
 				index += 1
 		_lock.lock()
@@ -190,8 +194,8 @@ func run(tiles: Dictionary) -> void:
 # Project the obstacle into candidate-centre space. Strict interior only;
 # round-off at boundaries is left to the native query.
 func _paint(layer: PackedByteArray, rect: Rect2, flags: int) -> void:
-	var lo := (rect.position - _origin) / CELL - Vector2.ONE * 0.5
-	var hi := (rect.end - _origin) / CELL - Vector2.ONE * 0.5
+	var lo := (rect.position - _origin) / _cell - Vector2.ONE * 0.5
+	var hi := (rect.end - _origin) / _cell - Vector2.ONE * 0.5
 	var x0 := maxi(0, ceili(lo.x + 0.001))
 	var x1 := mini(_side, ceili(hi.x - 0.001))
 	for y in range(maxi(0, ceili(lo.y + 0.001)), mini(_side, ceili(hi.y - 0.001))):
@@ -208,11 +212,11 @@ func _solid(rect: Rect2, flags: int) -> void:
 func _fob_obstacles() -> void:
 	var extent := Vector2.ONE * (_fh + CapturePost.FOOT_R)
 	for point in _points:
-		var lo := Vector2i(((point - extent - _origin) / CELL).floor()).max(Vector2i.ZERO)
-		var hi := Vector2i(((point + extent - _origin) / CELL).ceil()).min(Vector2i.ONE * _side)
+		var lo := Vector2i(((point - extent - _origin) / _cell).floor()).max(Vector2i.ZERO)
+		var hi := Vector2i(((point + extent - _origin) / _cell).ceil()).min(Vector2i.ONE * _side)
 		for y in range(lo.y, hi.y):
 			for x in range(lo.x, hi.x):
-				var at := _origin + Vector2(x + 0.5, y + 0.5) * CELL
+				var at := _origin + Vector2(x + 0.5, y + 0.5) * _cell
 				var dx := maxf(absf(point.x - at.x) - _fh, 0.0)
 				var dz := maxf(absf(point.y - at.y) - _fh, 0.0)
 				if dx * dx + dz * dz < CapturePost.FOOT_R * CapturePost.FOOT_R:
@@ -231,10 +235,20 @@ func _fob_obstacles() -> void:
 		_paint(_review, entrance, SOUTH)
 
 # Houses use their own conversion rules even when the ground is blocked.
+func base_index(cell: Vector2i) -> int:
+	return (cell.y * _side + cell.x) * _scale
+
+func edge_answer(cell: Vector2i) -> int:
+	var k := cell.y * _side + cell.x
+	var at := _origin + (Vector2(cell) + Vector2.ONE * 0.5) * _cell
+	return _pit_answer(at, k) if _pit else fob_answer(at, k)
+
 func mark_fob_obstacles(box: Rect2i, answers: PackedByteArray) -> void:
 	for row in range(box.position.y, box.end.y):
-		for k in range(row * _side + box.position.x, row * _side + box.end.x):
-			if _blocked[k] and not _house[k] and answers[k] == 0:
+		for x in range(box.position.x, box.end.x):
+			var k := row * (_side / _scale) + x
+			var j := base_index(Vector2i(x, row))
+			if _blocked[j] and not _house[j] and answers[k] == 0:
 				answers[k] = BLOCKED
 
 func fob_answer(at: Vector2, k: int, foreground := false) -> int:
@@ -327,8 +341,8 @@ func _mark_way(a: Vector2, b: Vector2, width: float) -> void:
 		var steps := maxi(1, ceili(u.distance_to(v) / 3.0))
 		var reach := width * 0.5 + pad
 		var rect := Rect2(a, segment).abs().grow(reach + EPS)
-		var lo := (rect.position - u.max(v) - _origin) / CELL - Vector2.ONE * 0.5
-		var hi := (rect.end - u.min(v) - _origin) / CELL - Vector2.ONE * 0.5
+		var lo := (rect.position - u.max(v) - _origin) / _cell - Vector2.ONE * 0.5
+		var hi := (rect.end - u.min(v) - _origin) / _cell - Vector2.ONE * 0.5
 		for y in range(maxi(0, ceili(lo.y)), mini(_side, ceili(hi.y))):
 			if _stopped():
 				return
@@ -337,7 +351,7 @@ func _mark_way(a: Vector2, b: Vector2, width: float) -> void:
 				var flag := 1 << rot
 				if _blocked[k] & flag:
 					continue
-				var at := _origin + Vector2(x+0.5, y+0.5) * CELL
+				var at := _origin + Vector2(x+0.5, y+0.5) * _cell
 				var start := at + foot.position + offset if _easy else at
 				var end := at + foot.position + foot.size - offset if _easy else at
 				for j in steps + 1:

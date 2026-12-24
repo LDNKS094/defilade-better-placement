@@ -6,6 +6,9 @@ const SIDE := 32
 const CELL := BuildMask.CELL_M
 const STRIDES := [4, 2, 1]
 var levels := {}
+# A tile holds either its pending request or the completed edge bytes.
+var edges := {}
+var detail
 var distant := false
 var _near := {}
 var _recheck := {}
@@ -29,6 +32,17 @@ var _origin := Vector2.ZERO
 var _team := -1
 var _tool := -1
 
+func request_edge(id: Vector2i) -> RefCounted:
+	var ticket := RefCounted.new()
+	edges[id] = ticket
+	return ticket
+
+func publish_edge(id: Vector2i, ticket: RefCounted, bits: PackedByteArray) -> bool:
+	if not is_same(edges.get(id), ticket):
+		return false
+	edges[id] = bits
+	return true
+
 func reset(mask, changes: Array[Rect2]) -> void:
 	_side = mask._n
 	_origin = mask._origin
@@ -37,7 +51,10 @@ func reset(mask, changes: Array[Rect2]) -> void:
 	_housing = null
 	_door_frame = -1
 	if changes.is_empty():
+		if detail != null:
+			detail.reset()
 		levels.clear()
+		edges.clear()
 		_recheck.clear()
 		_review_tiles.clear()
 		_remaining.clear()
@@ -48,6 +65,16 @@ func reset(mask, changes: Array[Rect2]) -> void:
 		var a := Vector2i(((rect.position - _origin) / (CELL * SIDE)).floor()).max(Vector2i.ZERO)
 		var b := Vector2i(((rect.end - _origin) / (CELL * SIDE)).ceil())
 		var count := ceili(float(_side) / SIDE)
+		# Each edge cell belongs to its top-left base sample. Only the previous
+		# cell on either axis can also depend on a changed base sample.
+		if detail != null or not edges.is_empty():
+			var first := Vector2i(((rect.position - _origin - Vector2.ONE * CELL) / (CELL * SIDE)).floor()).max(Vector2i.ZERO)
+			for y in range(first.y, mini(b.y, count)):
+				for x in range(first.x, mini(b.x, count)):
+					var id := Vector2i(x, y)
+					edges.erase(id)
+					if detail != null:
+						detail.invalidate(id)
 		for j in range(a.y, mini(b.y, count)):
 			for i in range(a.x, mini(b.x, count)):
 				if levels.has(Vector2i(i, j)):
@@ -56,6 +83,11 @@ func reset(mask, changes: Array[Rect2]) -> void:
 				_pending.erase(Vector2i(i, j))
 				_review_tiles.erase(Vector2i(i, j))
 				_remaining.erase(Vector2i(i, j))
+
+func _complete(id: Vector2i) -> void:
+	levels[id] = STRIDES.size()
+	if detail != null:
+		detail.changed()
 
 func _bounds(id: Vector2i) -> Rect2i:
 	var start := id * SIDE
@@ -194,7 +226,7 @@ func prepare(mask) -> void:
 				continue
 			var box := _bounds(id)
 			if _blocked(box, limit, zones, c.game.arena):
-				levels[id] = STRIDES.size()
+				_complete(id)
 				for y in range(box.position.y, box.end.y):
 					for x in range(box.position.x, box.end.x):
 						if answers[y * _side + x] == 0:
@@ -233,6 +265,10 @@ func _start(mask, zones: Array[Vector3]) -> void:
 	_worker = mask.command._bf_placement._range_worker.new()
 	_codes = _worker.get_script()
 	_worker.capture(mask, zones)
+	if mask.command._bf_range_fade:
+		if detail == null:
+			detail = mask.command._bf_placement._edge_warm.new()
+		detail.begin(_worker)
 	_task = WorkerThreadPool.add_task(_worker.run.bind(tiles), false, "Better Placement range")
 	if _tool == Tool.FOB and FobHouse.enabled:
 		_housing = mask.command._bf_placement._house_range.new()
@@ -251,6 +287,8 @@ func cancel() -> void:
 		_worker.cancel()
 
 func close() -> void:
+	if detail != null:
+		detail.close()
 	if _task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
@@ -306,7 +344,7 @@ func _import_tile(id: Vector2i, answers: PackedByteArray, visible: BuildMask = n
 					visible._dirty = true
 			index += 1
 	if missing.is_empty():
-		levels[id] = STRIDES.size()
+		_complete(id)
 	else:
 		levels[id] = 0
 		_remaining[id] = missing
@@ -351,7 +389,7 @@ func step(mask) -> bool:
 					break
 				_remaining.erase(id)
 				_review_tiles.erase(id)
-				levels[id] = STRIDES.size()
+				_complete(id)
 			_queue.pop_back()
 			_recheck.erase(id)
 			if levels.get(id, 0) == STRIDES.size():
@@ -390,11 +428,33 @@ func finish_ground(mask, cell: Vector2i) -> int:
 			return 0
 	elif _pending.has(id) and _worker.can_query:
 		# Only a still-authorized tile may use the in-flight snapshot.
-		code = _worker.fob_answer(p, cell.y * _side + cell.x, true)
+		code = _worker.fob_answer(p, _worker.base_index(cell), true)
 		if code <= _codes.CLEAR:
 			return code
 	else:
 		return 0
+	return _review_ground(mask, p, code)
+
+func edge_clear(mask, point: Vector2i, code := 0) -> bool:
+	var p := _origin + (Vector2(point) + Vector2.ONE) * (CELL * 0.5)
+	var at := Vector3(p.x, 0, p.y)
+	if _tool == Tool.TANKPIT:
+		return mask._sampling._pit_clear(mask.game, _team, at)
+	if code:
+		var answer := _review_ground(mask, p, code)
+		if answer:
+			return answer == 2
+	var site = FobHouse.site_of(mask.game, at) if FobHouse.enabled else null
+	var plans: Dictionary = mask._ranges.house_plans[_team]
+	var planned := site != null and plans.has(site)
+	if planned:
+		mask.game.set_meta(&"bp_range_house", plans[site])
+	var ok: bool = mask.command.ground_error(_tool, at, _team).is_empty()
+	if planned:
+		mask.game.remove_meta(&"bp_range_house")
+	return ok
+
+func _review_ground(mask, p: Vector2, code: int) -> int:
 	var w := Vector3(p.x, 0, p.y)
 	var net: SupplyNet = mask.game.supply
 	if code == _codes.ROAD_ONLY:
@@ -435,5 +495,7 @@ func _advance() -> void:
 			var id := _tile.position / SIDE
 			levels[id] = levels.get(id, 0) + 1
 			if levels[id] == STRIDES.size():
+				if detail != null:
+					detail.changed()
 				_review_tiles.erase(id)
 			_stride = 0

@@ -27,6 +27,8 @@ var _checks
 var _coverage: GDScript
 var _range_cache: GDScript
 var _atlas: GDScript
+var _edge_warm: GDScript
+var _edge_view: GDScript
 var _range_worker: GDScript
 var _range_terrain: GDScript
 var _house_range: GDScript
@@ -108,6 +110,8 @@ func _attach_command(command: CommandLayer) -> void:
 	if ranges:
 		_range_cache = _extensions.script_for("preview/range/cache.gd")
 		_atlas = _extensions.script_for("preview/range/atlas.gd")
+		_edge_warm = _extensions.script_for("preview/range/edge_warm.gd")
+		_edge_view = _extensions.script_for("preview/range/edge_view.gd")
 		_range_worker = _extensions.script_for("preview/range/worker.gd")
 		_range_terrain = _extensions.script_for("preview/range/terrain.gd")
 		_house_range = _extensions.script_for("preview/range/house.gd")

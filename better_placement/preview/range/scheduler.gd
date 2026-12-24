@@ -116,6 +116,16 @@ func _current(c: CommandLayer) -> bool:
 # Share one snapshot within this synchronous tick only. Idle work can run after edits.
 func begin_tick(c: CommandLayer, delta: float) -> bool:
 	interrupt(c)
+	for slot in _maps:
+		var atlas = _maps[slot]
+		if atlas.detail == null or c.team != slot.y or c.spectating or c.get_tree().paused:
+			continue
+		if _front._tool == slot.x and _front._team == slot.y:
+			atlas.detail.tick(atlas, _front, _front._asked)
+		elif started and tool == slot.x:
+			atlas.detail.tick(atlas, _mask, _mask._asked)
+		elif _cache.answers.has(slot):
+			atlas.detail.tick(atlas, _front, _cache.answers[slot][1])
 	if c.spectating or c.get_tree().paused:
 		return false
 	_timer -= delta

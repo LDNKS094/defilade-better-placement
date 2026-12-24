@@ -19,6 +19,29 @@ func paused_range(c):
 	get_tree().paused = false
 	c.build_mode = false
 
+func publish_complete(b):
+	for step in 300:
+		b._publish_move()
+		if b._detail == null or not b._detail.waiting:
+			break
+		check(not b._pass.visible, "partial edge texture visible")
+		check(RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing edge continuation")
+	var detailed = b._visible_atlas != null and b.command._bf_range_fade
+	check((b._mat.get_shader_parameter("bp_grid").z > 0.0) == detailed, "wrong detail binding")
+	if not detailed:
+		return
+	var view = b._detail
+	check(not view.waiting and view._texture != null, "edge texture did not finish")
+	var pixels = view._texture.get_image().get_data()
+	check(pixels == view._pixels, "edge texture upload mismatch")
+	var box = b._cells[0]
+	for y in range(box.position.y, box.end.y, 3):
+		for x in range(box.position.x, box.end.x, 3):
+			var j = ((y - box.position.y) * view._width + x - box.position.x) * 2
+			if pixels[j] != b._px[y * b._n + x]:
+				check(false, "base centre changed by detail")
+				return
+
 func finish_mask(b):
 	for i in 200:
 		if not b._walking: return
@@ -178,7 +201,7 @@ func resume_fob(c):
 	check(b._walking and not b._pass.visible and b._img.get_data() == previous, "partial upload")
 	finish_mask(b)
 	check(RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing complete upload")
-	b._publish_move()
+	publish_complete(b)
 	check(b._pass.visible and not b._dirty and b._img.get_data() == b._px, "complete range hidden")
 	check(b._mat.get_shader_parameter("bp_feather") == 30.0, "FOB fade")
 	b._new_round(false)
@@ -242,7 +265,7 @@ func obstacle_removal(c):
 	check(not b._walking and not b._sampling._pending.is_empty(), "cold pit batch")
 	check_batch(c, b)
 	check_pit_preview(c, b)
-	b._publish_move()
+	publish_complete(b)
 	finish_mask(b)
 	var sample = b._discs[0]
 	var before = b.asked
@@ -264,6 +287,8 @@ func obstacle_removal(c):
 		b._cursor = centre
 		b._follow(b._disc())
 		finish_mask(b)
+		b._upload()
+		publish_complete(b)
 		check(b._asked[cell] == expected, "pit cache after obstacle change")
 	c.build_mode = false
 	b.tick(0.016)

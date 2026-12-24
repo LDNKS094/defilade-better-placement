@@ -5,20 +5,27 @@ const RADIUS_M := 54.0
 const BUFFER_M := 8.0
 const RECENTER_M := 4.0
 
-# Fold four weights per axis into two linear reads. At a cell centre the
-# middle weight is 3/4, so even an isolated answer stays above 1/2 in 2D.
+# Four linear reads. Both kernels keep an isolated cell above 0.5.
 const FILTER := """
-float bp_mask_at(vec2 uv) {
-	vec2 f = fract(uv / texel - 0.5);
+uniform sampler2D bp_detail : filter_linear, repeat_disable;
+uniform vec3 bp_grid = vec3(0.0);
+float bp_filter(sampler2D field, vec2 uv, float step_size, bool detail) {
+	vec2 f = fract(uv / step_size - 0.5);
 	vec2 l = (1.0 - f) * (1.0 - f);
 	vec2 r = f * f;
-	l = l * l * 0.125;
-	r = r * r * 0.125;
+	l = detail ? l * 0.14 : l * l * 0.125;
+	r = detail ? r * 0.14 : r * r * 0.125;
 	vec2 w = f + l - r;
-	vec2 lo = uv - (f + l / (1.0 - w)) * texel;
-	vec2 hi = uv + (1.0 - f + r / w) * texel;
-	return mix(mix(texture(mask, lo).r, texture(mask, vec2(hi.x, lo.y)).r, w.x),
-			mix(texture(mask, vec2(lo.x, hi.y)).r, texture(mask, hi).r, w.x), w.y);
+	vec2 lo = uv - (f + l / (1.0 - w)) * step_size;
+	vec2 hi = uv + (1.0 - f + r / w) * step_size;
+	return mix(mix(texture(field, lo).r, texture(field, vec2(hi.x, lo.y)).r, w.x),
+			mix(texture(field, vec2(lo.x, hi.y)).r, texture(field, hi).r, w.x), w.y);
+}
+float bp_mask_at(vec2 uv) {
+	if (bp_grid.z == 0.0) { return bp_filter(mask, uv, texel, false); }
+	vec2 p = ((uv / texel - bp_grid.xy) * 2.0 - 0.5) / bp_grid.z;
+	if (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, vec2(1.0)))) { return 0.0; }
+	return bp_filter(bp_detail, p, 1.0 / bp_grid.z, true);
 }
 """
 
@@ -54,6 +61,7 @@ var _sampling
 var _nest
 var _quick := false
 var _published := Vector2.INF
+var _detail
 var _visible_atlas
 var _visible_houses
 
@@ -104,6 +112,10 @@ func _begin(t: int, side: int) -> void:
 		_push_fade()
 
 func _new_round(fresh: bool) -> void:
+	if _detail != null:
+		_detail.clear()
+	if not _background and command._bf_range_fade and _mat != null:
+		_mat.set_shader_parameter("bp_grid", Vector3.ZERO)
 	_visible_houses = null
 	if not _background and _tool == Tool.FOB and FobHouse.enabled:
 		_visible_houses = command._bf_placement._house_range.new()
@@ -356,6 +368,8 @@ func _cover_pointer() -> void:
 		_follow(Vector3(at.x, at.y, PTR_R))
 
 func _move_region(disc: Vector3) -> void:
+	if _detail != null:
+		_detail.reset()
 	var old := _cells[0] if not _cells.is_empty() else Rect2i()
 	_cells.clear()
 	_discs.clear()
@@ -373,6 +387,13 @@ func _publish_move() -> void:
 	RenderingServer.frame_pre_draw.disconnect(_publish_move)
 	if _walking or not _active:
 		return
+	if command._bf_range_fade and _visible_atlas != null and not _cells.is_empty():
+		if _detail == null:
+			_detail = command._bf_placement._edge_view.new()
+		if not _detail.publish(self, _visible_atlas):
+			_pass.visible = false
+			RenderingServer.frame_pre_draw.connect(_publish_move)
+			return
 	if not _discs.is_empty():
 		_published = Vector2(_discs[0].x, _discs[0].y)
 		if _quick and command._bf_range_fade:
@@ -382,7 +403,7 @@ func _publish_move() -> void:
 	_push_fade()
 
 func _push_fade() -> void:
-	if _walking:
+	if _walking or (_detail != null and _detail.waiting):
 		_pass.visible = false
 	elif not _cursor_range() or _published.is_finite():
 		super._push_fade()

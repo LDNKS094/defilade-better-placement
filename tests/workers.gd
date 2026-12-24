@@ -98,8 +98,9 @@ func probe():
 	scheduler.started = true
 	scheduler.tool = Tool.TANKPIT
 	b._begin(Tool.TANKPIT, c.team)
-	var all_tiles: Array[Rect2] = []
-	atlas.reset(b, all_tiles)
+	var edge_error = check_edge_reset(b, atlas)
+	if edge_error != "":
+		return edge_error
 	atlas.prepare(b)
 	var at := Vector2(312,310)
 	var cell := Vector2i(((at - b._origin) / BuildMask.CELL_M).floor())
@@ -170,3 +171,25 @@ func check_pit_change(c, b, atlas) -> String:
 		if b._asked[key] != (2 if removed else 1):
 			return "Wrong pit answer after edit"
 	return ""
+
+func check_edge_reset(b, atlas) -> String:
+	var joint := Vector2i(2, 2)
+	var boundary: Vector2 = b._origin + Vector2(joint) * atlas.SIDE * BuildMask.CELL_M
+	var dirty: Array[Rect2] = [Rect2(boundary, Vector2.ONE)]
+	var far := Vector2i.ZERO
+	var old = atlas.request_edge(joint)
+	var retained = atlas.request_edge(far)
+	for offset in [Vector2i.LEFT, Vector2i.UP, Vector2i(-1, -1)]:
+		var id: Vector2i = joint + offset
+		atlas.publish_edge(id, atlas.request_edge(id), PackedByteArray([32]))
+	atlas.reset(b, dirty)
+	if atlas.edges.size() != 1 or not atlas.publish_edge(far, retained, PackedByteArray([32])):
+		return "Changed corner must invalidate only its four owners"
+	var fresh = atlas.request_edge(joint)
+	if atlas.publish_edge(joint, old, PackedByteArray([33])):
+		return "Stale edge result replaced a new request"
+	if not atlas.publish_edge(joint, fresh, PackedByteArray([34])) or atlas.publish_edge(joint, old, PackedByteArray([35])):
+		return "Stale edge result replaced a completed tile"
+	var all_tiles: Array[Rect2] = []
+	atlas.reset(b, all_tiles)
+	return "" if atlas.edges.is_empty() else "Full reset retained edge tiles"
