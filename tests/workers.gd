@@ -184,8 +184,17 @@ func check_edge_reset(b, atlas) -> String:
 	var retained = atlas.request_edge(far)
 	for offset in [Vector2i.LEFT, Vector2i.UP, Vector2i(-1, -1)]:
 		var id: Vector2i = joint + offset
-		atlas.publish_edge(id, atlas.request_edge(id), PackedByteArray([32]))
+		var bits := PackedByteArray()
+		bits.resize(atlas.SIDE * atlas.SIDE)
+		bits.fill(32)
+		atlas.publish_edge(id, atlas.request_edge(id), bits)
 	atlas.reset(b, dirty)
+	for id in atlas.partial_edges:
+		var bits = atlas.partial_edges[id]
+		if bits.count(0) != 1 or bits.count(32) != bits.size() - 1:
+			return "Corner invalidated unrelated mixed cells"
+	if atlas.partial_edges.size() != 3:
+		return "Missing partial edge tiles"
 	if atlas.edges.size() != 1 or not atlas.publish_edge(far, retained, PackedByteArray([32])):
 		return "Changed corner must invalidate only its four owners"
 	var fresh = atlas.request_edge(joint)
@@ -195,7 +204,7 @@ func check_edge_reset(b, atlas) -> String:
 		return "Stale edge result replaced a completed tile"
 	var all_tiles: Array[Rect2] = []
 	atlas.reset(b, all_tiles)
-	return "" if atlas.edges.is_empty() else "Full reset retained edge tiles"
+	return "" if atlas.edges.is_empty() and atlas.partial_edges.is_empty() else "Full reset retained edge tiles"
 
 # A locally completed tile can need refinement after the base snapshot is gone.
 func check_edge_batch(bp) -> String:

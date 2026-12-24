@@ -391,7 +391,9 @@ func planned_strokes(c):
 	var tr = c.trench
 	var at := Vector2(320, 4)
 	var origin := at - Vector2(16, 16)
-	tr.plan_stroke(PackedVector2Array([at - Vector2(25, 0), at, at + Vector2(25, 0)]), 0, Vector2.DOWN, c.team)
+	cache.capture(c, Tool.FOB)
+	var initial = cache.key(Tool.FOB)
+	var stroke = tr.plan_stroke(PackedVector2Array([at - Vector2(25, 0), at, at + Vector2(25, 0)]), 0, Vector2.DOWN, c.team)
 	var expected := PackedByteArray()
 	for distant in [false, true]:
 		if distant:
@@ -406,6 +408,11 @@ func planned_strokes(c):
 		else:
 			expected = batch._flags.duplicate()
 			check(expected.has(batch.BLOCK), "missing local planned trench")
+	if SupplyNet.trench_rule_on and SupplyNet.run_rule_on and tr.runs != null:
+		check(cache.key(Tool.FOB) == initial, "planned lines invalidated FOB")
+		tr.dig_stroke_now(stroke)
+		cache.capture(c, Tool.FOB)
+		check(cache.key(Tool.FOB) != initial, "dug line did not invalidate FOB")
 
 func check_batch(c, b):
 	var tr = c.trench
@@ -459,8 +466,9 @@ func reference_sample(c, b, tr, handler, p):
 func snapshot_edits(c):
 	var cache = bp._range_cache.new()
 	var fast := Vector2i(Tool.TANKPIT, c.team)
-	var idle := Vector2i(Tool.FOB, c.team)
+	var idle := Vector2i(Tool.FACTORY, c.team)
 	cache.capture(c, Tool.FOB, true)
+	var fob = cache.key(Tool.FOB)
 	for slot in [fast, idle]:
 		cache.key(slot.x)
 		cache.changes(slot)
@@ -470,6 +478,7 @@ func snapshot_edits(c):
 	cache.capture(c, Tool.FOB, true)
 	cache.key(fast.x)
 	check(cache.changes(fast).size() == 1, "added box")
+	check(fob == cache.key(Tool.FOB), "standalone box invalidated FOB")
 	a.boxes[id].center.x -= 25.0
 	a._reshape(a.boxes[id])
 	cache.capture(c, Tool.FOB, true)

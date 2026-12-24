@@ -8,6 +8,7 @@ const STRIDES := [4, 2, 1]
 var levels := {}
 # A tile holds either its pending request or the completed edge bytes.
 var edges := {}
+var partial_edges := {}
 var detail
 var distant := false
 var _near := {}
@@ -40,6 +41,7 @@ func request_edge(id: Vector2i) -> RefCounted:
 func publish_edge(id: Vector2i, ticket: RefCounted, bits: PackedByteArray) -> bool:
 	if not is_same(edges.get(id), ticket):
 		return false
+	partial_edges.erase(id)
 	edges[id] = bits
 	return true
 
@@ -53,6 +55,7 @@ func reset(mask, changes: Array[Rect2]) -> void:
 	if changes.is_empty():
 		levels.clear()
 		edges.clear()
+		partial_edges.clear()
 		_recheck.clear()
 		_review_tiles.clear()
 		_remaining.clear()
@@ -65,14 +68,15 @@ func reset(mask, changes: Array[Rect2]) -> void:
 		var count := ceili(float(_side) / SIDE)
 		# Each edge cell belongs to its top-left base sample. Only the previous
 		# cell on either axis can also depend on a changed base sample.
-		if detail != null or not edges.is_empty():
-			var first := Vector2i(((rect.position - _origin - Vector2.ONE * CELL) / (CELL * SIDE)).floor()).max(Vector2i.ZERO)
+		if detail != null or not edges.is_empty() or not partial_edges.is_empty():
+			var lo := Vector2i(((rect.position - _origin) / CELL).floor()) - Vector2i.ONE
+			var hi := Vector2i(((rect.end - _origin) / CELL).ceil())
+			var first := lo.max(Vector2i.ZERO) / SIDE
+			var dirty := Rect2i(lo, hi - lo)
 			for y in range(first.y, mini(b.y, count)):
 				for x in range(first.x, mini(b.x, count)):
 					var id := Vector2i(x, y)
-					edges.erase(id)
-					if detail != null:
-						detail.invalidate(id)
+					_invalidate_edge(id, dirty)
 		for j in range(a.y, mini(b.y, count)):
 			for i in range(a.x, mini(b.x, count)):
 				if levels.has(Vector2i(i, j)):
@@ -81,6 +85,27 @@ func reset(mask, changes: Array[Rect2]) -> void:
 				_pending.erase(Vector2i(i, j))
 				_review_tiles.erase(Vector2i(i, j))
 				_remaining.erase(Vector2i(i, j))
+
+# Keep the unaffected mixed cells even when a new tile job supersedes the old one.
+func _invalidate_edge(id: Vector2i, dirty: Rect2i) -> void:
+	var tile = edges.get(id)
+	edges.erase(id)
+	if detail != null:
+		detail.invalidate(id)
+	if not tile is PackedByteArray:
+		tile = partial_edges.get(id)
+		if tile == null:
+			return
+	var box := _bounds(id)
+	if dirty.encloses(box):
+		partial_edges.erase(id)
+		return
+	var cut := box.intersection(dirty)
+	for y in range(cut.position.y, cut.end.y):
+		var row := (y - box.position.y) * SIDE - box.position.x
+		for x in range(cut.position.x, cut.end.x):
+			tile[row + x] = 0
+	partial_edges[id] = tile
 
 func _complete(id: Vector2i) -> void:
 	levels[id] = STRIDES.size()

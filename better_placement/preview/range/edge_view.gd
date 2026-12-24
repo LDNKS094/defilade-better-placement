@@ -74,6 +74,8 @@ func _build(mask, atlas) -> void:
 			var id := Vector2i(tx, ty)
 			var tile = atlas.edges.get(id) if atlas != null else null
 			var warm := tile is PackedByteArray
+			if not warm and atlas != null:
+				tile = atlas.partial_edges.get(id)
 			var lo := (id * stride).max(box.position)
 			var hi := (id * stride + Vector2i.ONE * stride).min(end)
 			for y in range(lo.y, hi.y):
@@ -90,9 +92,11 @@ func _build(mask, atlas) -> void:
 						var a := source[k]
 						if a == source[k + 1] and a == source[k + n] and a == source[k + n + 1]:
 							continue
+						if tile != null:
+							bits = tile[local + x]
 					if not active[k] or not active[k + 1] or not active[k + n] or not active[k + n + 1]:
 						continue
-					if warm:
+					if bits:
 						_write(x, y, bits)
 					else:
 						_pending.append(k)
@@ -147,10 +151,12 @@ func _sample(mask, atlas) -> void:
 		var k := _pending[_pending.size() - 1]
 		_pending.resize(_pending.size() - 1)
 		var pos := Vector2i(k % n, k / n)
-		var tile = atlas.edges.get(pos / atlas.SIDE)
+		var id: Vector2i = pos / atlas.SIDE
+		var tile = atlas.edges.get(id)
+		var index: int = (pos.y % atlas.SIDE) * atlas.SIDE + pos.x % atlas.SIDE
 		var bits := 0
 		if tile is PackedByteArray:
-			bits = tile[(pos.y % atlas.SIDE) * atlas.SIDE + pos.x % atlas.SIDE]
+			bits = tile[index]
 		else:
 			for i in offsets.size():
 				var point: Vector2i = pos * 2 + offsets[i]
@@ -158,6 +164,12 @@ func _sample(mask, atlas) -> void:
 					_used[point] = _recent[point] if _recent.has(point) else atlas.edge_clear(mask, point)
 				if _used[point]:
 					bits |= 1 << i
+			# Retain exact foreground work across moves and tool switches.
+			if not atlas.partial_edges.has(id):
+				var partial := PackedByteArray()
+				partial.resize(atlas.SIDE * atlas.SIDE)
+				atlas.partial_edges[id] = partial
+			atlas.partial_edges[id][index] = bits | mask.command._bf_placement._edge_warm.MIXED
 		_write(pos.x, pos.y, bits)
 		if Time.get_ticks_usec() >= until:
 			break

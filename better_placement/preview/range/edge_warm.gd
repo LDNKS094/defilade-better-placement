@@ -83,6 +83,8 @@ func tick(atlas, mask, answers: PackedByteArray) -> void:
 			tile.id = id
 			tile.stale = _source == null or _stale.has(id)
 			tile.box = atlas._bounds(id)
+			if atlas.partial_edges.has(id):
+				tile.bits = atlas.partial_edges[id].duplicate()
 			tile.ticket = atlas.request_edge(id)
 			_tiles.append(tile)
 	if not _tiles.is_empty():
@@ -106,6 +108,8 @@ func _sample(worker, answers: PackedByteArray, n: int, stride: int) -> void:
 				if a == answers[k + 1] and a == answers[k + n] and a == answers[k + n + 1]:
 					continue
 				var local := (y - start.y) * stride + x - start.x
+				if tile.bits[local]:
+					continue
 				var bits := MIXED
 				for i in OFFSETS.size():
 					if tile.stale:

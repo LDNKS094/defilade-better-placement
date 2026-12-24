@@ -75,7 +75,10 @@ func round_started(mask, fresh: bool, reuse: bool, local: bool, changes: Array[R
 	var state: Array = cache.states[slot]
 	var parts := {"rules": state[0], "geometry": cache._geometry, "boxes": cache._obstacles,
 			"facilities": hash(state[1]), "links": hash(state[2]), "posts": hash(state[3])}
-	if mask._tool == CommandLayer.Tool.OUTPOST:
+	if mask._tool == CommandLayer.Tool.FOB:
+		parts.geometry = cache._fob_geometry
+		parts.erase("boxes")
+	elif mask._tool == CommandLayer.Tool.OUTPOST:
 		parts.rules = cache.selected
 		parts.world = cache._world
 	if state.size() > 4:

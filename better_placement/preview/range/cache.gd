@@ -21,6 +21,8 @@ var _pending: Array
 var _world: int
 var _gates: int
 var _geometry: int
+var _fob_geometry: int
+var _fob_terrain := {}
 var _facilities := {}
 var _posts := {}
 var _has_ruin := false
@@ -93,6 +95,7 @@ func _capture_terrain(g) -> void:
 		_terrain[Rect2(Vector2(p.x, p.z), Vector2.ZERO).grow(TrenchNet.CELL)] = true
 	stroke_bounds.clear()
 	var sections := {}
+	var planned := {}
 	for stroke in tr.strokes.values():
 		if stroke.line.is_empty():
 			continue
@@ -106,6 +109,7 @@ func _capture_terrain(g) -> void:
 			continue
 		# Planning changes the full run. Digging changes individual arc spans.
 		_terrain[area] = stroke.id
+		planned[area] = stroke.id
 		for k in stroke.spans.size():
 			if stroke.dug[k] == 0:
 				continue
@@ -135,6 +139,13 @@ func _capture_terrain(g) -> void:
 	if g.arena.plan != null:
 		for road in g.arena.plan.roads:
 			_terrain[Rect2(road.a, road.b - road.a).abs().grow(SupplyNet.ROAD_CLEAR + road.width * 0.5)] = hash(road)
+	# The native run check sees dug spans, not the bounds of planned lines.
+	_fob_terrain = _terrain
+	if SupplyNet.trench_rule_on and SupplyNet.run_rule_on and tr.runs != null and not planned.is_empty():
+		_fob_terrain = _terrain.duplicate()
+		for rect in planned:
+			if _terrain[rect] == planned[rect]:
+				_fob_terrain.erase(rect)
 	if _team < g.supply.gates.size() and g.supply._has_base(_team):
 		var gate: Vector3 = g.supply.gates[_team]
 		if gate.is_finite():
@@ -160,8 +171,10 @@ func _capture_boxes(arena: Arena) -> void:
 	for index in range(start, arena.boxes.size()):
 		_update_box(arena, index, dirty)
 	# A tool may be idle for many captures. Consume its changes only in changes().
-	for state: Array in states.values():
-		if state.size() > 4:
+	for slot: Vector2i in states:
+		# FOB checks supply obstacles and buildings, not standalone Arena boxes.
+		var state: Array = states[slot]
+		if slot.x != Tool.FOB and state.size() > 4:
 			state[4].boxes.merge(dirty)
 
 func _update_box(arena: Arena, index: int, dirty: Dictionary) -> void:
@@ -297,7 +310,9 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 	if world != _world:
 		_capture_terrain(g)
 		# Re-registering an identical road does not change clearance.
-		_geometry = hash([_terrain, _bases, _dug, tr.runs._f.keys() if tr.runs != null else []])
+		var geometry := hash([_bases, _dug, tr.runs._f.keys() if tr.runs != null else []])
+		_geometry = hash([_terrain, geometry])
+		_fob_geometry = hash([_fob_terrain, geometry])
 		_world = world
 	var obstacles := obstacle_key(g.arena)
 	if obstacles != _obstacles:
@@ -365,7 +380,9 @@ func key(tool: int) -> int:
 	var pits := pit_regions if tool == Tool.TANKPIT else {}
 	var works := _works if tool in QUICK else {}
 	var lines := _lines if tool in QUICK else {}
-	var stamp := hash([_pending, _world if auto_link else _geometry, _obstacles, pits, works, lines, _road_blocks if tool == Tool.FOB else null])
+	var obstacles = _road_blocks if tool == Tool.FOB else _obstacles
+	var geometry := _fob_geometry if tool == Tool.FOB else _geometry
+	var stamp := hash([_pending, _world if auto_link else geometry, obstacles, pits, works, lines])
 	var reach := _reach
 	if auto_link:
 		# A changed obstacle can affect the route all the way back to the parent.
@@ -385,7 +402,7 @@ func key(tool: int) -> int:
 		spacing = maxf(spacing, Facility.NEAR_BASE + 1.0)
 	_pending.append({
 		"road_blocks": _road_blocks if tool == Tool.FOB else {},
-		"terrain": _terrain, "dug": _dug, "bases": _bases, "boxes": {},
+		"terrain": _fob_terrain if tool == Tool.FOB else _terrain, "dug": _dug, "bases": _bases, "boxes": {},
 		"spacing": spacing, "reach": reach, "pits": pits, "works": works, "lines": lines,
 	})
 	return stamp
