@@ -75,6 +75,7 @@ func previews(c):
 			check(b._pass.visible and b._img.get_data() == b._px, "incomplete quick range")
 			if tool == Tool.WIRE:
 				check_distant_edit(b)
+				check_wire_edit(b)
 				var previous = b._img.get_data()
 				b._cursor += Vector2(35, 0)
 				b._follow(b._disc())

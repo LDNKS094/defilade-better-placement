@@ -261,6 +261,30 @@ func resume_fob(c):
 	c.build_mode = false
 	b.tick(0.016)
 
+func check_wire_edit(b):
+	# A tiny obstacle hits one midpoint without touching any two-metre centres.
+	b._cursor = Vector2.ZERO
+	b._move_region(b._sample_disc(b._disc()))
+	publish_complete(b)
+	var point = b._detail._recent.find_key(255)
+	if point == null:
+		check(false, "missing open wire midpoint")
+		return
+	var p = b._origin + Vector2(point) + Vector2.ONE
+	var base = b._px.duplicate()
+	var initial = b._detail._pixels.duplicate()
+	var id = g.arena.add_box(Vector3(p.x, 0, p.y), Vector3(0.2, 2, 0.2), null,
+			{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
+	for remove in [false, true]:
+		if remove:
+			g.arena.remove_box(id)
+		b._key = b._key_now()
+		b._new_round(false)
+		publish_complete(b)
+		check(b._px == base, "midpoint edit changed wire base grid")
+		check(b._detail._recent.get(point) == (255 if remove else 0), "stale wire midpoint")
+		check((b._detail._pixels == initial) == remove, "wire edge after obstacle edit")
+
 func check_distant_edit(b):
 	var grid = b._mat.get_shader_parameter("bp_grid")
 	var distant = g.arena.add_box(Vector3(-320, 0, -180), Vector3(3, 2, 3), null,
@@ -317,6 +341,13 @@ func obstacle_removal(c):
 		b._upload()
 		publish_complete(b)
 		check(b._asked[cell] == expected, "pit cache after obstacle change")
+	# Switch with another detail pass queued, before frame_pre_draw runs.
+	b._move_region(b._discs[0])
+	check(RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing queued pit redraw")
+	c.tool = Tool.FACTORY
+	b.tick(0.016)
+	check(not RenderingServer.frame_pre_draw.is_connected(b._publish_move), "late pit redraw on factory")
+	check(b._detail == null and b._mat.get_shader_parameter("bp_grid").z == 0.0, "pit detail leaked to factory")
 	c.build_mode = false
 	b.tick(0.016)
 

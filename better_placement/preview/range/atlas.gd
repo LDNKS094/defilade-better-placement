@@ -51,8 +51,6 @@ func reset(mask, changes: Array[Rect2]) -> void:
 	_housing = null
 	_door_frame = -1
 	if changes.is_empty():
-		if detail != null:
-			detail.reset()
 		levels.clear()
 		edges.clear()
 		_recheck.clear()
@@ -283,6 +281,8 @@ func poll() -> void:
 		_housing = null
 
 func cancel() -> void:
+	if detail != null:
+		detail.reset()
 	if _task >= 0:
 		_worker.cancel()
 

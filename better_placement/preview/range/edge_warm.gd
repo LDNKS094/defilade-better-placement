@@ -10,6 +10,7 @@ var _source
 var _changed := false
 var _stale := {}
 var _task := -1
+var _stop: Semaphore
 var _tiles := []
 var _reviewed := {}
 
@@ -33,16 +34,19 @@ func invalidate(id: Vector2i) -> void:
 	_changed = true
 
 func reset() -> void:
+	if _task >= 0:
+		_stop.post()
+	_reviewed.clear()
 	_stale.clear()
 	_source = null
 	_changed = false
 
 func close() -> void:
+	reset()
 	if _task >= 0:
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
 	_tiles.clear()
-	reset()
 
 func changed() -> void:
 	_changed = true
@@ -83,12 +87,15 @@ func tick(atlas, mask, answers: PackedByteArray) -> void:
 			_tiles.append(tile)
 	if not _tiles.is_empty():
 		_tiles.reverse() # Review earlier imports first.
+		_stop = Semaphore.new()
 		_task = WorkerThreadPool.add_task(_sample.bind(_source, answers.duplicate(), n, atlas.SIDE), false, "Placement edges")
 	if done == count * count:
 		_source = null
 
 func _sample(worker, answers: PackedByteArray, n: int, stride: int) -> void:
 	for tile: Tile in _tiles:
+		if _stop.try_wait():
+			return
 		var start := tile.box.position
 		var end := tile.box.end.min(Vector2i.ONE * (n - 1))
 		tile.bits.resize(stride * stride)
@@ -101,7 +108,10 @@ func _sample(worker, answers: PackedByteArray, n: int, stride: int) -> void:
 				var local := (y - start.y) * stride + x - start.x
 				var bits := MIXED
 				for i in OFFSETS.size():
-					var code: int = 0 if tile.stale else worker.edge_answer(Vector2i(x, y) * 2 + OFFSETS[i])
+					if tile.stale:
+						tile.pending.append((local << 6) | (i << 3))
+						continue
+					var code: int = worker.edge_answer(Vector2i(x, y) * 2 + OFFSETS[i])
 					if code == worker.CLEAR:
 						bits |= 1 << i
 					elif code != worker.BLOCKED:

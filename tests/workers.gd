@@ -98,7 +98,10 @@ func probe():
 	scheduler.started = true
 	scheduler.tool = Tool.TANKPIT
 	b._begin(Tool.TANKPIT, c.team)
-	var edge_error = check_edge_reset(b, atlas)
+	var edge_error = check_edge_batch(c._bf_placement)
+	if edge_error != "":
+		return edge_error
+	edge_error = check_edge_reset(b, atlas)
 	if edge_error != "":
 		return edge_error
 	atlas.prepare(b)
@@ -193,3 +196,25 @@ func check_edge_reset(b, atlas) -> String:
 	var all_tiles: Array[Rect2] = []
 	atlas.reset(b, all_tiles)
 	return "" if atlas.edges.is_empty() else "Full reset retained edge tiles"
+
+# A locally completed tile can need refinement after the base snapshot is gone.
+func check_edge_batch(bp) -> String:
+	var atlas = bp._atlas.new()
+	atlas._side = 2
+	atlas._complete(Vector2i.ZERO)
+	var warm = bp._edge_warm.new()
+	atlas.detail = warm
+	var answers := PackedByteArray([1, 1, 1, 2])
+	warm.changed()
+	warm.tick(atlas, null, answers)
+	WorkerThreadPool.wait_for_task_completion(warm._task)
+	var tile = warm._tiles[0]
+	var valid = tile.pending.size() == 5 and tile.bits[0] == warm.MIXED
+	# Simulate the next tile boundary after cancellation, independent of timing.
+	atlas.cancel()
+	warm._task = -1
+	tile.pending.clear()
+	warm._sample(null, answers, 2, atlas.SIDE)
+	if not tile.pending.is_empty():
+		return "Cancelled edge sampling continued"
+	return "" if valid else "Missing live edge checks without a snapshot"
