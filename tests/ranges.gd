@@ -302,6 +302,28 @@ func check_pit_preview(c, b):
 		return
 	check(false, "no legal pit preview site")
 
+func planned_strokes(c):
+	var batch = bp._range_batch.new()
+	var cache = bp._range_cache.new()
+	var tr = c.trench
+	var at := Vector2(320, 4)
+	var origin := at - Vector2(16, 16)
+	tr.plan_stroke(PackedVector2Array([at - Vector2(25, 0), at, at + Vector2(25, 0)]), 0, Vector2.DOWN, c.team)
+	var expected := PackedByteArray()
+	for distant in [false, true]:
+		if distant:
+			for j in 6:
+				var p := Vector2(-400, j * 15)
+				tr.plan_stroke(PackedVector2Array([p, p + Vector2(200, 0)]), 0, Vector2.DOWN, c.team)
+		cache.capture(c, Tool.WIRE)
+		batch._window(origin, 2.0, Vector2i(17, 17))
+		batch._line_ground(tr, 0.45, cache)
+		if distant:
+			check(batch._flags == expected, "distant planned trenches changed wire clearance")
+		else:
+			expected = batch._flags.duplicate()
+			check(expected.has(batch.BLOCK), "missing local planned trench")
+
 func check_batch(c, b):
 	var tr = c.trench
 	var line = c.tool in [Tool.WIRE, Tool.HESCO, Tool.TANKTRAP]

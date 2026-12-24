@@ -106,19 +106,12 @@ func _ghost_line(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorAr
 		return
 	_bf_line_preview().draw_line_tool(self, v, n, cl)
 
-func _ghost_area(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray) -> void:
-	_bf_read_pit_preview = true
-	super._ghost_area(v, n, cl)
-	_bf_read_pit_preview = false
-	if cl.is_empty() or not _bf_local_input():
-		return
-	var preview = _bf_placement._preview
-	if _bf_placement._tools.uses_site(tool):
-		_bf_site_model = preview.draw_site(self, _area_at(), cl[0], _bf_placement._api)
-		if _bf_site_model != null:
-			v.clear()
-			n.clear()
-			cl.clear()
+func _bf_draw_site(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray) -> void:
+	_bf_site_model = _bf_placement._preview.draw_site(self, _area_at(), cl[0], _bf_placement._api)
+	if _bf_site_model != null:
+		v.clear()
+		n.clear()
+		cl.clear()
 
 func _bf_clear_models() -> void:
 	if is_instance_valid(_bf_lines):
@@ -271,25 +264,15 @@ func select_tool(command: Node, tool: int, api) -> void:
 	if _hull_size.x <= 0.0 or _hull_size.z <= 0.0:
 		api.log_error("Invalid preview hull tool=%d size=%s" % [tool, _hull_size])
 
-func draw(placement: Node, at: Vector3, held: bool, axis: Vector3, arrow: Vector3) -> void:
+func draw(placement: Node, vertices: PackedVector3Array, normals: PackedVector3Array, colours: PackedColorArray) -> void:
 	var command: Node = placement._command
 	var tool: int = placement._tool
-	var ghost: MeshInstance3D = command.get("_ghost")
-	if not at.is_finite() or not is_instance_valid(ghost) or not ghost.is_visible_in_tree():
+	if vertices.is_empty() or not command._ghost.is_visible_in_tree():
 		clear()
 		return
-	var vertices := PackedVector3Array()
-	var normals := PackedVector3Array()
-	var colours := PackedColorArray()
-	# The second mesh pass must not process the drag again or add a second arrow.
-	var dragging: bool = command._dragging
-	command._dragging = false
-	command.call("_ghost_area", vertices, normals, colours)
-	command._dragging = dragging
-	if vertices.is_empty():
-		ghost.mesh = null
-		clear()
-		return
+	var held: bool = placement._anchor.is_finite()
+	var at: Vector3 = placement._anchor if held else command._area_at()
+	var axis: Vector3 = placement._axis(at)
 	if tool == Tool.OUTPOST:
 		if held:
 			_tint_outpost(command, vertices, colours, at)
@@ -306,19 +289,7 @@ func draw(placement: Node, at: Vector3, held: bool, axis: Vector3, arrow: Vector
 		else:
 			reach = _rotate_preview(command, tool, vertices, normals, colours, at, axis) + 0.6
 			tone = colours[0]
-		if arrow != Vector3.ZERO:
-			_add_arrow(command, vertices, normals, colours, at, arrow, held, reach, tone)
-		if vertices.is_empty():
-			ghost.mesh = null
-			return
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = vertices
-	arrays[Mesh.ARRAY_NORMAL] = normals
-	arrays[Mesh.ARRAY_COLOR] = colours
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	ghost.mesh = mesh
+		_add_arrow(command, vertices, normals, colours, at, axis, held, reach, tone)
 
 func _draw_model(command: Node, tool: int, at: Vector3, axis: Vector3,
 		v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray) -> float:

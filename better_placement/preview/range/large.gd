@@ -256,14 +256,14 @@ func _way_clear(way: WayField, p: Vector2, foot: Rect2) -> bool:
 func _trenches(tr: TrenchNet, foot: Rect2, cache) -> void:
 	if not SupplyNet.trench_rule_on:
 		return
-	for cell in tr.cells:
+	var extent := Rect2(_bounds.position + foot.position, _bounds.size + foot.size).grow(1.0)
+	for cell in _grid.nearby_cells(tr, tr.cells, extent.grow(TrenchNet.CELL)):
 		var w := tr.centre_of(cell)
 		var rect := Rect2(Vector2(w.x, w.z), Vector2.ZERO).grow(TrenchNet.CELL)
 		_grid._mark(Rect2(rect.position - foot.end, rect.size + foot.size), CELL)
 	var runs := tr.runs
 	if not SupplyNet.run_rule_on or runs == null:
 		return
-	var extent := Rect2(_bounds.position + foot.position, _bounds.size + foot.size).grow(1.0)
 	var lo := Vector2i(((extent.position + Vector2.ONE * runs.half) / TrenchRuns.TILE).floor())
 	var hi := Vector2i(((extent.end + Vector2.ONE * runs.half) / TrenchRuns.TILE).floor())
 	const D := SupplyNet.RUN_STEP

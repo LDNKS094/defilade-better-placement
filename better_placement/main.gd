@@ -339,8 +339,12 @@ func _submit(listener := Callable()) -> void:
 
 func _process(_delta: float) -> void:
 	_radar.update()
-	if not _sync():
-		return
+	# No area callback when the player leaves placement or switches to a brush.
+	if (not is_instance_valid(_command) or not _command.is_inside_tree()
+			or (_tool >= 0 and (_command.tool != _tool or not _command._bf_placing()))):
+		_sync()
+
+func _prepare_area() -> void:
 	if _anchor.is_finite():
 		if not _command.get("_dragging") or not Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
 			_end_drag()
@@ -348,6 +352,3 @@ func _process(_delta: float) -> void:
 			_update_direction(Input.is_key_pressed(KEY_CTRL))
 	if _tool in [Tool.TANKPIT, Tool.OUTPOST]:
 		_command.set("_pit_face", _direction)
-	var at: Vector3 = _anchor if _anchor.is_finite() else _command.call("_area_at")
-	var axis := _axis(at) if at.is_finite() else Vector3.BACK
-	_preview.draw(self, at, _anchor.is_finite(), axis, axis)

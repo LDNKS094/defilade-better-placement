@@ -10,7 +10,7 @@ func check(ok, label):
 
 func contracts():
 	var methods = {
-		CommandLayer: {"_area_error":3, "_commit_area":0, "_ghost_area":3, "ground_error":3, "_can_place":1},
+		CommandLayer: {"_area_error":3, "_commit_area":0, "_ghost_area":3, "_ghost_spacing":3, "ground_error":3, "_can_place":1},
 		BuildMask: {"idle_step":1, "tick":1, "_regions":0},
 		SupplyNet: {"_road_between":3, "_way_back":3, "build_facility":3},
 		Facility: {"setup":5, "register_departure":1, "vehicle_exit_point":0},
@@ -62,6 +62,9 @@ func previews(c):
 		c.tool = tool
 		b.tick(0.016)
 		c._refresh_ghost()
+		if tool in [Tool.FACTORY, Tool.BARRACKS, Tool.TANKPIT] and c._area_at().is_finite():
+			check(bp._preview._model != null and bp._preview._model.visible, "missing area model " + str(tool))
+			check(c._ghost.mesh != null, "missing direction arrow " + str(tool))
 		check(b._active and b._tool == tool, "mask " + str(tool))
 		if b._quick and b._cursor_range():
 			check(not b._pass.visible, "partial range visible")
@@ -280,4 +283,5 @@ func probe():
 		base_exits()
 		resume_fob(g.command)
 		obstacle_removal(g.command)
+		planned_strokes(g.command)
 	return ", ".join(failures)

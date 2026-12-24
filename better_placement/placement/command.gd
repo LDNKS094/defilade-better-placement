@@ -35,6 +35,28 @@ func _take_input(event: InputEvent) -> void:
 		return
 	super._take_input(event)
 
+# The rotated base rebuilds its footprint, including spacing, after _ghost_area.
+var _bf_replacing_base := false
+
+func _ghost_spacing(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray) -> void:
+	if not _bf_replacing_base:
+		super._ghost_spacing(v, n, cl)
+
+# Modify the native buffers before CommandLayer uploads its mesh.
+func _ghost_area(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray) -> void:
+	var managed: bool = _bf_placing() and _bf_placement._sync() and _bf_placement._command == self
+	if managed:
+		_bf_placement._prepare_area()
+		_bf_replacing_base = _bf_placement._tools.is_base(tool)
+	_bf_read_pit_preview = true
+	super._ghost_area(v, n, cl)
+	_bf_read_pit_preview = false
+	if managed:
+		_bf_replacing_base = false
+		_bf_placement._preview.draw(_bf_placement, v, n, cl)
+	elif not cl.is_empty() and _bf_local_input() and has_method("_bf_draw_site") and _bf_placement._tools.uses_site(tool):
+		call("_bf_draw_site", v, n, cl)
+
 # Only the ghost and the tooltip may reuse the current frame's verdict.
 var _bf_read_pit_preview := false
 var _bf_pit_key := []

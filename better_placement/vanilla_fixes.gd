@@ -45,8 +45,8 @@ class NetHint extends MeshInstance3D:
 				return
 			flags = handler.check(PackedVector2Array([Vector2(at.x, at.z)]), command.team)
 		message = command._bf_placement._locale.text(handler.why(flags))
+		# Input and brush updates can both refresh this hint before the next draw.
 		set_process(true)
-		_follow_cursor()
 
 	func _process(_delta: float) -> void:
 		_follow_cursor()

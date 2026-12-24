@@ -35,6 +35,7 @@ var _reach: float
 var _terrain := {}
 var _dug := {}
 var trench_bounds: Array[Rect2] = []
+var stroke_bounds := {}
 var pit_regions := {}
 var _bases := {}
 var _box_rects: Array[Rect2] = []
@@ -87,6 +88,7 @@ func _capture_terrain(g) -> void:
 	for cell in tr.cells:
 		var p := tr.centre_of(cell)
 		_terrain[Rect2(Vector2(p.x, p.z), Vector2.ZERO).grow(TrenchNet.CELL)] = true
+	stroke_bounds.clear()
 	var sections := {}
 	for stroke in tr.strokes.values():
 		if stroke.line.is_empty():
@@ -94,6 +96,7 @@ func _capture_terrain(g) -> void:
 		var bounds := Rect2(stroke.line[0], Vector2.ZERO)
 		for point in stroke.line:
 			bounds = bounds.expand(point)
+		stroke_bounds[stroke.id] = bounds
 		var area := bounds.grow(TrenchNet.CELL)
 		if not TrenchBrush.is_line(stroke.kind):
 			_terrain[area] = hash([stroke.id, stroke.dug])

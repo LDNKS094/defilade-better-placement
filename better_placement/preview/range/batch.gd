@@ -245,8 +245,8 @@ func sample(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 		radius = 0.95 if hesco else channel + (0.35 if trap else 0.15)
 		edge = tr.half - handler.FIELD_LINES.EDGE
 		_ground(tr, radius, mask._tool)
-		_line_ground(tr, channel)
-		_lines(tr, handler, mask._tool)
+		_line_ground(tr, channel, mask._ranges)
+		_lines(tr, handler, mask._tool, mask._ranges._lines)
 	var road_pad := radius - TrenchNet.WAY_SHOULDER
 	var water: WaterNet = mask.game.arena.water if hesco else null
 	for k in pending:
@@ -286,17 +286,39 @@ func _ground(tr: TrenchNet, radius: float, tool: int) -> void:
 			for wing in house.wings:
 				_rectangle(wing)
 
-func _line_ground(tr: TrenchNet, channel: float) -> void:
-	for cell in tr.cells:
+# Work dictionaries also contain synthetic keys for distant line sections.
+# Bound cell lookups by the current window, including cells touching its edges.
+func nearby_cells(tr: TrenchNet, cells: Dictionary, area: Rect2) -> Array:
+	if cells.is_empty():
+		return []
+	var lo := tr.cell_of(Vector3(area.position.x, 0, area.position.y))
+	var hi := tr.cell_of(Vector3(area.end.x, 0, area.end.y))
+	var window := Rect2i(lo, hi - lo + Vector2i.ONE).grow(1)
+	var found := []
+	if cells.size() < window.get_area():
+		for cell: Vector2i in cells:
+			if window.has_point(cell):
+				found.append(cell)
+	else:
+		for y in range(window.position.y, window.end.y):
+			for x in range(window.position.x, window.end.x):
+				var cell := Vector2i(x, y)
+				if cells.has(cell):
+					found.append(cell)
+	return found
+
+func _line_ground(tr: TrenchNet, channel: float, cache) -> void:
+	for cell in nearby_cells(tr, tr.cells, _bounds):
 		_mark_cell(tr, cell)
-	for cell in tr.works:
+	for cell in nearby_cells(tr, tr.works, _bounds):
 		if String(tr.job_at(cell)).is_empty() and tr.works[cell].get("meta", {}).is_empty():
 			_mark_cell(tr, cell)
 
-	# TrenchNet.section_near reconstructs every planned piece per point.
-	# Reconstruct each active span once, then test just its expanded bounds.
 	var reach := channel + 1.2
+	var area := _bounds.grow(reach + EPS)
 	for stroke in tr.strokes.values():
+		if cache.stroke_bounds.has(stroke.id) and not area.intersects(cache.stroke_bounds[stroke.id], true):
+			continue
 		for k in stroke.spans.size():
 			if not tr.works.has(TrenchNet.section_key(stroke.id, k)):
 				continue
@@ -326,7 +348,7 @@ func _planned_segment(a: Vector2, b: Vector2, reach: float) -> void:
 			if FrontWorks._seg_dist(_origin + Vector2(x, y) * _step, a, b) < reach:
 				_flags[y * _width + x] |= BLOCK
 
-func _lines(tr: TrenchNet, handler, tool: int) -> void:
+func _lines(tr: TrenchNet, handler, tool: int, lines: Dictionary) -> void:
 	if tool == Tool.HESCO:
 		for col in handler._cols_near(_bounds.get_center(), _bounds.size.length() * 0.5 + handler.FOOT * 1.5):
 			_column(col.at, col.yaw, handler)
@@ -345,7 +367,7 @@ func _lines(tr: TrenchNet, handler, tool: int) -> void:
 			reach = 1.6
 		elif tool == Tool.HESCO and line.job == DitchLine.JOB:
 			reach = 3.0
-		if reach > 0:
+		if reach > 0 and (not lines.has(line.id) or _bounds.grow(reach).intersects(lines[line.id][0], true)):
 			_crowding(line, tr, reach)
 
 func _crowding(line, tr: TrenchNet, reach: float) -> void:
