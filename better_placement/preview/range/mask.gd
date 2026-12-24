@@ -5,7 +5,7 @@ const RADIUS_M := 54.0
 const BUFFER_M := 8.0
 const RECENTER_M := 4.0
 
-# Four linear reads. Both kernels keep an isolated cell above 0.5.
+# Four linear reads per sample. Keep the original 2 m kernel on the base grid.
 const FILTER := """
 uniform sampler2D bp_detail : filter_linear, repeat_disable;
 uniform vec3 bp_grid = vec3(0.0);
@@ -13,40 +13,35 @@ float bp_filter(sampler2D field, vec2 uv, float step_size, bool detail) {
 	vec2 f = fract(uv / step_size - 0.5);
 	vec2 l = (1.0 - f) * (1.0 - f);
 	vec2 r = f * f;
-	l = detail ? l * 0.14 : l * l * 0.125;
-	r = detail ? r * 0.14 : r * r * 0.125;
+	l = detail ? l * (1.0 - f) / 6.0 : l * l * 0.125;
+	r = detail ? r * f / 6.0 : r * r * 0.125;
 	vec2 w = f + l - r;
 	vec2 lo = uv - (f + l / (1.0 - w)) * step_size;
 	vec2 hi = uv + (1.0 - f + r / w) * step_size;
 	return mix(mix(texture(field, lo).r, texture(field, vec2(hi.x, lo.y)).r, w.x),
 			mix(texture(field, vec2(lo.x, hi.y)).r, texture(field, hi).r, w.x), w.y);
 }
-// Compare the inner gradient with the full window. A single texel's
-// deviation from the mean oscillates along straight, oblique edges.
+// Average a 3x3 neighbourhood of cubic B-spline samples along broad edges.
+// Opposite sides of a narrow strip cancel, leaving the centre profile intact.
 float bp_smooth_edge(vec2 p, float pixel) {
-	float base = bp_filter(bp_detail, p, pixel, true);
-	if (base <= 0.0 || base >= 1.0) { return base; }
-	vec2 inner = vec2(0.0);
-	vec4 rows = vec4(0.0);
-	vec4 cols = vec4(0.0);
-	for (int y = 0; y < 4; y++) {
-		for (int x = 0; x < 4; x++) {
-			vec2 offset = vec2(float(x), float(y)) - 1.5;
-			float v = textureLod(bp_detail, p + offset * pixel, 0.0).r;
-			if (x > 0 && x < 3 && y > 0 && y < 3) {
-				inner += offset * v;
-			}
-			rows[y] += v;
-			cols[x] += v;
+	float center = bp_filter(bp_detail, p, pixel, true);
+	if (center <= 0.0 || center >= 1.0) { return center; }
+	float sum = center;
+	vec2 gradient = vec2(0.0);
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			if (x == 0 && y == 0) { continue; }
+			vec2 delta = vec2(float(x), float(y));
+			float v = bp_filter(bp_detail, p + delta * pixel, pixel, true);
+			sum += v;
+			gradient += delta * v;
 		}
 	}
-	float mean = dot(rows, vec4(0.0625));
-	vec2 contrast = vec2(cols.w - cols.x, rows.w - rows.x) * 0.25;
-	// Strong outer contrast keeps the full edge smooth between sample centres.
-	float strength = max(dot(contrast, inner), dot(contrast, contrast) - 0.55);
-	float blend = smoothstep(0.13, 0.32, strength);
-	blend *= smoothstep(0.0, 0.1, min(base, 1.0 - base));
-	return mix(base, clamp(2.0 * mean - 0.5, 0.0, 1.0), blend);
+	gradient /= 3.0;
+	float blend = smoothstep(0.0, 0.25, dot(gradient, gradient));
+	// Restore contrast across thin diagonal strips where both sides cancel.
+	float thin = 1.0 - blend;
+	return clamp(mix(center, sum / 9.0, blend - 0.4 * thin * thin), 0.0, 1.0);
 }float bp_mask_at(vec2 uv) {
 	if (bp_grid.z == 0.0) { return bp_filter(mask, uv, texel, false); }
 	vec2 p = ((uv / texel - bp_grid.xy) * 2.0 - 0.5) / bp_grid.z;
