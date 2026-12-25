@@ -115,6 +115,13 @@ func routes_input(f: Fob, editor, network) -> String:
 		return loading_problem
 	if g._intro_t >= 0:
 		g._end_intro()
+	var menu = g.command.get("_fob_menu")
+	menu.open_on(g, f)
+	await wait_frames(3)
+	var choose: Button = editor.menu._choose
+	if not is_instance_valid(choose) or not choose.is_visible_in_tree() or choose.get_index() >= menu._buy.get_index():
+		return "Missing source control above the purchase buttons"
+	var alpha: float = menu.modulate.a
 	var baseline := routes_snapshot(f)
 	var current: Dictionary = editor._current
 	var roads: Array = current.get("roads", [])
@@ -198,6 +205,8 @@ func routes_input(f: Fob, editor, network) -> String:
 	await RenderingServer.frame_post_draw
 	if overlay.draw.is_connected(on_draw):
 		overlay.draw.disconnect(on_draw)
+	if not menu.is_open() or menu.modulate.a != 0.0 or g.command.selected_fob != f:
+		return "Dragging must hide the FOB menu without closing it or losing selection"
 	if not started or not drew_candidate[0]:
 		return ("Injected left drag did not draw a route candidate: started=%s current.size=%d " +
 			"gui_get_hovered_control=%s press_hover=%s _drag_index=%d candidate_empty=%s %s") % [
@@ -210,6 +219,8 @@ func routes_input(f: Fob, editor, network) -> String:
 	routes_pointer(finish, MOUSE_BUTTON_RIGHT, false, MOUSE_BUTTON_MASK_LEFT)
 	routes_pointer(finish, MOUSE_BUTTON_LEFT)
 	await wait_frames(2)
+	if not menu.is_open() or menu.modulate.a != alpha:
+		return "Cancelling a route drag did not restore the FOB menu"
 	if editor._drag_index >= 0 or overlay.get("_dragging") or routes_snapshot(f) != baseline:
 		return "Injected right click did not cancel the drag without changing the route"
 
@@ -221,6 +232,8 @@ func routes_input(f: Fob, editor, network) -> String:
 		return "Injected second left drag did not produce a valid candidate"
 	routes_pointer(finish, MOUSE_BUTTON_LEFT)
 	await wait_frames(2)
+	if not menu.is_open() or menu.modulate.a != alpha:
+		return "Committing a route drag did not restore the FOB menu"
 	var committed: Dictionary = editor._current
 	if committed.get("points") != candidate.points or g.supply.haul_path(f) != candidate.path:
 		return "Injected left release did not commit the displayed candidate"

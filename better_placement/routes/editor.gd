@@ -68,6 +68,8 @@ func cancel() -> bool:
 		return false
 	_drag_index = -1
 	_dragging = false
+	if menu != null:
+		menu.end_drag()
 	_choosing_upstream = false
 	_targets = []
 	_hovered = {}
@@ -332,6 +334,8 @@ func _update_candidate(cursor: Vector2) -> void:
 		if cursor.distance_squared_to(_press) < DRAG_THRESHOLD * DRAG_THRESHOLD:
 			return
 		_dragging = true
+		if menu != null:
+			menu.begin_drag(_fob)
 	var target := _ground() + _offset
 	if not target.is_finite():
 		_candidate = {}
