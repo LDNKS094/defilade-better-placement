@@ -275,6 +275,8 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 	var _timing = mask.command._bf_placement._measure(&"line_ground" if _step == BuildMask.CELL_M else &"line_edge")
 	var brush := mask._tool == Tool.TRENCH
 	var stamp := brush and not TrenchBrush.is_line(mask._brush_kind)
+	var crossing: bool = brush and mask.command._bf_crossing_brush(mask._brush_kind)
+	var crossing_window = tr._bf_crossing_window(_bounds) if crossing else null
 	var stamp_r: float = mask._ranges.stamp_radius(mask._brush_kind) if stamp else 0.0
 	var hesco := mask._tool == Tool.HESCO
 	var trap := mask._tool == Tool.TANKTRAP
@@ -310,8 +312,8 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 			ok = maxf(absf(p.x), absf(p.y)) <= edge
 			if ok and flags & POINT:
 				ok = not tr._on_point(w, radius)
-			if ok and flags & ROAD:
-				ok = not tr._on_way(w, road_pad)
+			if ok and flags & ROAD and tr._on_way(w, road_pad):
+				ok = crossing and not crossing_window.shut(tr.game, p, radius)
 			if ok and flags & ROCK:
 				ok = not _line_rocks.near(p, radius + Terraces.FOOT)
 			if ok and stamp:

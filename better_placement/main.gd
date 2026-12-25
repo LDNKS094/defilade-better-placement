@@ -171,7 +171,13 @@ func _attach_world(node: Node) -> void:
 	if node is WorkFootprint and not node.has_method("_bf_pits"):
 		if not _preview.is_outline(node):
 			_extensions.attach_script(node, "buildings/construction.gd")
-	elif node is CoverSystem or node is TacticalMap or node is TrenchNet:
+	elif node is TrenchNet:
+		var methods: String = _extensions.methods("world/crossing_ground.gd")
+		methods += "\n" + _extensions.methods("world/crossings.gd")
+		if _restore.free_rotation():
+			methods += "\n" + _extensions.methods("world/trench.gd")
+		_extensions.attach(node, methods)
+	elif node is CoverSystem or node is TacticalMap:
 		if _restore.free_rotation():
 			_attach_geometry(node)
 	elif node is SupplyNet:
@@ -181,8 +187,6 @@ func _attach_world(node: Node) -> void:
 func _attach_geometry(node: Node) -> bool:
 	if node is CoverSystem:
 		return _extensions.attach_script(node, "world/cover.gd") != null
-	if node is TrenchNet:
-		return _extensions.attach_script(node, "world/trench.gd") != null
 	if _extensions.attach_script(node, "world/navigation.gd") == null:
 		return false
 	node.set("_bf_slice", _collision.solid_boxes)

@@ -4,6 +4,8 @@ const Tool = CommandLayer.Tool
 var _batch
 var _large
 var _outpost_ring_at := Vector3.INF
+var _crossing_frame := -1
+var _crossing_window
 
 # Quick tools publish a complete disc. Only queue uncached cells, once each.
 var _pending := PackedInt32Array()
@@ -91,7 +93,17 @@ func query(mask, at: Vector3) -> bool:
 		if not TrenchBrush.is_line(mask._brush_kind):
 			return c._stamp_ok(c._stamp_at(p))
 		var radius := TrenchBrush.width_of(mask._brush_kind) * 0.5 + 0.15
-		return maxf(absf(p.x), absf(p.y)) <= c.trench.half - TrenchBrush.EDGE and not c.trench.blocked_at(at, radius)
+		var tr := c.trench
+		if maxf(absf(p.x), absf(p.y)) > tr.half - TrenchBrush.EDGE:
+			return false
+		if mask._tool == Tool.TRENCH and c._bf_crossing_brush(mask._brush_kind) and tr._on_way(at, radius - TrenchNet.WAY_SHOULDER):
+			var frame := Engine.get_process_frames()
+			if _crossing_frame != frame:
+				_crossing_frame = frame
+				_crossing_window = tr._bf_crossing_window(Rect2(p, Vector2.ZERO))
+			var arena: Arena = tr.game.arena
+			return not _crossing_window.shut(tr.game, p, radius) and arena.building_at(at) == null
+		return not tr.blocked_at(at, radius)
 	return c._can_place(c.trench.cell_of(at))
 
 # Each candidate keeps its automatic heading while the live ghost turns.

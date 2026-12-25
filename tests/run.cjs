@@ -21,6 +21,7 @@ function checkFiles(game) {
   check('patches/fob.patch');
   check('patches/pit.patch');
   check('patches/nest.patch');
+  check('patches/crossings.patch');
   for (const file of files) {
     const source = read(path.join(mod,file));
     for (const [, name] of source.matchAll(/"([\w/]+\.gd)"/g)) check(name);
@@ -42,6 +43,7 @@ function main(args) {
     : args.includes('--native-edge') ? 'native_edge.gd'
     : args.includes('--background') ? 'background.gd'
     : args.includes('--outpost') ? 'outpost.gd'
+    : args.includes('--crossings') ? 'crossings.gd'
     : args.includes('--follow') ? 'follow.gd'
     : args.includes('--diagnostics') ? 'diagnostics.gd'
     : args.includes('--slopes') ? 'slopes.gd'

@@ -75,6 +75,7 @@ func _ghost_brush(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorA
 	if not _dragging:
 		_bf_brush_at = _ground_under_mouse()
 	_bf_tint_trench = tool == Tool.TRENCH and _bf_preview_active()
+	# The command layer scopes the native idle ground check with or without models.
 	super._ghost_brush(v, n, cl)
 	# The idle cursor is a box, not a stroke segment. Leave snap markers untouched.
 	if _bf_tint_trench and not _dragging and TrenchBrush.is_line(_brush_kind):

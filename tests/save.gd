@@ -40,6 +40,13 @@ func probe():
 			if saved.has("pit"):
 				for check in [check_world(saved), check_pit(saved)]:
 					if check != "": return check
+				if not FileAccess.file_exists(FOUR_WAY):
+					var crossings: Array = saved.get("road_trenches", [])
+					var road_check = check_road_trenches(crossings)
+					if road_check != "": return road_check
+					g.trench.dig_stroke_now(crossings[1].id)
+					if not road_trench_has_planks(crossings[1].at):
+						return "Restored planned road trench did not lay planks"
 			else:
 				var ids = building._bf_add_solid(saved.at, building.global_basis, Vector3.ONE, 0.6,
 						{"walk": true, "dress": false, "slots": false, "body": false})
@@ -150,8 +157,16 @@ func probe():
 		if v.factory_departing() and v.has_method("_bf_align"):
 			departing = str(v.name)
 	if departing.is_empty(): return "No departing vehicle"
-	return await save_factory(file, fac, {"groups": groups, "pit": pit.global_position,
-			"cuts": pit._bf_cuts.size(), "unit": departing})
+	var data = {"groups": groups, "pit": pit.global_position,
+			"cuts": pit._bf_cuts.size(), "unit": departing}
+	if not FileAccess.file_exists(FOUR_WAY):
+		var crossings = plan_road_trenches(c)
+		if crossings.size() != 2: return "Need two native road crossings"
+		c.trench.dig_stroke_now(crossings[0].id)
+		var road_check = check_road_trenches(crossings)
+		if road_check != "": return road_check
+		data["road_trenches"] = crossings
+	return await save_factory(file, fac, data)
 
 func save_factory(file, fac, data):
 	var blocks = factory_blocks(fac)
@@ -228,3 +243,45 @@ func check_pit(saved):
 		if next.carve_pieces().size() != saved.cuts: return "Pit rebuild failed"
 		return ""
 	return "Pit missing"
+
+func plan_road_trenches(c):
+	var tr = c.trench
+	var ground = OutpostLink.Ground.new(g)
+	var crossings = []
+	var previous := Rect2()
+	for road in g.arena.plan.roads:
+		var a: Vector2 = road.a
+		var b: Vector2 = road.b
+		if a.is_equal_approx(b): continue
+		var at := (a + b) * 0.5
+		var across := (b - a).normalized().orthogonal() * maxf(8.0, road.width * 0.5 + 4.0)
+		var line := PackedVector2Array([at - across, at + across])
+		var bounds := Rect2(line[0], line[1] - line[0]).abs().grow(2.0)
+		if bounds.intersects(previous): continue
+		var spans := OutpostLink.roads_under(ground, line)
+		var mid := across.length()
+		if spans.size() != 1 or spans[0].x <= 0.0 or spans[0].y >= mid * 2.0:
+			continue
+		if spans[0].x >= mid or spans[0].y <= mid:
+			continue
+		var id = tr.plan_stroke(line, FrontWorks.Kind.FIRE, Vector2.DOWN, c.team, {"hand": 1})
+		if id == 0: return []
+		crossings.append({"id": id, "at": at})
+		if crossings.size() == 2: break
+		previous = bounds
+	return crossings
+
+func check_road_trenches(crossings):
+	if crossings.size() != 2: return "Missing saved road trenches"
+	var tr = g.trench
+	var dug = tr.strokes.get(crossings[0].id)
+	var planned = tr.strokes.get(crossings[1].id)
+	if dug == null or dug.dug_count() == 0 or not road_trench_has_planks(crossings[0].at):
+		return "Dug road trench missing native planks"
+	if planned == null or planned.dug_count() != 0 or RoadPlanks.of(g).over(crossings[1].at):
+		return "Planned road trench missing or already dug or planked"
+	return ""
+
+func road_trench_has_planks(at: Vector2):
+	var planks = RoadPlanks.of(g)
+	return planks != null and g.arena.runs.planks == planks and planks.over(at)

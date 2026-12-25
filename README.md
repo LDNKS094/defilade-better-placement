@@ -6,6 +6,7 @@ Adds building rotation, translucent model previews and a placement range indicat
 
 ## Features
 
+- Draw trenches across roads. Crews lay planks as they dig.
 - Drag to rotate buildings and point factory exits in the direction you want.
 - See the building model before you place it, instead of just a colored footprint.
 - Green highlights show where you can build nearby, taking the guesswork out of placement.

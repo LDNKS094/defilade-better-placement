@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Player-drawn trenches can now cross roads. Planks appear as each crossing section is dug.
+
 ## v0.3.2
 
 - Added placement ranges and matching preview outlines for HESCO barriers.

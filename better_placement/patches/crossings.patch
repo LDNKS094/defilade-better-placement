@@ -1,0 +1,5 @@
+@id trench_kind
+@target RoadPlanks._lay
+@expect 2
+@match OutpostLink.KIND
+@replace int(l.get_meta("bp_trench_kind", $original))
