@@ -183,6 +183,12 @@ func resume_fob(c):
 	var b = c.build_mask
 	c.build_mode = true
 	c.tool = Tool.FOB
+	c._erasing = true
+	c._dragging = true
+	check(c.mask_tool() < 0, "erase drag showed range")
+	c._dragging = false
+	check(c.mask_tool() == Tool.FOB and c._erasing, "FOB did not resume after erase")
+	c._erasing = false
 	b.tick(0.31)
 	var disc = b._sample_disc(Vector3(320, 0, BuildMask.PTR_R))
 	b._new_round(false)
@@ -227,6 +233,7 @@ func resume_fob(c):
 	# A supply road changes only nearby answers, including after removal.
 	var roads = g.arena.plan.roads
 	for add in [true, false]:
+		var before_edit = b._px[k]
 		if add:
 			roads.append(TownPlan.Road.new(Vector2(320, 0), Vector2(350, 0), 5.0, false, -1))
 		else:
@@ -235,6 +242,11 @@ func resume_fob(c):
 		b._new_round(false)
 		check(b._asked[k] == 0 and b._asked[k - 40] != 0, "road invalidation")
 		check(b._walking and b._pass.visible and b._mat.get_shader_parameter("bp_grid").z > 0, "FOB dropped last complete range")
+		b._move_region(Vector3(344, 0, disc.z))
+		check(b._walking and RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing moving FOB projection")
+		b._publish_move()
+		check(b._published == Vector2(344, 0) and b._pass.visible and b._walking, "FOB stopped during road edit")
+		check(b._asked[k] == 0 and b._px[k] == before_edit, "FOB display contaminated answers")
 		b._move_region(disc)
 		finish_mask(b)
 	check(b._px == expected, "removed road retained in FOB preview")

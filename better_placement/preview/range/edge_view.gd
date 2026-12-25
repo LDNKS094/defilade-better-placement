@@ -28,6 +28,26 @@ func reset() -> void:
 	waiting = false
 	_pending.clear()
 
+# Project the cached world cells immediately. Only the exact pass writes answers.
+func snapshot(mask, atlas) -> bool:
+	var _timing = mask.command._bf_placement._measure(&"edge")
+	_build(mask, atlas)
+	waiting = true
+	if _pending.is_empty() and not mask._walking:
+		return false
+	var n: int = mask._n
+	for k in _pending:
+		var pos := Vector2i(k % n, k / n)
+		var old = atlas.prior_edges.get(pos / atlas.SIDE)
+		if old != null:
+			var bits: int = old[(pos.y % atlas.SIDE) * atlas.SIDE + pos.x % atlas.SIDE]
+			if bits:
+				_write(pos.x, pos.y, bits)
+	_upload_texture(mask)
+	if mask._walking:
+		reset()
+	return true
+
 func publish(mask, atlas) -> bool:
 	var _timing = mask.command._bf_placement._measure(&"edge")
 	if not waiting:

@@ -7,6 +7,7 @@ var tool := -1
 var started := false
 var closed := false
 var _timer := 0.0
+var _review_frame := -1
 var _opening: Array[int] = [Tool.FOB, Tool.TANKPIT]
 var _centre := Vector2.ZERO
 var _signature := 0
@@ -29,6 +30,9 @@ func reset_tiles(source: BuildMask, slot: Vector2i, changes: Array[Rect2]) -> vo
 		if not _maps.has(slot):
 			_maps[slot] = _mask.command._bf_placement._atlas.new()
 		_maps[slot].reset(source, changes)
+
+func previous_cells(slot: Vector2i) -> PackedByteArray:
+	return _maps[slot].prior_cells if global_job(slot.x) and slot.x == Tool.FOB else PackedByteArray()
 
 func import_visible(mask: BuildMask, boxes: Array):
 	if not global_job(mask._tool):
@@ -118,16 +122,9 @@ func _current(c: CommandLayer) -> bool:
 func begin_tick(c: CommandLayer, delta: float) -> bool:
 	var _timing = c._bf_placement._measure(&"background_review")
 	interrupt(c)
-	for slot in _maps:
-		var atlas = _maps[slot]
-		if atlas.detail == null or c.team != slot.y or c.spectating or c.get_tree().paused:
-			continue
-		if _front._tool == slot.x and _front._team == slot.y:
-			atlas.detail.tick(atlas, _front, _front._asked)
-		elif started and tool == slot.x:
-			atlas.detail.tick(atlas, _mask, _mask._asked)
-		elif _cache.answers.has(slot):
-			atlas.detail.tick(atlas, _front, _cache.answers[slot][1])
+	if _review_frame != Engine.get_process_frames() and not c.spectating and not c.get_tree().paused:
+		_review_frame = Engine.get_process_frames()
+		_review_edges(c)
 	if c.spectating or c.get_tree().paused:
 		return false
 	_timer -= delta
@@ -136,6 +133,18 @@ func begin_tick(c: CommandLayer, delta: float) -> bool:
 	_timer = BuildMask.KEY_EVERY
 	_cache.capture(c, c.tool if c.build_mode else -1, true)
 	return true
+
+func _review_edges(c: CommandLayer) -> void:
+	for slot in _maps:
+		var atlas = _maps[slot]
+		if atlas.detail == null or c.team != slot.y:
+			continue
+		if _front._tool == slot.x and _front._team == slot.y:
+			atlas.detail.tick(atlas, _front, _front._asked)
+		elif started and tool == slot.x:
+			atlas.detail.tick(atlas, _mask, _mask._asked)
+		elif _cache.answers.has(slot):
+			atlas.detail.tick(atlas, _front, _cache.answers[slot][1])
 
 func schedule(c: CommandLayer) -> void:
 	var _timing = c._bf_placement._measure(&"schedule")

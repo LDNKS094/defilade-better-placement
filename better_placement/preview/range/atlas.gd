@@ -9,6 +9,9 @@ var levels := {}
 # A tile holds either its pending request or the completed edge bytes.
 var edges := {}
 var partial_edges := {}
+# Display only. Retain the last known values across local map edits.
+var prior_cells := PackedByteArray()
+var prior_edges := {}
 var detail
 var distant := false
 var _near := {}
@@ -42,6 +45,7 @@ func publish_edge(id: Vector2i, ticket: RefCounted, bits: PackedByteArray) -> bo
 	if not is_same(edges.get(id), ticket):
 		return false
 	partial_edges.erase(id)
+	prior_edges.erase(id)
 	edges[id] = bits
 	return true
 
@@ -53,6 +57,8 @@ func reset(mask, changes: Array[Rect2]) -> void:
 	_housing = null
 	_door_frame = -1
 	if changes.is_empty():
+		prior_cells.clear()
+		prior_edges.clear()
 		levels.clear()
 		edges.clear()
 		partial_edges.clear()
@@ -62,6 +68,8 @@ func reset(mask, changes: Array[Rect2]) -> void:
 		_pending.clear()
 		_visible.clear()
 		cancel()
+	elif _tool == Tool.FOB:
+		prior_cells.resize(_side * _side)
 	for rect in changes:
 		var a := Vector2i(((rect.position - _origin) / (CELL * SIDE)).floor()).max(Vector2i.ZERO)
 		var b := Vector2i(((rect.end - _origin) / (CELL * SIDE)).ceil())
@@ -96,6 +104,8 @@ func _invalidate_edge(id: Vector2i, dirty: Rect2i, update) -> void:
 		tile = partial_edges.get(id)
 		if tile == null:
 			return
+	if _tool == Tool.FOB and not prior_edges.has(id):
+		prior_edges[id] = tile.duplicate()
 	if update != null and not update.edges.has(id):
 		update.edges[id] = tile.duplicate()
 	var box := _bounds(id)

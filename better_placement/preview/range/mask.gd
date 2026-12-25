@@ -55,7 +55,13 @@ var _bf_sampling: BuildMask
 var _bf_range_fade: bool
 
 func mask_tool() -> int:
+	# Native FOB selection checks the erase flag even after the drag ends.
+	var released := tool == Tool.FOB and _erasing and not _dragging and _bf_placing()
+	if released:
+		_erasing = false
 	var native := super.mask_tool()
+	if released:
+		_erasing = true
 	if native >= 0 or spectating or not _bf_placing():
 		return native
 	if build_mask == null or not build_mask.has_method("_bf_locate") or game.view_below:
@@ -85,6 +91,7 @@ var _quick := false
 var _published := Vector2.INF
 var _detail
 var _next_circle := Vector3.ZERO
+var _project_fob := false
 var _visible_atlas
 var _trench_update
 var _visible_houses
@@ -196,6 +203,7 @@ func _new_round(fresh: bool) -> void:
 	_restore_pixels(_cells)
 
 func _clear_regions(regions: Array[Rect2]) -> bool:
+	var previous: PackedByteArray = _scheduler.previous_cells(Vector2i(_tool, _team))
 	var visible := false
 	for rect in regions:
 		var lo := Vector2i(((rect.position - _origin) / CELL_M).floor()).max(Vector2i.ZERO)
@@ -210,6 +218,8 @@ func _clear_regions(regions: Array[Rect2]) -> bool:
 		for j in range(lo.y, hi.y):
 			for i in range(lo.x, hi.x):
 				var k := j * _n + i
+				if not previous.is_empty() and _asked[k]:
+					previous[k] = _asked[k]
 				if _trench_update != null and _asked[k]:
 					_trench_update.cells[k] = _asked[k]
 				_asked[k] = 0
@@ -219,6 +229,7 @@ func _restore_pixels(boxes: Array) -> void:
 	var _timing = command._bf_placement._measure(&"range_cache")
 	if _background:
 		return
+	_project_fob = false
 	_visible_atlas = _scheduler.import_visible(self, boxes)
 	if _quick:
 		# Finish each disc before collecting the next so overlaps reuse answers.
@@ -228,7 +239,9 @@ func _restore_pixels(boxes: Array) -> void:
 		_dirty = true
 		_upload()
 		return
+	var previous: PackedByteArray = _scheduler.previous_cells(Vector2i(_tool, _team))
 	var missing := false
+	var unknown := false
 	var spacing: bool = _tool == Tool.FOB and not _ranges.circles.is_empty()
 	for box: Rect2i in boxes:
 		for j in range(box.position.y, box.end.y):
@@ -241,10 +254,19 @@ func _restore_pixels(boxes: Array) -> void:
 				var answer := _asked[k]
 				if answer == 0:
 					missing = true
+					if not previous.is_empty():
+						answer = previous[k]
+					if not answer:
+						unknown = true
 				_px[k] = 255 if answer == 2 else 0
 	_dirty = true
 	_walking = missing
+	if _tool == Tool.FOB and _visible_atlas != null and not _discs.is_empty():
+		var centre := Vector2(_discs[0].x, _discs[0].y)
+		_project_fob = centre != _published and (_published.is_finite() or (not unknown and not previous.is_empty()))
 	if missing:
+		if _project_fob and not RenderingServer.frame_pre_draw.is_connected(_publish_move):
+			RenderingServer.frame_pre_draw.connect(_publish_move)
 		_push_fade()
 	else:
 		_upload()
@@ -344,7 +366,7 @@ func _follow(view: Vector3) -> void:
 
 func _track_circle(view: Vector3) -> void:
 	_next_circle = view
-	if (not _quick and _detail == null) or _published.distance_squared_to(Vector2(view.x, view.y)) <= BUFFER_M * BUFFER_M:
+	if (_tool == Tool.FOB and _visible_atlas != null) or (not _quick and _detail == null) or _published.distance_squared_to(Vector2(view.x, view.y)) <= BUFFER_M * BUFFER_M:
 		_mat.set_shader_parameter("bp_circle", view)
 
 func _cursor_regions(view: Vector3) -> Array[Vector3]:
@@ -440,26 +462,43 @@ func _move_region(disc: Vector3) -> void:
 func _publish_move() -> void:
 	var _timing = command._bf_placement._measure(&"range_upload")
 	RenderingServer.frame_pre_draw.disconnect(_publish_move)
-	if _walking or not _active:
+	var moving := _project_fob
+	_project_fob = false
+	if not _active or (_walking and not moving):
 		return
 	if command._bf_range_fade and not _cells.is_empty() and (_visible_atlas != null or _sampling.local_edges(self)):
 		if _detail == null:
 			_detail = command._bf_placement._edge_view.new()
+		if moving and _detail.snapshot(self, _visible_atlas):
+			if not _walking:
+				RenderingServer.frame_pre_draw.connect(_publish_move)
+			_show_window()
+			_push_fade()
+			return
 		if not _detail.publish(self, _visible_atlas):
 			_push_fade()
 			RenderingServer.frame_pre_draw.connect(_publish_move)
 			return
+	_show_window()
+	if _walking:
+		super._upload()
+		_dirty = true
+	else:
+		_publish_range()
+	_push_fade()
+
+func _show_window() -> void:
 	if not _discs.is_empty():
 		_published = Vector2(_discs[0].x, _discs[0].y)
 		if command._bf_range_fade:
 			_mat.set_shader_parameter("bp_circle", _disc() if _cursor.is_finite() else _next_circle)
-	_publish_range()
 	super._push_bounds()
-	_push_fade()
 
 func _push_fade() -> void:
 	if _walking or (_detail != null and _detail.waiting):
-		if _detail == null or not _published.is_finite() or not _active:
+		if _tool == Tool.FOB and _visible_atlas != null and _published.is_finite() and _active:
+			super._push_fade()
+		elif _detail == null or not _published.is_finite() or not _active:
 			_pass.visible = false
 	elif not _cursor_range() or _published.is_finite():
 		super._push_fade()
@@ -513,7 +552,7 @@ func _spent(start: int) -> void:
 func _background_due() -> bool:
 	if _background or _scheduler == null or game.get_tree().paused:
 		return false
-	if command.build_mode and _idle_frame == Engine.get_process_frames() and _range_us >= IDLE_US:
+	if _idle_frame == Engine.get_process_frames() and _range_us >= IDLE_US:
 		return false
 	return _scheduler.tool >= 0 or _nest.pending()
 
@@ -529,10 +568,9 @@ func idle_step(paused := false) -> bool:
 	if not super.due():
 		if paused or not _background_due() or game._idle_spent():
 			return false
-		# One spare slice while building. Foreground work always has priority.
-		if command.build_mode:
-			_idle_frame = Engine.get_process_frames()
-			_range_us = IDLE_US
+		# Multiple simulation ticks can share a rendered frame.
+		_idle_frame = Engine.get_process_frames()
+		_range_us = IDLE_US
 		if _nest.pending():
 			_nest.warm(command)
 			return true
