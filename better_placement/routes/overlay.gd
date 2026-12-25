@@ -4,7 +4,9 @@ const CURRENT_INK := Color(0.42, 0.92, 0.52, 0.90)
 const PREVIEW_INK := Color(0.98, 0.81, 0.36, 0.98)
 const OLD_INK := Color(0.42, 0.92, 0.52, 0.48)
 const FAINT_INK := Color(0.42, 0.78, 0.50, 0.28)
-const TARGET_INK := Color(0.61, 0.88, 0.99, 0.94)
+const TARGET_INK := Color(0.42, 0.92, 0.52, 0.45)
+const TARGET_HIGHLIGHT_INK := Color(0.42, 1.0, 0.48, 1.0)
+const TARGET_HIGHLIGHT_WIDTH := 3.0
 const ROAD_LIFT := 0.4
 
 var readout
@@ -81,41 +83,57 @@ func _draw() -> void:
 	for point in preview_points:
 		_draw_point(cam, near_plane, _on_ground(net, ground, point), PREVIEW_INK)
 	if _choosing:
-		_draw_upstream(cam)
+		_draw_upstream(cam, near_plane)
 	if previewing and is_instance_valid(readout):
 		readout.draw(self, net, _fob, _candidate, _cursor)
 
-func _draw_upstream(cam: Camera3D) -> void:
+func _draw_upstream(cam: Camera3D, near_plane: Plane) -> void:
+	var active := not _candidate.is_empty()
 	var from := _fob.global_position + Vector3.UP * ROAD_LIFT
-	if not cam.is_position_behind(from):
+	if near_plane.distance_to(from) >= 0.0:
 		var start := cam.unproject_position(from)
-		var finish := _cursor if _hovered.is_empty() else cam.unproject_position(_hovered.at)
+		var finish := _cursor
+		if not _hovered.is_empty():
+			var center := _target_center(_hovered)
+			if near_plane.distance_to(center) >= 0.0:
+				finish = cam.unproject_position(center)
 		var span := finish - start
 		var bend := minf(span.length() * 0.22, 85.0)
 		var arc := PackedVector2Array()
 		for i in range(25):
 			var t := float(i) / 24.0
 			arc.append(start.lerp(finish, t) + Vector2.UP * (4.0 * t * (1.0 - t) * bend))
-		var ink := TARGET_INK if _hovered.is_empty() else PREVIEW_INK
 		if not start.is_equal_approx(finish):
-			draw_polyline(arc, ink, 2.0, true)
+			draw_polyline(arc, TARGET_HIGHLIGHT_INK if active else TARGET_INK,
+				TARGET_HIGHLIGHT_WIDTH if active else 2.0, true)
 
 	for target in _targets:
-		if cam.is_position_behind(target.at):
+		var center := _target_center(target)
+		var highlight := active and target == _hovered
+		var ink := TARGET_HIGHLIGHT_INK if highlight else TARGET_INK
+		var width := TARGET_HIGHLIGHT_WIDTH if highlight else 1.25
+		var to: Fob = target.to
+		if to == null:
+			if near_plane.distance_to(center) >= 0.0:
+				var at := cam.unproject_position(center)
+				if highlight:
+					draw_circle(at, 9.0, Color(ink, 0.16), false, 6.0, true)
+				draw_circle(at, 9.0, ink, false, width, true)
 			continue
-		var at := cam.unproject_position(target.at)
-		var hovered := target == _hovered
-		var ink := PREVIEW_INK if hovered else TARGET_INK
-		var radius := 9.0 if hovered else 7.0
-		var fill := Color(0.07, 0.13, 0.10, 0.92)
-		if target.to == null:
-			draw_circle(at, radius, fill, true, -1.0, true)
-			draw_circle(at, radius, ink, false, 2.0, true)
-		else:
-			var outline := _diamond(at, radius)
-			draw_colored_polygon(outline.slice(0, 4), fill)
-			draw_polyline(outline, ink, 2.0, true)
-		draw_circle(at, 2.0, ink, true, -1.0, true)
+		var radius := upstream_radius(to)
+		var previous := center + Vector3.RIGHT * radius
+		for i in range(1, 49):
+			var angle := TAU * float(i) / 48.0
+			var point := center + Vector3(cos(angle), 0.0, sin(angle)) * radius
+			_draw_segment(cam, near_plane, previous, point, ink, width, highlight)
+			previous = point
+
+func upstream_radius(to: Fob) -> float:
+	return to.pad() * 0.64
+
+func _target_center(target: Dictionary) -> Vector3:
+	var to: Fob = target.to
+	return target.at if to == null else to.global_position + Vector3.UP * ROAD_LIFT
 
 func _own_fob(f: Fob, team: int) -> bool:
 	return is_instance_valid(f) and f.is_inside_tree() and f.team == team and f.built and f.hp > 0

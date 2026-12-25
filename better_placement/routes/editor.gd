@@ -230,15 +230,31 @@ func _same_route(state: Array, previous: Array) -> bool:
 
 func _upstream_at(cursor: Vector2) -> Dictionary:
 	var camera := command.get_viewport().get_camera_3d()
-	var nearest := {}
 	if not is_instance_valid(camera):
-		return nearest
-	var best := TARGET_RADIUS * TARGET_RADIUS
+		return {}
+	var picked: Fob
+	if cursor.is_equal_approx(command.pointer()):
+		picked = command._fob_under_mouse()
+	var nearest := {}
+	var best := INF
+	var ray_origin := camera.project_ray_origin(cursor)
+	var ray_direction := camera.project_ray_normal(cursor)
 	for target in _targets:
-		var at: Vector3 = target.at
-		if camera.is_position_behind(at):
+		var to: Fob = target.to
+		if to != null and to == picked:
+			return target
+		var center: Vector3 = target.at if to == null else to.global_position + Vector3.UP * ROAD_LIFT
+		if camera.is_position_behind(center):
 			continue
-		var distance := camera.unproject_position(at).distance_squared_to(cursor)
+		var distance := camera.unproject_position(center).distance_squared_to(cursor)
+		if to == null:
+			if distance > TARGET_RADIUS * TARGET_RADIUS:
+				continue
+		else:
+			var hit = Plane(Vector3.UP, center).intersects_ray(ray_origin, ray_direction)
+			var radius: float = overlay.call(&"upstream_radius", to)
+			if hit == null or center.distance_squared_to(hit) > radius * radius:
+				continue
 		if distance < best:
 			nearest = target
 			best = distance
