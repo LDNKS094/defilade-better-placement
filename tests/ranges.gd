@@ -190,7 +190,14 @@ func resume_fob(c):
 	check(c.mask_tool() == Tool.FOB and c._erasing, "FOB did not resume after erase")
 	c._erasing = false
 	b.tick(0.31)
-	var disc = b._sample_disc(Vector3(320, 0, BuildMask.PTR_R))
+	var pointer = b._pointer()
+	check(b._stake_free() and not b._cursor.is_finite() and pointer.is_finite(), "expected free FOB pointer entry")
+	var circle = Vector3(pointer.x, pointer.y, 54.0)
+	var centre = pointer.snapped(Vector2.ONE * BuildMask.CELL_M)
+	var sampled = Vector3(centre.x, centre.y, 62.0)
+	check(b._next_circle == circle, "free FOB display radius")
+	check(b._discs.size() == 1 and b._discs[0] == sampled, "free FOB fade sample radius")
+	var disc = b._sample_disc(Vector3(320, 0, 54.0))
 	b._new_round(false)
 	b._move_region(disc)
 	var anchor = Vector2i((Vector2(disc.x, disc.y) - b._origin) / BuildMask.CELL_M).snapped(Vector2i(4, 4))
@@ -217,7 +224,7 @@ func resume_fob(c):
 	check(RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing complete upload")
 	publish_complete(b)
 	check(b._pass.visible and not b._dirty and b._img.get_data() == b._px, "complete range hidden")
-	check(b._mat.get_shader_parameter("bp_feather") == 30.0, "FOB fade")
+	check(b._mat.get_shader_parameter("bp_feather") == 20.0, "FOB fade")
 	b._new_round(false)
 	b._move_region(disc)
 	finish_mask(b)
@@ -232,6 +239,9 @@ func resume_fob(c):
 	check(b.asked == before and b._px == expected, "FOB revisit")
 	# A supply road changes only nearby answers, including after removal.
 	var roads = g.arena.plan.roads
+	var distant = k - 24 # 48 m west, inside the 62 m sample and away from the road.
+	var distant_answer = b._asked[distant]
+	check(b._cand[distant] != 0 and distant_answer != 0, "road test needs a sampled distant answer")
 	for add in [true, false]:
 		var before_edit = b._px[k]
 		if add:
@@ -240,7 +250,7 @@ func resume_fob(c):
 			roads.pop_back()
 		b._key = b._key_now()
 		b._new_round(false)
-		check(b._asked[k] == 0 and b._asked[k - 40] != 0, "road invalidation")
+		check(b._asked[k] == 0 and b._asked[distant] == distant_answer, "road invalidation")
 		check(b._walking and b._pass.visible and b._mat.get_shader_parameter("bp_grid").z > 0, "FOB dropped last complete range")
 		b._move_region(Vector3(344, 0, disc.z))
 		check(b._walking and RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing moving FOB projection")
@@ -270,6 +280,10 @@ func resume_fob(c):
 	b._move_region(disc)
 	finish_mask(b)
 	check(b._px[sample] == 255, "removed FOB blocked")
+	b._move_region(sampled + Vector3(24.0, 0.0, 0.0))
+	b._cover_pointer()
+	check(b._discs.size() == 1 and b._discs[0] == sampled, "free FOB moved sample radius")
+	check(b._mat.get_shader_parameter("bp_circle") == circle, "free FOB moved display radius")
 	c.build_mode = false
 	b.tick(0.016)
 

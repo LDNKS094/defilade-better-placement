@@ -13,8 +13,16 @@ func probe():
 		b.tick(0.016)
 		if b._mat.shader != native._mat.shader:
 			return "Native shader replaced"
+		if b._discs.size() != 1:
+			return "Missing native cursor circle"
 		var initial = b._discs[0]
-		var radius = BuildMask.PTR_R if tool == Tool.FOB else 54.0
+		var radius = 54.0
+		if tool == Tool.FOB:
+			var pointer = b._pointer()
+			if not b._stake_free() or b._cursor.is_finite() or not pointer.is_finite():
+				return "Expected free FOB pointer entry"
+			if initial != Vector3(pointer.x, pointer.y, radius):
+				return "Free FOB native entry must sample 54 m"
 		if initial.z != radius:
 			return "Extra sampling margin"
 		b._asked.fill(2)
@@ -33,6 +41,8 @@ func probe():
 		b.tick(0.07)
 		if b._discs.size() != 1 or b._discs[0] == view:
 			return "Cursor did not resume"
+		if tool == Tool.FOB and b._discs[0] != initial:
+			return "Free FOB did not restore its 54 m pointer circle"
 		print("PROBE native edge ", tool, " cells ", native._cand.count(255))
 	native.free()
 	c.build_mode = false

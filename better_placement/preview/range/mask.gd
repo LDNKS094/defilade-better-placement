@@ -124,6 +124,7 @@ void fragment() {""")
 		a *= smoothstep(0.0, bp_feather, remaining);
 	}""")
 	command._bf_placement._vanilla_fixes.RampMask.apply(material, shader, code)
+	material.set_shader_parameter("bp_feather", 20.0)
 	material.set_shader_parameter("bp_grid", Vector3.ZERO)
 
 func _save_answers() -> void:
@@ -140,7 +141,6 @@ func _begin(t: int, side: int) -> void:
 		RenderingServer.frame_pre_draw.disconnect(_publish_move)
 	if command._bf_range_fade:
 		_mat.set_shader_parameter("bp_circle", Vector3.ZERO)
-		_mat.set_shader_parameter("bp_feather", 30.0 if t == Tool.FOB else 20.0)
 	if t == Tool.FACTORY and _angles == null:
 		_angles = command._bf_placement._coverage.new(self, command._bf_placement)
 	_quick = t in _ranges.QUICK or (not _background and (t in _ranges.LARGE or CommandLayer.TOOL_FACILITY[t] >= 0))
@@ -379,8 +379,7 @@ func _bf_locate() -> bool:
 	return true
 
 func _disc() -> Vector3:
-	var radius := PTR_R if _tool == Tool.FOB else RADIUS_M
-	return Vector3(_cursor.x, _cursor.y, radius)
+	return Vector3(_cursor.x, _cursor.y, RADIUS_M)
 
 func _sample_disc(view: Vector3) -> Vector3:
 	if not command._bf_range_fade:
@@ -425,7 +424,7 @@ func _regions() -> Array[Vector3]:
 	elif _tool == Tool.FOB and _stake_free():
 		var at := _pointer()
 		if at.is_finite():
-			return _cursor_regions(Vector3(at.x, at.y, PTR_R))
+			return _cursor_regions(Vector3(at.x, at.y, RADIUS_M))
 		return []
 	return super._regions()
 
@@ -482,7 +481,7 @@ func _next_cell() -> int:
 func _cover_pointer() -> void:
 	var at := _pointer()
 	if at.is_finite():
-		_follow(Vector3(at.x, at.y, PTR_R))
+		_follow(Vector3(at.x, at.y, RADIUS_M))
 
 func _move_region(disc: Vector3) -> void:
 	if command._bf_placement._diagnostics != null:
