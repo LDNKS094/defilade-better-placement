@@ -50,7 +50,9 @@ func _ghost_area(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorAr
 		_bf_placement._prepare_area()
 		_bf_replacing_base = _bf_placement._tools.is_base(tool)
 	_bf_read_pit_preview = true
+	var _super_timing = _bf_placement._measure(&"area_super") if _timing != null else null
 	super._ghost_area(v, n, cl)
+	_super_timing = null
 	_bf_read_pit_preview = false
 	if managed:
 		_bf_replacing_base = false

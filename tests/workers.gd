@@ -98,7 +98,7 @@ func probe():
 	scheduler.started = true
 	scheduler.tool = Tool.TANKPIT
 	b._begin(Tool.TANKPIT, c.team)
-	var edge_error = check_edge_batch(c._bf_placement)
+	var edge_error: String = await check_edge_batch(c._bf_placement)
 	if edge_error != "":
 		return edge_error
 	edge_error = check_edge_reset(b, atlas)
@@ -206,24 +206,78 @@ func check_edge_reset(b, atlas) -> String:
 	atlas.reset(b, all_tiles)
 	return "" if atlas.edges.is_empty() and atlas.partial_edges.is_empty() else "Full reset retained edge tiles"
 
-# A locally completed tile can need refinement after the base snapshot is gone.
+class EdgeBudget:
+	var checks_left := 0
+	var arena := {"plan": null}
+
+	func _idle_spent() -> bool:
+		if checks_left == 0:
+			return true
+		checks_left -= 1
+		return false
+
+	func _pit_clear(_game, _team: int, _at: Vector3) -> bool:
+		return true
+
+# Use a mixed cell that crosses both tile boundaries after the base snapshot is gone.
 func check_edge_batch(bp) -> String:
 	var atlas = bp._atlas.new()
-	atlas._side = 2
-	atlas._complete(Vector2i.ZERO)
+	atlas._side = atlas.SIDE + 1
+	atlas._tool = Tool.TANKPIT
 	var warm = bp._edge_warm.new()
 	atlas.detail = warm
-	var answers := PackedByteArray([1, 1, 1, 2])
-	warm.changed()
-	warm.tick(atlas, null, answers)
-	WorkerThreadPool.wait_for_task_completion(warm._task)
+	var error: String = await check_edge_slices(atlas, warm)
+	warm.close()
+	return error
+
+func check_edge_slices(atlas, warm) -> String:
+	var budget := EdgeBudget.new()
+	var mask := {"game": budget, "_sampling": budget}
+	var answers := PackedByteArray()
+	answers.resize(atlas._side * atlas._side)
+	answers.fill(1)
+	answers[answers.size() - 1] = 2
+	for id in [Vector2i.ZERO, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.ONE]:
+		atlas._complete(id)
+	budget.checks_left = 100
+	warm.tick(atlas, mask, answers, Time.get_ticks_usec())
+	if warm._task >= 0 or not atlas.edges.is_empty() or not warm.pending(atlas):
+		return "Expired edge deadline consumed dispatch work"
+
+	# Let the admission check and exactly one scan entry through.
+	budget.checks_left = 2
+	warm.tick(atlas, mask, answers, Time.get_ticks_usec() + 1000000)
+	if warm._task < 0 or warm._scan_index != 1 or atlas.edges.size() != 1:
+		return "Edge dispatch did not stop at the idle limit"
+	while not WorkerThreadPool.is_task_completed(warm._task):
+		await wait_frames(1)
 	var tile = warm._tiles[0]
-	var valid = tile.pending.size() == 5 and tile.bits[0] == warm.MIXED
-	# Simulate the next tile boundary after cancellation, independent of timing.
+	var local: int = atlas.SIDE * atlas.SIDE - 1
+	if tile.pending.size() != 5 or tile.bits[local] != warm.MIXED:
+		return "Missing live edge checks for the mixed cell across tile boundaries"
+	warm.tick(atlas, mask, answers, Time.get_ticks_usec())
+	if tile.pending.size() != 5 or not is_same(atlas.edges.get(tile.id), tile.ticket) or not warm.pending(atlas):
+		return "Expired edge deadline consumed review work"
+
+	budget.checks_left = 3
+	warm.tick(atlas, mask, answers, Time.get_ticks_usec() + 1000000)
+	if tile.pending.is_empty() or tile.pending.size() >= 5 or not is_same(atlas.edges.get(tile.id), tile.ticket):
+		return "Edge review did not preserve partial progress"
+	budget.checks_left = 100
+	warm.tick(atlas, mask, answers, Time.get_ticks_usec() + 1000000)
+	var published = atlas.edges.get(tile.id)
+	if not published is PackedByteArray or published[local] != (warm.MIXED | 31):
+		return "Resumed edge review did not publish the completed tile"
+	if warm._task < 0 or warm._scan_index != 0 or atlas.edges.size() != 4:
+		return "Edge dispatch did not finish its interrupted scan"
+	while not WorkerThreadPool.is_task_completed(warm._task):
+		await wait_frames(1)
+
+	# A cancelled sample must stop before it touches the first tile.
 	atlas.cancel()
-	warm._task = -1
-	tile.pending.clear()
-	warm._sample(null, answers, 2, atlas.SIDE)
-	if not tile.pending.is_empty():
+	var remaining = warm._tiles[0]
+	remaining.bits.clear()
+	warm._sample(null, atlas._side, atlas.SIDE)
+	if not remaining.bits.is_empty():
 		return "Cancelled edge sampling continued"
-	return "" if valid else "Missing live edge checks without a snapshot"
+	return ""

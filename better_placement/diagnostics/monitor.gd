@@ -23,6 +23,7 @@ var _tail := 0
 var _overhead := 0
 var _hud_format: String
 var _range_mask
+var fob_tick_target := Vector2.INF
 var _display_tool := -1
 var _display := {}
 var _display_seen := false
@@ -58,6 +59,7 @@ func finish(category: StringName, elapsed: int) -> void:
 
 func placement(c: CommandLayer) -> void:
 	_range_mask = c.build_mask
+	fob_tick_target = Vector2.INF
 	if c.build_mode:
 		_context.tool = CommandLayer.Tool.find_key(c.tool)
 		_context.drag = c._dragging
@@ -78,6 +80,8 @@ func _event(data: Dictionary) -> void:
 	_context.range_events.append(data)
 
 func _display_frame(now: int) -> void:
+	var fob_target := fob_tick_target
+	fob_tick_target = Vector2.INF
 	var tool := -1
 	if is_instance_valid(_range_mask) and is_instance_valid(_range_mask.command) and _range_mask.command.build_mode:
 		tool = _range_mask.command.tool
@@ -89,17 +93,19 @@ func _display_frame(now: int) -> void:
 		_next_display = now + WINDOW_US
 	if tool < 0:
 		return
-	if not _range_mask._sample_display(self):
+	if not _range_mask._sample_display(self, fob_target):
 		_display_lag = 0
 	if now >= _next_display:
 		_report_display()
 		_next_display = now + WINDOW_US
 
-func range_display(visible: bool, error_m: float) -> void:
+func range_display(visible: bool, error_m: float, input_delta_m: float) -> void:
 	if _display.is_empty():
 		_display = {"kind":"display", "tool":CommandLayer.Tool.find_key(_display_tool),
-				"frames":0, "hidden":0, "cold_hidden":0, "max_error_m":0.0, "max_lag_frames":0, "window_overflow_frames":0}
+				"frames":0, "hidden":0, "cold_hidden":0, "max_error_m":0.0, "max_lag_frames":0,
+				"max_input_delta_m":0.0, "window_overflow_frames":0}
 	_display.frames += 1
+	_display.max_input_delta_m = maxf(_display.max_input_delta_m, input_delta_m)
 	if visible:
 		_display_seen = true
 		_display.max_error_m = maxf(_display.max_error_m, error_m)
@@ -156,6 +162,8 @@ func round_started(mask, fresh: bool, reuse: bool, local: bool, changes: Array[R
 			"fresh":fresh, "mode":mode, "changed":changed, "rects":changes.size(), "sum_m2":roundi(area)})
 
 func pending(mask, move: bool) -> void:
+	if mask._background:
+		return
 	if _waiting.is_empty():
 		_waiting = {"tool":CommandLayer.Tool.find_key(mask._tool), "start":Time.get_ticks_usec(),
 				"moves":0, "restarts":0, "steps":0}
@@ -201,6 +209,7 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	if RenderingServer.frame_post_draw.is_connected(_frame):
 		RenderingServer.frame_post_draw.disconnect(_frame)
+	resolved(false)
 	if _file != null:
 		_report_display()
 		if _context.has("range_events"):

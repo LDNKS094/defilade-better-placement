@@ -71,22 +71,29 @@ func outpost_case(b, label: String, update: Callable):
 	if (label == "cold" and pending != cells.size()) or (label == "hot" and pending != 0) or (
 			label == "move12" and (pending == 0 or pending == cells.size())):
 		outpost_failures.append(label + " cache coverage")
-	if label in ["far_add", "far_remove", "behind28_add", "behind28_remove"] and cleared != 0:
+	if label in ["far_add", "far_remove", "behind28_add", "behind28_remove",
+			"manual_far_add", "manual_far_remove", "ruin_far_add", "ruin_far_remove"] and cleared != 0:
 		outpost_failures.append(label + " cleared %d current cells" % cleared)
-	if label in ["near_add", "near_remove", "failure_add", "failure_remove"]:
+	if label in ["manual", "auto", "ruin", "ruin_move", "ruin_clear"] and pending != cells.size():
+		outpost_failures.append(label + " did not invalidate the whole window")
+	if label in ["near_add", "near_remove", "failure_add", "failure_remove",
+			"manual_failure_add", "manual_failure_remove"]:
 		if cleared == 0 or cleared == cells.size() or changed == 0:
 			outpost_failures.append(label + " did not invalidate a changed subset")
 
 func outpost_obstacles(b, near: Vector3, fob: Fob):
 	for edit in [["far", Vector3(320, 0, 180)], ["near", near],
 			["behind28", fob.global_position + Vector3(0, 0, 28)]]:
-		var id = g.arena.add_box(edit[1], Vector3(5, 2, 5), null,
-				{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
-		outpost_case(b, edit[0] + "_add", outpost_refresh.bind(b))
-		g.arena.remove_box(id)
-		outpost_case(b, edit[0] + "_remove", outpost_refresh.bind(b))
+		outpost_box_edit(b, edit[0], edit[1])
 
-func outpost_failure_record(c, b):
+func outpost_box_edit(b, label: String, at: Vector3):
+	var id = g.arena.add_box(at, Vector3(5, 2, 5), null,
+			{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
+	outpost_case(b, label + "_add", outpost_refresh.bind(b))
+	g.arena.remove_box(id)
+	outpost_case(b, label + "_remove", outpost_refresh.bind(b))
+
+func outpost_failure_record(c, b, label := "failure"):
 	if not outpost_nearest.is_finite():
 		outpost_failures.append("No allowed cell for an Outpost failure record")
 		return
@@ -111,14 +118,14 @@ func outpost_failure_record(c, b):
 	ui.search.why = FAILED
 	ui._why_frame = -1
 	if ui.why(at) == FAILED:
-		outpost_case(b, "failure_add", outpost_refresh.bind(b))
+		outpost_case(b, label + "_add", outpost_refresh.bind(b))
 	else:
 		outpost_failures.append("Native Outpost did not read the failure record")
 
 	ui.search = null
 	ui._why_frame = -1
 	if ui.why(at) == original:
-		outpost_case(b, "failure_remove", outpost_refresh.bind(b))
+		outpost_case(b, label + "_remove", outpost_refresh.bind(b))
 	else:
 		outpost_failures.append("Native Outpost did not recover after clearing the failure record")
 
@@ -142,8 +149,13 @@ func outpost_ruin(c, b, fob: Fob):
 			post.outpost.ruin = true
 			if Outpost.ruin_at(g, at, c.team) != null:
 				outpost_case(b, "ruin", outpost_refresh.bind(b))
+				outpost_box_edit(b, "ruin_far", Vector3(320, 0, 180))
+				post.global_position += Vector3(4, 0, 0)
+				outpost_case(b, "ruin_move", outpost_refresh.bind(b))
+				post.outpost.ruin = false
+				outpost_case(b, "ruin_clear", outpost_refresh.bind(b))
 				return
-	print("PROBE outpost ruin skipped: no native ruin at fixture point")
+	outpost_failures.append("No native ruin at fixture point")
 
 func probe():
 	var c = g.command
@@ -189,6 +201,8 @@ func probe():
 	outpost_case(b, "manual", outpost_refresh.bind(b))
 	if b._ranges.selected != fob.get_instance_id():
 		outpost_failures.append("manual upstream did not take effect")
+	outpost_box_edit(b, "manual_far", Vector3(320, 0, 180))
+	outpost_failure_record(c, b, "manual_failure")
 	c._op_base = null
 	outpost_case(b, "auto", outpost_refresh.bind(b))
 	if b._ranges.selected != 0:

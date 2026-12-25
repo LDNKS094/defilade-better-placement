@@ -38,6 +38,7 @@ Open **Better Placement** in the mod configuration menu (MCM).
 | Model previews | On | Shows a translucent model during placement. |
 | Placement range | On | Shows buildable ground around the cursor for additional tools. |
 | Fade range edges | On | Softens the outer edge of the cursor range. Turn off to use the original game shader and outline. |
+| Performance diagnostics | Off | Shows frame times and logs slow frames to `user://better_placement_perf.jsonl`. Takes effect immediately. |
 
 ## Compatibility
 

@@ -85,6 +85,8 @@ var _shared_tool := -1
 var _background := false
 var _idle_frame := -1
 var _range_us := 0
+var _background_frame := -1
+var _background_next := 0
 var _sampling
 var _nest
 var _quick := false
@@ -296,6 +298,8 @@ func _extend(more: Array[Vector3]) -> void:
 	_restore_pixels(_cells.slice(first))
 
 func _stop_range() -> void:
+	if not _background and command._bf_placement._diagnostics != null:
+		command._bf_placement._diagnostics.resolved(false)
 	_active = false
 	if RenderingServer.frame_pre_draw.is_connected(_publish_move):
 		RenderingServer.frame_pre_draw.disconnect(_publish_move)
@@ -307,8 +311,9 @@ func tick(delta: float) -> void:
 		return
 	var start := Time.get_ticks_usec()
 	var _timing = command._bf_placement._measure(&"range_tick")
-	if command._bf_placement._diagnostics != null:
-		command._bf_placement._diagnostics.placement(command)
+	var monitor = command._bf_placement._diagnostics
+	if monitor != null:
+		monitor.placement(command)
 	if _ranges == null:
 		var bp = command._bf_placement
 		_ranges = bp._range_cache.new()
@@ -331,6 +336,8 @@ func tick(delta: float) -> void:
 			_cursor_t -= delta
 		elif command.tool == Tool.FOB and _stake_free():
 			_men_t = 0.0
+		if monitor != null and not _background and command.build_mode and command.tool == Tool.FOB and _stake_free():
+			monitor.fob_tick_target = _pointer()
 		super.tick(delta)
 	if not _active and _tool >= 0:
 		_save_answers()
@@ -341,7 +348,7 @@ func tick(delta: float) -> void:
 	_spent(start)
 
 # Called after rendering, once pending pre-draw publications have run.
-func _sample_display(monitor) -> bool:
+func _sample_display(monitor, fob_tick_target := Vector2.INF) -> bool:
 	if _background or not _active or command.tool != _tool or command.team != _team:
 		return false
 	if command.spectating or game.view_below or not command._bf_placing():
@@ -349,17 +356,23 @@ func _sample_display(monitor) -> bool:
 	if command._bf_has_anchor() and command._bf_placement._direction != Vector3.ZERO:
 		return false
 	var target := _cursor
-	if _tool == Tool.FOB and _stake_free():
-		target = _pointer()
+	var free_fob := _tool == Tool.FOB and _stake_free()
+	if free_fob:
+		target = fob_tick_target
 	if not target.is_finite():
 		return false
+	var input_delta_m := 0.0
+	if free_fob:
+		var post_draw_target := _pointer()
+		if post_draw_target.is_finite():
+			input_delta_m = target.distance_to(post_draw_target)
 	var visible := is_instance_valid(_pass) and _pass.is_visible_in_tree() and _fade > 0.0
 	var centre := _published
 	if visible and command._bf_range_fade:
 		var circle: Vector3 = _mat.get_shader_parameter("bp_circle")
 		if circle.z > 0.0:
 			centre = Vector2(circle.x, circle.y)
-	monitor.range_display(visible, centre.distance_to(target) if visible and centre.is_finite() else 0.0)
+	monitor.range_display(visible, centre.distance_to(target) if visible and centre.is_finite() else 0.0, input_delta_m)
 	return true
 
 func _bf_locate() -> bool:
@@ -607,11 +620,12 @@ func _spent(start: int) -> void:
 	_range_us += Time.get_ticks_usec() - start
 
 func _background_due() -> bool:
-	if _background or _scheduler == null or game.get_tree().paused:
+	if _background or _scheduler == null or command.spectating or game.get_tree().paused:
 		return false
-	if _idle_frame == Engine.get_process_frames() and _range_us >= IDLE_US:
+	var frame := Engine.get_process_frames()
+	if _background_frame == frame or (_idle_frame == frame and _range_us >= IDLE_US):
 		return false
-	return _scheduler.tool >= 0 or _nest.pending()
+	return _scheduler.tool >= 0 or _nest.pending() or _scheduler.edge_slot(command).x >= 0
 
 func due() -> bool:
 	if _scheduler != null and _scheduler.closed:
@@ -622,20 +636,35 @@ func idle_step(paused := false) -> bool:
 	if _scheduler != null and _scheduler.closed:
 		return false
 	var _timing = command._bf_placement._measure(&"range_idle")
-	if not super.due():
-		if paused or not _background_due() or game._idle_spent():
-			return false
-		# Multiple simulation ticks can share a rendered frame.
-		_idle_frame = Engine.get_process_frames()
-		_range_us = IDLE_US
-		if _nest.pending():
-			_nest.warm(command)
-			return true
-		return _scheduler.step(command)
 	var start := Time.get_ticks_usec()
-	var worked := _foreground_step(paused)
-	_spent(start)
-	return worked
+	if super.due():
+		var worked := _foreground_step(paused)
+		_spent(start)
+		return worked
+	if paused or not _background_due() or game._idle_spent():
+		return false
+	var frame := Engine.get_process_frames()
+	var until := start + IDLE_US - (_range_us if _idle_frame == frame else 0)
+	var edge: Vector2i = _scheduler.edge_slot(command)
+	var ready := [_scheduler.tool >= 0, _nest.pending(), edge.x >= 0]
+	if Time.get_ticks_usec() >= until or game._idle_spent():
+		_spent(start)
+		return false
+	# Give each ready background queue a turn when the foreground leaves time.
+	for offset in ready.size():
+		var lane := (_background_next + offset) % ready.size()
+		if not ready[lane]:
+			continue
+		_background_frame = frame
+		_background_next = (lane + 1) % ready.size()
+		var worked := true
+		match lane:
+			0: worked = _scheduler.step(command)
+			1: _nest.warm(command)
+			2: _scheduler.edge_step(command, edge, until)
+		_spent(start)
+		return worked
+	return false
 
 func _foreground_step(paused: bool) -> bool:
 	if not _background and command._bf_placement._diagnostics != null:

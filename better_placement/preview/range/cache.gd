@@ -25,7 +25,7 @@ var _fob_geometry: int
 var _fob_terrain := {}
 var _facilities := {}
 var _posts := {}
-var _has_ruin := false
+var _ruins := {}
 var _failed_search := Vector3.INF
 var _obstacles: int
 var stake_free: bool
@@ -223,7 +223,7 @@ func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]
 		regions.append(rect.grow(reach))
 	var at: Vector3 = before.failed_search
 	if at.is_finite() and at != after.failed_search:
-		regions.append(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(0.06))
+		regions.append(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(before.failed_reach))
 
 # Arena retains dead boxes. Both removal and reshape increment shape_changes.
 func obstacle_key(arena: Arena) -> int:
@@ -246,6 +246,25 @@ func _capture_works(tr: TrenchNet, nests: bool) -> void:
 		for cell in tr.nests:
 			var w := tr.centre_of(cell)
 			_works[Vector3(cell.x, 0, cell.y)] = Vector2(w.x, w.z)
+
+func _capture_lines(lines: Dictionary) -> void:
+	var snapshot := {}
+	for line in lines.values():
+		var points = line.line
+		if points.is_empty():
+			continue
+		var points_key := hash(points)
+		var previous: Array = _lines.get(line.id, [])
+		var bounds: Rect2
+		if not previous.is_empty() and previous[1] == points_key:
+			bounds = previous[0]
+		else:
+			bounds = Rect2(points[0], Vector2.ZERO)
+			for point in points:
+				bounds = bounds.expand(point)
+		snapshot[line.id] = [bounds, points_key, hash([line.laid, line.data.get("cut")])]
+	# Saved tool states still reference the previous line snapshot.
+	_lines = snapshot
 
 func stamp_radius(kind: int) -> float:
 	return FrontWorks.PIT_R if kind == FrontWorks.Kind.PIT else FrontWorks.DUGOUT_SIZE.length() * 0.5
@@ -292,14 +311,7 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 		if nests:
 			_nest_key = hash([_team, MgNest.lip_on, tr.parapets, tr._parapet_works.keys()])
 		_capture_works(tr, nests)
-		_lines = {}
-		for line in tr.lines.values():
-			if line.line.is_empty():
-				continue
-			var bounds := Rect2(line.line[0], Vector2.ZERO)
-			for p in line.line:
-				bounds = bounds.expand(p)
-			_lines[line.id] = [bounds, hash([line.laid, line.data.get("cut")])]
+		_capture_lines(tr.lines)
 	if tool == Tool.DOCKS:
 		var bridges := []
 		for bridge in g.arena.bridges:
@@ -336,12 +348,15 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 			if hills:
 				_road_blocks[rect.grow(SupplyNet.BASE_CLEAR)] = true
 	_posts = {}
-	_has_ruin = false
+	_ruins = {}
 	for f in net.posts:
 		if is_instance_valid(f):
 			var ruin: bool = f.outpost != null and f.outpost.ruin
-			_has_ruin = _has_ruin or ruin
-			_posts[f.get_instance_id()] = [f.global_transform, f.team, f.built, f.hp > 0, ruin]
+			var id: int = f.get_instance_id()
+			var post := [f.global_transform, f.team, f.built, f.hp > 0, ruin]
+			_posts[id] = post
+			if ruin:
+				_ruins[id] = post
 	if shared or tool == Tool.OUTPOST:
 		_collect_links(c)
 
@@ -357,7 +372,7 @@ func _collect_links(c: CommandLayer) -> void:
 	var ui = c._op_place if g.command != null else null
 	selected = picked_id(c) if ui != null else 0
 	_failed_search = Vector3.INF
-	if selected == 0 and not _has_ruin and ui != null:
+	if ui != null:
 		var search = ui.search
 		if search != null and search.done and not search.ok:
 			var at: Vector3 = search.at
@@ -383,30 +398,29 @@ func reachable(at: Vector3) -> bool:
 	return false
 
 func key(tool: int) -> int:
-	var auto_link := tool == Tool.OUTPOST and selected == 0 and not _has_ruin
-	if tool == Tool.OUTPOST and not auto_link:
-		_pending = [hash([_world, _obstacles, selected]), _facilities, links, _posts]
-		return hash(_pending)
+	var outpost := tool == Tool.OUTPOST
 	var context := [_force]
-	if auto_link:
-		context.append(_gates)
+	if outpost:
+		# A different upstream or ruin can change which native placement rule applies.
+		context.append_array([_gates, selected, _ruins])
 	if tool in [Tool.HELIPAD, Tool.SILO, Tool.DOCKS]:
 		context.append(_facility_gate)
 	if tool == Tool.FOB:
 		context.append_array([stake_free, at_cap, _main, _spacing])
 	elif tool in QUICK:
 		context.append(_nest_key if tool == Tool.HMG else _brush)
-	_pending = [hash(context), _facilities, links if auto_link else {}, _posts]
+	_pending = [hash(context), _facilities, links if outpost else {}, _posts]
 	var pits := pit_regions if tool == Tool.TANKPIT else {}
 	var works := _works if tool in QUICK else {}
 	var lines := _lines if tool in QUICK else {}
 	var obstacles = _road_blocks if tool == Tool.FOB else _obstacles
 	var geometry := _fob_geometry if tool == Tool.FOB else _geometry
-	var stamp := hash([_pending, _world if auto_link else geometry, obstacles, pits, works, lines])
+	var stamp := hash([_pending, _world if outpost else geometry, obstacles, pits, works, lines])
 	var reach := _reach
-	if auto_link:
+	var snap_margin := Outpost.RUIN_SNAP if outpost and not _ruins.is_empty() else 0.0
+	if outpost:
 		stamp = hash([stamp, _failed_search])
-		reach = OutpostPlan.PIT_MAX + 1.4
+		reach = OutpostPlan.PIT_MAX + 1.4 + snap_margin
 	elif tool == Tool.BUNKER_FORT:
 		reach = FobBunker.REACH + 0.4 + maxf(TrenchNet.CELL, SupplyNet.ROAD_CLEAR)
 	elif tool == Tool.FOB:
@@ -417,7 +431,7 @@ func key(tool: int) -> int:
 		var pad: float = Facility.PAD[CommandLayer.TOOL_FACILITY[tool]]
 		reach = maxf(pad + SupplyNet.ROAD_CLEAR, Facility.exit_lane(Vector3.ZERO).end.length() + 3.0)
 	var spacing := maxf(_spacing, reach * 2) if tool == Tool.FOB else reach * 2
-	if auto_link:
+	if outpost:
 		var entrance := maxf(OutpostPlan.REACH, maxf(Fob.door_off(true), Fob.door_off(false)))
 		spacing = OutpostLink.MAX_M + entrance + OutpostLink.WINDOW + OutpostLink.CELL + Outpost.RUIN_SNAP
 	elif CommandLayer.TOOL_FACILITY[tool] >= 0:
@@ -425,11 +439,12 @@ func key(tool: int) -> int:
 	# SupplyNet tests dug runs against the FOB footprint, not the entrance lane.
 	# Keep the same sampling margin as the worker's trench regions.
 	var dug_reach := Fob.foot_half(_main) + SupplyNet.RUN_STEP if tool == Tool.FOB else reach
-	if auto_link:
+	if outpost:
 		dug_reach = reach + SupplyNet.RUN_STEP
 	_pending.append({
 		"dug_reach": dug_reach,
-		"failed_search": _failed_search if auto_link else Vector3.INF,
+		"failed_search": _failed_search if outpost else Vector3.INF,
+		"failed_reach": 0.06 + snap_margin,
 		"road_blocks": _road_blocks if tool == Tool.FOB else {},
 		"terrain": _fob_terrain if tool == Tool.FOB else _terrain, "dug": _dug, "bases": _bases, "boxes": {},
 		"spacing": spacing, "reach": reach, "pits": pits, "works": works, "lines": lines,

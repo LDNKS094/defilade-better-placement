@@ -2,14 +2,12 @@
 
 ## v0.3.2
 
-- Fixed placement range gaps on ramps when edge fading is enabled.
-- Placement ranges now appear in full, without filling in as you move the cursor.
+- Added placement ranges and matching preview outlines for HESCO barriers.
+- Improved range preview performance near cliffs and on maps with many planned trenches.
 - Trench and line previews now follow cursor movement more smoothly.
 - Smoothed placement range edges when edge fading is enabled.
-- Reduced repeated drawing of building previews and camouflage net hints.
-- Improved range preview performance near cliffs and on maps with many planned trenches.
+- Fixed placement range gaps on ramps when edge fading is enabled.
 - Fixed stale placement ranges after construction and demolition.
-- Added placement ranges and matching preview outlines for HESCO barriers.
 
 ## v0.3.1
 

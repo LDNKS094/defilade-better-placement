@@ -112,9 +112,22 @@ func probe():
 	var closing_frames: int = m._display.get("frames", 0)
 	if m._display.get("tool") != "WIRE" or closing_frames == 0 or Time.get_ticks_usec() >= m._next_display:
 		return "No short wire display aggregate before stop"
+	m.pending(b, false)
+	var events_before_stop: int = m._context.get("range_events", []).size()
+	b._stop_range()
+	b._stop_range()
+	var events: Array = m._context.get("range_events", [])
+	if not m._waiting.is_empty() or events.size() != events_before_stop + 1:
+		return "Mask stop did not settle pending exactly once"
+	if events.back().kind != "cancelled" or events.back().tool != "WIRE":
+		return "Mask stop did not cancel the pending wire range"
+	m.pending(b, false)
+	m.range_step()
 	var stop_frame := Engine.get_process_frames()
 	var path = m.LOG_PATH
 	bp._api.set_setting("diagnostics", false)
+	if not m._waiting.is_empty():
+		return "Stop left pending range work"
 	c.build_mode = false
 	var text = FileAccess.get_file_as_string(path)
 	await wait_frames(3)
@@ -124,11 +137,14 @@ func probe():
 	var found_spike := false
 	var found_display := false
 	var found_close := false
+	var closing_cancel := {}
 	for i in rows.size():
 		var row = JSON.parse_string(rows[i])
 		if not row.has("paths"):
 			continue
 		for event in row.context.get("range_events", []):
+			if event.kind == "cancelled" and event.tool == "WIRE" and row.frame == stop_frame:
+				closing_cancel = event
 			if event.kind != "display":
 				continue
 			if event.get("tool") == "FACTORY":
@@ -180,4 +196,6 @@ func probe():
 		return "No mine display aggregate"
 	if not found_close:
 		return "No wire display aggregate logged on stop"
+	if closing_cancel.get("steps") != 1:
+		return "No pending wire cancellation logged on stop"
 	return ""

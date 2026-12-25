@@ -7,7 +7,7 @@ var tool := -1
 var started := false
 var closed := false
 var _timer := 0.0
-var _review_frame := -1
+var _edge_last := -1
 var _opening: Array[int] = [Tool.FOB, Tool.TANKPIT]
 var _centre := Vector2.ZERO
 var _signature := 0
@@ -131,11 +131,7 @@ func _current(c: CommandLayer) -> bool:
 
 # Share one snapshot within this synchronous tick only. Idle work can run after edits.
 func begin_tick(c: CommandLayer, delta: float) -> bool:
-	var _timing = c._bf_placement._measure(&"background_review")
 	interrupt(c)
-	if _review_frame != Engine.get_process_frames() and not c.spectating and not c.get_tree().paused:
-		_review_frame = Engine.get_process_frames()
-		_review_edges(c)
 	if c.spectating or c.get_tree().paused:
 		return false
 	_timer -= delta
@@ -145,17 +141,33 @@ func begin_tick(c: CommandLayer, delta: float) -> bool:
 	_cache.capture(c, c.tool if c.build_mode else -1, true)
 	return true
 
-func _review_edges(c: CommandLayer) -> void:
-	for slot in _maps:
-		var atlas = _maps[slot]
-		if atlas.detail == null or c.team != slot.y:
-			continue
-		if _front._tool == slot.x and _front._team == slot.y:
-			atlas.detail.tick(atlas, _front, _front._asked)
-		elif started and tool == slot.x:
-			atlas.detail.tick(atlas, _mask, _mask._asked)
-		elif _cache.answers.has(slot):
-			atlas.detail.tick(atlas, _front, _cache.answers[slot][1])
+func edge_slot(c: CommandLayer) -> Vector2i:
+	var first := Tool.TANKPIT if _edge_last == Tool.FOB else Tool.FOB
+	var second := Tool.FOB if first == Tool.TANKPIT else Tool.TANKPIT
+	for t: int in [first, second]:
+		var slot := Vector2i(t, c.team)
+		var atlas = _maps.get(slot)
+		if atlas != null and atlas.detail != null and atlas.detail.pending(atlas) and not _edge_answers(slot).is_empty():
+			return slot
+	return Vector2i(-1, -1)
+
+func _edge_answers(slot: Vector2i) -> PackedByteArray:
+	if _front._tool == slot.x and _front._team == slot.y:
+		return _front._asked
+	if started and tool == slot.x and _mask._team == slot.y:
+		return _mask._asked
+	if _cache.answers.has(slot):
+		return _cache.answers[slot][1]
+	return PackedByteArray()
+
+func edge_step(c: CommandLayer, slot: Vector2i, until: int) -> void:
+	var _timing = c._bf_placement._measure(&"background_review")
+	var atlas = _maps[slot]
+	var mask: BuildMask = _front
+	if (_front._tool != slot.x or _front._team != slot.y) and started and tool == slot.x and _mask._team == slot.y:
+		mask = _mask
+	_edge_last = slot.x
+	atlas.detail.tick(atlas, mask, _edge_answers(slot), until)
 
 func schedule(c: CommandLayer) -> void:
 	var _timing = c._bf_placement._measure(&"schedule")

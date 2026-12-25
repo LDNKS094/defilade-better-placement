@@ -144,8 +144,28 @@ func follow_full_scan(b, witness: int) -> Vector4i:
 	var result := Vector4i(differences, samples, ref._asked[witness] if witness >= 0 else 0, stamp_differences)
 	ref.free()
 	return result
-func follow_edge_scan(c, b) -> Vector2i:
-	var detail = b._detail
+func follow_curved_stamp(c, b) -> bool:
+	var box: Rect2i = b._cells[0]
+	var witnesses := Vector3i.ZERO
+	var differences := Vector3i.ZERO
+	for y in range(box.position.y, box.end.y):
+		for x in range(box.position.x, box.end.x):
+			var k: int = y * b._n + x
+			if b._cand[k] == 0:
+				continue
+			var point: Vector2 = b._sampling._point(b, k)
+			var dist: float = c.trench.runs.sdf(point.x, point.y)
+			var band := 0 if dist < FrontWorks.PIT_R - 0.4 else (1 if dist < FrontWorks.PIT_R + TrenchBrush.EARTH else 2)
+			var clear: bool = c._stamp_ok(c._stamp_at(point))
+			if clear == (band != 1):
+				witnesses[band] += 1
+			if b._asked[k] != (2 if clear else 1) or b._px[k] != (255 if clear else 0):
+				differences[band] += 1
+	var ok: bool = b._brush_kind == STAMP and c.brush_active() and witnesses.x > 0 and witnesses.y > 0 and witnesses.z > 0 and differences == Vector3i.ZERO
+	print("PROBE curved PIT inside/rim/outside witnesses=", witnesses, " native_diff=", differences, "" if ok else " FAIL")
+	return ok
+
+func follow_edge_scan(c, b, detail, native: bool = false) -> Vector2i:
 	var box: Rect2i = b._cells[0]
 	var width := maxi(box.size.x, box.size.y) * 2
 	if detail == null or detail._origin != box.position or detail._width != width or detail._pixels.size() != width * width:
@@ -167,12 +187,41 @@ func follow_edge_scan(c, b) -> Vector2i:
 				var local := base + offset - box.position * 2
 				var p: Vector2 = b._origin + (Vector2(base + offset) * 0.5 + Vector2.ONE * 0.5) * BuildMask.CELL_M
 				var cell: Vector2i = c.trench.cell_of(Vector3(p.x, 0, p.y))
-				var clear: bool = c._bf_grid_clear(cell)
+				var clear: bool = c._can_place(cell) if native else c._bf_grid_clear(cell)
 				result.y += 1
 				if pixels[local.y * width + local.x] != (255 if clear else 0):
 					result.x += 1
 	return result
-func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false) -> bool:
+func follow_edge_cache(c, b) -> Vector4i:
+	if b._detail == null:
+		return Vector4i(-1, 0, -1, 0)
+	var ref = b.get_script().new()
+	var bp = c._bf_placement
+	ref.game = b.game
+	ref.command = c
+	ref._tool = b._tool
+	ref._key = b._key
+	ref._origin = b._origin
+	ref._n = b._n
+	ref._cells = b._cells
+	ref._cand = b._cand
+	ref._px = b._px
+	ref._mat = b._mat.duplicate()
+	ref._sampling = bp._sampling.new()
+	ref._sampling._batch = bp._range_batch.new()
+	var detail = b._detail.get_script().new()
+	detail.publish(ref, null)
+	var first := follow_edge_scan(c, b, detail, true)
+	# A repeat of the same window must use cached midpoints without touching the batch.
+	ref._sampling._batch = bp._range_batch.new()
+	detail.publish(ref, null)
+	var cached := follow_edge_scan(c, b, detail, true)
+	if not ref._sampling._batch._surface.is_empty():
+		cached.x = -1
+	ref.free()
+	return Vector4i(first.x, first.y, cached.x, cached.y)
+
+func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false, curved_stamp: bool = false) -> bool:
 	await wait_frames(1)
 	c.build_mode = false
 	b.tick(0.0)
@@ -223,6 +272,7 @@ func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false
 	var observed := false
 	var scans: Array[Vector4i] = []
 	var edge_scans: Array[Vector2i] = []
+	var edge_cache_scans: Array[Vector4i] = []
 	var native_answers := PackedInt32Array()
 	var answers := PackedInt32Array()
 	var poll_frames := ceili(BuildMask.KEY_EVERY / DELTA) + 2 if edits else 0
@@ -309,6 +359,8 @@ func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false
 			if phase == 0 and visible and first == 0:
 				first = i + 1
 			if phase == 0 and visible and (not edits or (deviation <= EPS and not pending)):
+				if curved_stamp:
+					return follow_curved_stamp(c, b)
 				if empty_stamp:
 					var scan := follow_full_scan(b, -1)
 					var matches: bool = scan.x == 0 and scan.y > 0 and scan.w == 0 and b._brush_kind == brush and c.brush_active()
@@ -373,7 +425,8 @@ func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false
 						answers.append(b._asked[witness] if b._cand[witness] != 0 else 0)
 						scans.append(follow_full_scan(b, witness))
 						if check_edges:
-							edge_scans.append(follow_edge_scan(c, b))
+							edge_scans.append(follow_edge_scan(c, b, b._detail))
+							edge_cache_scans.append(follow_edge_cache(c, b))
 						if tool in [Tool.BUNKER_FORT, Tool.HMG]:
 							native_answers.append(2 if follow_native_clear(b, witness_at) else 1)
 					break
@@ -408,8 +461,12 @@ func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false
 			var edge_ok := edge_scans.size() == 2
 			if edge_ok:
 				edge_ok = edge_scans[0].x == 0 and edge_scans[1].x == 0 and edge_scans[0].y + edge_scans[1].y > 0
+			for i in edge_cache_scans.size():
+				var edge: Vector4i = edge_cache_scans[i]
+				edge_ok = edge_ok and edge.x == 0 and edge.z == 0 and edge.y == edge.w and edge.y == edge_scans[i].y
 			ok = ok and edge_ok
-			print("PROBE edits ", label, " edge(diff,samples)=", edge_scans, "" if edge_ok else " FAIL")
+			print("PROBE edits ", label, " edge(diff,samples)=", edge_scans,
+					" first/cache(native_diff,samples)=", edge_cache_scans, "" if edge_ok else " FAIL")
 		if tool in [Tool.BUNKER_FORT, Tool.HMG]:
 			ok = ok and b._quick and native_answers == PackedInt32Array([1, 2])
 		print(("PROBE edits %s far=%d/4 witness=%d live=%s native=%s cold(diff,samples,witness,stamp_diff)=%s"
@@ -477,6 +534,8 @@ func probe():
 					pts.append(Vector2(FOLLOW_GROUND.x + x, FOLLOW_GROUND.z + sin(x * 0.09) * 8.0))
 				g.trench.dig_stroke_now(g.trench.plan_stroke(pts, LINE, Vector2.DOWN, c.team))
 				print("PROBE trench fixture at=", FOLLOW_GROUND, " tiles=", g.trench.runs._f.size())
+				if not await follow_case(c, b, monitor, Tool.TRENCH, STAMP, false, true):
+					failed.append("STAMP curved")
 			for brush in [FrontWorks.Kind.DUGOUT, FrontWorks.Kind.POST]:
 				if not await follow_case(c, b, monitor, Tool.TRENCH, brush, empty):
 					failed.append(str(FrontWorks.Kind.find_key(brush)) + (" empty" if empty else ""))

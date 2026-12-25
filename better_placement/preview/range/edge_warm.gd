@@ -4,7 +4,6 @@ extends RefCounted
 # cell with five blocked samples must remain distinct from a uniform cell.
 const OFFSETS := [Vector2i(1, 0), Vector2i(0, 1), Vector2i.ONE, Vector2i(2, 1), Vector2i(1, 2)]
 const MIXED := 32
-const REVIEW_US := 900
 
 var _source
 var _changed := false
@@ -13,12 +12,17 @@ var _task := -1
 var _stop: Semaphore
 var _tiles := []
 var _reviewed := {}
+var _scan := []
+var _scan_index := 0
+var _scan_done := 0
 
 class Tile:
 	var id: Vector2i
 	var ticket: RefCounted
 	var box: Rect2i
 	var stale := false
+	var answers := PackedByteArray()
+	var width := 0
 	var bits := PackedByteArray()
 	var pending := PackedInt32Array()
 
@@ -37,6 +41,8 @@ func reset() -> void:
 	if _task >= 0:
 		_stop.post()
 	_reviewed.clear()
+	_scan.clear()
+	_scan_index = 0
 	_stale.clear()
 	_source = null
 	_changed = false
@@ -52,24 +58,38 @@ func changed() -> void:
 	_changed = true
 
 # Read the worker's terrain caches only after its base raster job exits.
-func tick(atlas, mask, answers: PackedByteArray) -> void:
+func pending(atlas) -> bool:
+	if _task >= 0:
+		return WorkerThreadPool.is_task_completed(_task)
+	return not _tiles.is_empty() or (atlas._task < 0 and (_changed or _scan_index < _scan.size()))
+
+func tick(atlas, mask, answers: PackedByteArray, until: int) -> void:
 	if _task >= 0:
 		if not WorkerThreadPool.is_task_completed(_task):
 			return
 		WorkerThreadPool.wait_for_task_completion(_task)
 		_task = -1
 	if not _tiles.is_empty():
-		_review(atlas, mask)
-	if not _tiles.is_empty() or not _changed or atlas._task >= 0 or answers.is_empty():
-		return
-	_changed = false
+		_review(atlas, mask, until)
+	if _tiles.is_empty() and atlas._task < 0 and Time.get_ticks_usec() < until and not mask.game._idle_spent():
+		_dispatch(atlas, mask, answers, until)
+
+func _dispatch(atlas, mask, answers: PackedByteArray, until: int) -> void:
+	if _scan_index == _scan.size():
+		if not _changed:
+			return
+		_changed = false
+		_scan = atlas.levels.keys()
+		_scan_index = 0
+		_scan_done = 0
 	var n: int = atlas._side
 	var count := ceili(float(n) / atlas.SIDE)
-	var done := 0
-	for id: Vector2i in atlas.levels:
-		if atlas.levels[id] != atlas.STRIDES.size():
+	while _scan_index < _scan.size() and Time.get_ticks_usec() < until and not mask.game._idle_spent():
+		var id: Vector2i = _scan[_scan_index]
+		_scan_index += 1
+		if atlas.levels.get(id, 0) != atlas.STRIDES.size():
 			continue
-		done += 1
+		_scan_done += 1
 		if atlas.edges.has(id):
 			continue
 		var ready := true
@@ -78,23 +98,33 @@ func tick(atlas, mask, answers: PackedByteArray) -> void:
 			if adjacent.x < count and adjacent.y < count and atlas.levels.get(adjacent, 0) != atlas.STRIDES.size():
 				ready = false
 				break
-		if ready:
-			var tile := Tile.new()
-			tile.id = id
-			tile.stale = _source == null or _stale.has(id)
-			tile.box = atlas._bounds(id)
-			if atlas.partial_edges.has(id):
-				tile.bits = atlas.partial_edges[id].duplicate()
-			tile.ticket = atlas.request_edge(id)
-			_tiles.append(tile)
+		if not ready:
+			continue
+		var tile := Tile.new()
+		tile.id = id
+		tile.stale = _source == null or _stale.has(id)
+		tile.box = atlas._bounds(id)
+		# The worker owns a copy of the tile plus the right and bottom samples.
+		var end := (tile.box.end + Vector2i.ONE).min(Vector2i.ONE * n)
+		tile.width = end.x - tile.box.position.x
+		for y in range(tile.box.position.y, end.y):
+			var row := y * n + tile.box.position.x
+			tile.answers.append_array(answers.slice(row, row + tile.width))
+		if atlas.partial_edges.has(id):
+			tile.bits = atlas.partial_edges[id].duplicate()
+		tile.ticket = atlas.request_edge(id)
+		_tiles.append(tile)
 	if not _tiles.is_empty():
 		_tiles.reverse() # Review earlier imports first.
 		_stop = Semaphore.new()
-		_task = WorkerThreadPool.add_task(_sample.bind(_source, answers.duplicate(), n, atlas.SIDE), false, "Placement edges")
-	if done == count * count:
-		_source = null
+		_task = WorkerThreadPool.add_task(_sample.bind(_source, n, atlas.SIDE), false, "Placement edges")
+	if _scan_index == _scan.size() and not _changed:
+		_scan.clear()
+		_scan_index = 0
+		if _scan_done == count * count:
+			_source = null
 
-func _sample(worker, answers: PackedByteArray, n: int, stride: int) -> void:
+func _sample(worker, n: int, stride: int) -> void:
 	for tile: Tile in _tiles:
 		if _stop.try_wait():
 			return
@@ -103,9 +133,9 @@ func _sample(worker, answers: PackedByteArray, n: int, stride: int) -> void:
 		tile.bits.resize(stride * stride)
 		for y in range(start.y, end.y):
 			for x in range(start.x, end.x):
-				var k := y * n + x
-				var a := answers[k]
-				if a == answers[k + 1] and a == answers[k + n] and a == answers[k + n + 1]:
+				var k := (y - start.y) * tile.width + x - start.x
+				var a := tile.answers[k]
+				if a == tile.answers[k + 1] and a == tile.answers[k + tile.width] and a == tile.answers[k + tile.width + 1]:
 					continue
 				var local := (y - start.y) * stride + x - start.x
 				if tile.bits[local]:
@@ -121,14 +151,16 @@ func _sample(worker, answers: PackedByteArray, n: int, stride: int) -> void:
 					elif code != worker.BLOCKED:
 						tile.pending.append((local << 6) | (i << 3) | code)
 				tile.bits[local] = bits
+		tile.answers.clear()
 
-func _review(atlas, mask) -> void:
-	var until := Time.get_ticks_usec() + REVIEW_US
+func _review(atlas, mask, until: int) -> void:
+	if Time.get_ticks_usec() >= until or mask.game._idle_spent():
+		return
 	var plan = mask.game.arena.plan
 	var batch: bool = atlas._tool == CommandLayer.Tool.TANKPIT and plan != null and not plan._batch_on
 	if batch:
 		plan.batch_begin()
-	while not _tiles.is_empty():
+	while not _tiles.is_empty() and Time.get_ticks_usec() < until and not mask.game._idle_spent():
 		var tile: Tile = _tiles.back()
 		if not is_same(atlas.edges.get(tile.id), tile.ticket):
 			_tiles.pop_back()
@@ -145,14 +177,12 @@ func _review(atlas, mask) -> void:
 				_reviewed[point] = atlas.edge_clear(mask, point, item & 7)
 			if _reviewed[point]:
 				tile.bits[k] |= 1 << i
-			if Time.get_ticks_usec() >= until:
+			if Time.get_ticks_usec() >= until or mask.game._idle_spent():
 				break
 		if not tile.pending.is_empty():
 			break
 		atlas.publish_edge(tile.id, tile.ticket, tile.bits)
 		_tiles.pop_back()
 		_reviewed.clear()
-		if Time.get_ticks_usec() >= until:
-			break
 	if batch:
 		plan.batch_end()
