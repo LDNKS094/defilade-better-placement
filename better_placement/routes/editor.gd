@@ -27,7 +27,7 @@ func _init(layer: CommandLayer, network, view: Control) -> void:
 
 func update() -> void:
 	_sync_selection()
-	if _current.is_empty():
+	if not is_instance_valid(_fob):
 		overlay.hide()
 		return
 	var cursor := command.pointer()

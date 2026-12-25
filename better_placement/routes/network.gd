@@ -83,6 +83,7 @@ func apply(f: Fob, candidate: Dictionary) -> bool:
 				{"at": route.end, "r": SupplyNet.ROAD_W if link.has("spur") else keep},
 			])
 		net._rebake_roads()
+		net._rg_built = false
 
 	if points.is_empty():
 		_edits.erase(id)

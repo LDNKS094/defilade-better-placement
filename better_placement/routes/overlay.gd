@@ -3,13 +3,10 @@ extends Control
 const CURRENT_INK := Color(0.42, 0.92, 0.52, 0.90)
 const PREVIEW_INK := Color(0.98, 0.81, 0.36, 0.98)
 const OLD_INK := Color(0.42, 0.92, 0.52, 0.48)
-const CUT_INK := Color(0.62, 0.62, 0.66, 0.56)
+const FAINT_INK := Color(0.42, 0.78, 0.50, 0.28)
 const ROAD_LIFT := 0.4
-const EDGE := 8.0
-const PAD := 8.0
-const ROW_HEIGHT := 18.0
-const TEXT_SIZE := 12
 
+var readout
 var _fob: Fob
 var _current: Dictionary
 var _candidate: Dictionary
@@ -20,9 +17,6 @@ func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	focus_mode = Control.FOCUS_NONE
 	hide()
-
-func _ready() -> void:
-	Dossier.type()
 
 func present(f: Fob, current: Dictionary, candidate: Dictionary, dragging: bool, cursor: Vector2) -> void:
 	_fob = f
@@ -40,53 +34,115 @@ func _draw() -> void:
 	var cam := get_viewport().get_camera_3d()
 	if not is_instance_valid(net) or cam == null:
 		return
-	# Camera projections and the supplied cursor are both in viewport coordinates.
+	var team: int = net._ours()
+	if not _own_fob(_fob, team):
+		return
+	# Use viewport pixels for roads, handles and the cursor used by the editor.
 	draw_set_transform_matrix(get_global_transform_with_canvas().affine_inverse())
 	var view := cam.get_camera_transform()
 	var forward := -view.basis.z
 	var near_plane := Plane(forward, view.origin + forward * cam.near)
-	var ink := OLD_INK if _dragging else CURRENT_INK
-	_draw_route(net, cam, near_plane, _current, ink)
-	if _dragging:
-		if not _candidate.is_empty():
-			_draw_route(net, cam, near_plane, _candidate, PREVIEW_INK)
-		_draw_readout(net, ink)
+	var current := {}
+	var preview := {}
+	var selected := _own_link(net, _fob, team)
+	if not selected.is_empty():
+		_add_editable(current, _current)
+		if _dragging:
+			_add_editable(preview, _candidate)
 
-func _draw_route(net: SupplyNet, cam: Camera3D, near_plane: Plane, route: Dictionary, ink: Color) -> void:
-	if route.is_empty():
-		return
-	var path: PackedVector3Array = route["path"]
-	if path.size() < 2:
-		ink = Color(CUT_INK, minf(ink.a, CUT_INK.a))
-	var path_ink := Color(ink, ink.a * 0.48)
-	# Draw the whole haul path faintly before highlighting its editable prefix.
-	if not path.is_empty():
-		var previous := _on_ground(net, path[0])
-		for i in range(1, path.size()):
-			var next := _on_ground(net, path[i])
-			_draw_segment(cam, near_plane, previous, next, path_ink, 1.5)
-			previous = next
-	var roads: Array = route["roads"]
-	var editable_count: int = route["editable_count"]
-	for i in range(editable_count):
+	# Read each FOB's direct link once. Native spur tails copy full roads and
+	# may start with a shortened copy ending at the original road endpoint.
+	var faint := {}
+	for f in net.fobs:
+		if _own_fob(f, team):
+			var link := selected if f == _fob else _own_link(net, f, team)
+			for road in link.get("roads", []):
+				_add_road(faint, road.a, road.b)
+
+	var ground := {}
+	_draw_roads(net, cam, near_plane, ground, faint, FAINT_INK, 1.5, false, current, preview)
+	if not selected.is_empty():
+		var ink := OLD_INK if _dragging else CURRENT_INK
+		_draw_roads(net, cam, near_plane, ground, current, ink, 2.5, not _dragging, preview)
+		_draw_roads(net, cam, near_plane, ground, preview, PREVIEW_INK, 2.5, true)
+		var preview_points: PackedVector2Array = _candidate.get("points", PackedVector2Array()) if _dragging \
+			else PackedVector2Array()
+		var current_points: PackedVector2Array = _current.get("points", PackedVector2Array())
+		for point in current_points:
+			if not preview_points.has(point):
+				_draw_point(cam, near_plane, _on_ground(net, ground, point), ink)
+		for point in preview_points:
+			_draw_point(cam, near_plane, _on_ground(net, ground, point), PREVIEW_INK)
+		if _dragging and is_instance_valid(readout):
+			readout.draw(self, net, _fob, _candidate, _cursor)
+
+func _own_fob(f: Fob, team: int) -> bool:
+	return is_instance_valid(f) and f.is_inside_tree() and f.team == team and f.built and f.hp > 0
+
+func _own_link(net: SupplyNet, f: Fob, team: int) -> Dictionary:
+	var link: Dictionary = net.links.get(f.get_instance_id(), {})
+	var target = link.get("to")
+	if typeof(target) != TYPE_NIL and (not is_instance_valid(target) or target.team != team):
+		return {}
+	return link
+
+func _add_editable(ends: Dictionary, route: Dictionary) -> void:
+	var roads: Array = route.get("roads", [])
+	for i in range(int(route.get("editable_count", 0))):
 		var road = roads[i]
-		var a: Vector2 = road.a
-		var b: Vector2 = road.b
-		_draw_segment(cam, near_plane, _on_ground(net, Vector3(a.x, 0.0, a.y)),
-			_on_ground(net, Vector3(b.x, 0.0, b.y)), ink, 3.0)
-	var points: PackedVector2Array = route["points"]
-	for point in points:
-		var world := _on_ground(net, Vector3(point.x, 0.0, point.y))
-		if near_plane.distance_to(world) >= 0.0:
-			var screen := cam.unproject_position(world)
-			draw_circle(screen, 5.5, Color(0.06, 0.08, 0.09, ink.a), true, -1.0, true)
-			draw_circle(screen, 4.0, ink, true, -1.0, true)
+		_add_road(ends, road.a, road.b)
 
-func _on_ground(net: SupplyNet, world: Vector3) -> Vector3:
-	world.y = maxf(world.y, net.ground_y(world)) + ROAD_LIFT
-	return world
+func _add_road(ends: Dictionary, a: Vector2, b: Vector2) -> void:
+	if a == b:
+		return
+	var starts: Array = ends.get(b, [])
+	for i in starts.size():
+		var other: Vector2 = starts[i]
+		if _same_ray(a - b, other - b):
+			if a.distance_squared_to(b) > other.distance_squared_to(b):
+				starts[i] = a
+			return
+	starts.append(a)
+	ends[b] = starts
 
-func _draw_segment(cam: Camera3D, near_plane: Plane, a: Vector3, b: Vector3, ink: Color, width: float) -> void:
+func _same_ray(a: Vector2, b: Vector2) -> bool:
+	return a.dot(b) > 0.0 and absf(a.cross(b)) <= 0.001 * maxf(a.length(), b.length())
+
+func _covered_start(a: Vector2, b: Vector2, ends: Dictionary) -> Vector2:
+	if b in ends.get(a, []):
+		return a
+	var ray := a - b
+	var covered := 0.0
+	for other in ends.get(b, []):
+		var span: Vector2 = other - b
+		if _same_ray(ray, span):
+			covered = maxf(covered, ray.dot(span) / ray.length_squared())
+	return b.lerp(a, minf(covered, 1.0))
+
+func _draw_roads(net: SupplyNet, cam: Camera3D, near_plane: Plane, ground: Dictionary,
+		ends: Dictionary, ink: Color, width: float, glow: bool,
+		current: Dictionary = {}, preview: Dictionary = {}) -> void:
+	for b: Vector2 in ends:
+		for a: Vector2 in ends[b]:
+			if b in ends.get(a, []) and (a.x > b.x or (a.x == b.x and a.y > b.y)):
+				continue
+			var finish := _covered_start(a, b, current)
+			var preview_start := _covered_start(a, b, preview)
+			if preview_start.distance_squared_to(b) > finish.distance_squared_to(b):
+				finish = preview_start
+			if not a.is_equal_approx(finish):
+				_draw_segment(cam, near_plane, _on_ground(net, ground, a),
+					_on_ground(net, ground, finish), ink, width, glow)
+
+func _on_ground(net: SupplyNet, ground: Dictionary, at: Vector2) -> Vector3:
+	if not ground.has(at):
+		var world := Vector3(at.x, 0.0, at.y)
+		world.y = maxf(0.0, net.ground_y(world)) + ROAD_LIFT
+		ground[at] = world
+	return ground[at]
+
+func _draw_segment(cam: Camera3D, near_plane: Plane, a: Vector3, b: Vector3,
+		ink: Color, width: float, glow: bool) -> void:
 	var da := near_plane.distance_to(a)
 	var db := near_plane.distance_to(b)
 	if da < 0.0 and db < 0.0:
@@ -95,58 +151,37 @@ func _draw_segment(cam: Camera3D, near_plane: Plane, a: Vector3, b: Vector3, ink
 		a = a.lerp(b, da / (da - db))
 	elif db < 0.0:
 		b = b.lerp(a, db / (db - da))
-	draw_line(cam.unproject_position(a), cam.unproject_position(b), ink, width, true)
-
-func _draw_readout(net: SupplyNet, ink: Color) -> void:
-	var rows := PackedStringArray([_route_row(net, _current, _words("Current"))])
-	var colors := PackedColorArray([ink])
-	if _candidate.is_empty():
-		rows.append(_words("Invalid route"))
-		colors.append(Dossier.BAD)
-	else:
-		rows.append(_route_row(net, _candidate, _words("Preview")))
-		colors.append(PREVIEW_INK)
-
-	var font: Font = Dossier.num_font
-	var viewport_rect := get_viewport_rect().grow(-EDGE)
-	var width := 0.0
-	for row in rows:
-		width = maxf(width, font.get_string_size(row, HORIZONTAL_ALIGNMENT_LEFT, -1, TEXT_SIZE).x)
-	var box := Rect2(_cursor + Vector2(14.0, 14.0), Vector2(
-		minf(width + PAD * 2.0, viewport_rect.size.x), rows.size() * ROW_HEIGHT + PAD * 2.0))
-	if box.size.x <= PAD * 2.0 or box.size.y > viewport_rect.size.y:
+	var start := cam.unproject_position(a)
+	var finish := cam.unproject_position(b)
+	if start.is_equal_approx(finish):
 		return
-	if box.end.x > viewport_rect.end.x:
-		box.position.x = _cursor.x - box.size.x - 14.0
-	if box.end.y > viewport_rect.end.y:
-		box.position.y = _cursor.y - box.size.y - 14.0
-	box.position = box.position.clamp(viewport_rect.position, viewport_rect.end - box.size)
-	draw_rect(box, Color(0.07, 0.09, 0.10, 0.92))
-	draw_rect(box, Dossier.HAIR, false, 1.0)
-	var baseline := box.position + Vector2(PAD, PAD + font.get_ascent(TEXT_SIZE))
-	for i in rows.size():
-		draw_string(font, baseline, rows[i], HORIZONTAL_ALIGNMENT_LEFT, box.size.x - PAD * 2.0, TEXT_SIZE, colors[i])
-		baseline.y += ROW_HEIGHT
+	if glow:
+		var normal := (finish - start).normalized().orthogonal()
+		_draw_glow_edge(start, finish, normal, width * 0.4, ink)
+		_draw_glow_edge(start, finish, -normal, width * 0.4, ink)
+	draw_line(start, finish, ink, width, true)
 
-func _route_row(net: SupplyNet, route: Dictionary, title: String) -> String:
-	var path: PackedVector3Array = route.get("path", PackedVector3Array())
-	if path.size() < 2:
-		return _words("%s  ·  No road") % title
-	var metres := 0.0
-	for i in range(1, path.size()):
-		metres += path[i - 1].distance_to(path[i])
-	# SupplyNet.rate_at uses this cargo formula and the same cycle as run_secs.
-	var haul := SupplyNet.haul_k_at(metres)
-	var cargo := roundf(RtsSettings.i().truck_load * net.area_value(_fob.global_position)
-		* haul * SkirmishBalance.supply_k())
-	var load := cargo + roundf(cargo * (net.town_mul(_fob.team) - 1.0))
-	var per_minute := load * 60.0 / maxf(SupplyNet.run_secs(metres), 1.0)
-	# run_secs includes the delivery interval floor. A round trip is travel plus unloading.
-	var speed := maxf(float(Vehicle.BASE_TOP_SPEED[Vehicle.Kind.TRUCK]) * SupplyNet.HAUL_PACE, 0.5)
-	var round_trip := 2.0 * metres / speed + SupplyNet.UNLOAD_TIME
-	return _words("%s · %d m · ~%d s round trip · ×%.2f · ~%d supply/min/lorry · %d/run") % [
-		title, roundi(metres), roundi(round_trip), haul, roundi(per_minute), roundi(load)]
+func _draw_glow_edge(a: Vector2, b: Vector2, normal: Vector2, inner: float, ink: Color) -> void:
+	var bright := Color(ink, ink.a * 0.24)
+	var clear := Color(ink, 0.0)
+	var edge := normal * inner
+	var fringe := normal * (inner + 3.0)
+	draw_polygon(PackedVector2Array([a + edge, b + edge, b + fringe, a + fringe]),
+		PackedColorArray([bright, bright, clear, clear]))
 
-func _words(english: String) -> String:
-	var translated := Language.look(english)
-	return english if translated.is_empty() else translated
+func _diamond(center: Vector2, radius: float) -> PackedVector2Array:
+	return PackedVector2Array([center + Vector2.UP * radius, center + Vector2.RIGHT * radius,
+		center + Vector2.DOWN * radius, center + Vector2.LEFT * radius, center + Vector2.UP * radius])
+
+func _draw_point(cam: Camera3D, near_plane: Plane, world: Vector3, ink: Color) -> void:
+	if near_plane.distance_to(world) < 0.0:
+		return
+	var screen := cam.unproject_position(world)
+	var outline := _diamond(screen, 5.5)
+	for i in range(4):
+		var a := outline[i]
+		var b := outline[i + 1]
+		_draw_glow_edge(a, b, ((a + b) * 0.5 - screen).normalized(), 0.0, ink)
+	draw_colored_polygon(outline.slice(0, 4), Color(0.07, 0.13, 0.10, ink.a * 0.92))
+	draw_polyline(outline, ink.lightened(0.16), 1.15, true)
+	draw_circle(screen, 1.7, Color(ink.lightened(0.72), ink.a), true, -1.0, true)

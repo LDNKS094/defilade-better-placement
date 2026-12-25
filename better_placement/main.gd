@@ -422,6 +422,7 @@ func _sync_route_editor() -> void:
 	if _route_network == null:
 		_route_network = _api.load_script("routes/network.gd").new()
 	var overlay: Control = _api.load_script("routes/overlay.gd").new()
+	overlay.set("readout", _api.load_script("routes/readout.gd").new())
 	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	overlay.hide()
 	marks.get_parent().add_child(overlay)
