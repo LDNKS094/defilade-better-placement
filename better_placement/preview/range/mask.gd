@@ -86,6 +86,7 @@ var _published := Vector2.INF
 var _detail
 var _next_circle := Vector3.ZERO
 var _visible_atlas
+var _trench_update
 var _visible_houses
 
 func _alloc() -> void:
@@ -117,6 +118,7 @@ void fragment() {""")
 	material.set_shader_parameter("bp_grid", Vector3.ZERO)
 
 func _save_answers() -> void:
+	_trench_update = null
 	if not _background:
 		_scheduler.release_visible()
 		if command._bf_placement._diagnostics != null:
@@ -143,6 +145,7 @@ func _new_round(fresh: bool) -> void:
 	if fresh and _detail != null:
 		_detail = null
 		_mat.set_shader_parameter("bp_grid", Vector3.ZERO)
+	_trench_update = null
 	_visible_houses = null
 	if not _background and _tool == Tool.FOB and FobHouse.enabled:
 		_visible_houses = command._bf_placement._house_range.new()
@@ -158,6 +161,8 @@ func _new_round(fresh: bool) -> void:
 		changes = _ranges.changes(slot)
 		if not reuse:
 			if _tool == Tool.FOB:
+				if not fresh and not _background and _ranges.only_new_spans and _stake_free():
+					_trench_update = command._bf_placement._trench_update.new(_ranges._main)
 				_ranges.invalidate_houses(_team, changes)
 			if not _background and (_tool in _ranges.BASE or _tool in _ranges.FOLLOW):
 				_scheduler.release_visible()
@@ -205,6 +210,8 @@ func _clear_regions(regions: Array[Rect2]) -> bool:
 		for j in range(lo.y, hi.y):
 			for i in range(lo.x, hi.x):
 				var k := j * _n + i
+				if _trench_update != null and _asked[k]:
+					_trench_update.cells[k] = _asked[k]
 				_asked[k] = 0
 	return visible
 

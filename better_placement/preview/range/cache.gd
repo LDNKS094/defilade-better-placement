@@ -38,6 +38,8 @@ var _reach: float
 # its previous snapshot until it consumes the delta, even across several edits.
 var _terrain := {}
 var _dug := {}
+var only_new_spans := false
+var _run_check := false
 var trench_bounds: Array[Rect2] = []
 var stroke_bounds := {}
 var pit_regions := {}
@@ -141,7 +143,8 @@ func _capture_terrain(g) -> void:
 			_terrain[Rect2(road.a, road.b - road.a).abs().grow(SupplyNet.ROAD_CLEAR + road.width * 0.5)] = hash(road)
 	# The native run check sees dug spans, not the bounds of planned lines.
 	_fob_terrain = _terrain
-	if SupplyNet.trench_rule_on and SupplyNet.run_rule_on and tr.runs != null and not planned.is_empty():
+	_run_check = SupplyNet.trench_rule_on and SupplyNet.run_rule_on and tr.runs != null
+	if _run_check and not planned.is_empty():
 		_fob_terrain = _terrain.duplicate()
 		for rect in planned:
 			if _terrain[rect] == planned[rect]:
@@ -413,6 +416,7 @@ func key(tool: int) -> int:
 
 # Both old and new footprints matter, including moves while a tool is inactive.
 func changes(slot: Vector2i) -> Array[Rect2]:
+	only_new_spans = false
 	var old: Array = states.get(slot, [])
 	states[slot] = _pending
 	var regions: Array[Rect2] = []
@@ -440,6 +444,11 @@ func changes(slot: Vector2i) -> Array[Rect2]:
 				regions.append(Rect2(Vector2(pos.x, pos.z), Vector2.ZERO).grow(OutpostLink.ENEMY_M + Outpost.RUIN_SNAP))
 	for bounds in hills:
 		regions.append(bounds)
+	if slot.x == Tool.FOB and not regions.is_empty() and _run_check:
+		# Before compaction, each added or removed span contributes one region.
+		# Net growth equals the total only if nothing was removed or changed elsewhere.
+		var growth: int = _pending[4].dug.size() - old[4].dug.size()
+		only_new_spans = growth == regions.size() and old[4].road_blocks == _pending[4].road_blocks
 	if slot.x in [Tool.OUTPOST, Tool.FOB] and regions.size() > 1:
 		# Adjacent trench cells often cover almost the same search window.
 		var compact: Array[Rect2] = []

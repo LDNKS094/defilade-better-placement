@@ -33,6 +33,7 @@ var _edge_view: GDScript
 var _range_worker: GDScript
 var _range_terrain: GDScript
 var _house_range: GDScript
+var _trench_update: GDScript
 var _scheduler: GDScript
 var _sampling: GDScript
 var _range_batch: GDScript
@@ -138,6 +139,7 @@ func _attach_command(command: CommandLayer) -> void:
 		_range_worker = _extensions.script_for("preview/range/worker.gd")
 		_range_terrain = _extensions.script_for("preview/range/terrain.gd")
 		_house_range = _extensions.script_for("preview/range/house.gd")
+		_trench_update = _extensions.script_for("preview/range/trench_update.gd")
 		_scheduler = _extensions.script_for("preview/range/scheduler.gd")
 		_sampling = _extensions.script_for("preview/range/sampling.gd")
 		_nest_range = _extensions.script_for("preview/range/nest.gd")

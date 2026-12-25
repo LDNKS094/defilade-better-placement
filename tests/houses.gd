@@ -131,6 +131,9 @@ func probe():
 	b._ranges.invalidate_houses(c.team, dirty)
 	if plans.has(site) or not dirty.has(site.rect) or plans.is_empty() or plans.size() >= count:
 		return "House invalidation lost locality"
+	var update = c._bf_placement._trench_update.new(b._ranges._main)
+	if update.answer(g, Vector2(cells[open].x, cells[open].z), 1) != 0:
+		return "Reused ground denial on a house"
 	var replanned = c._bf_placement._house_range.new()
 	var answer = replanned.sample(b, open, true)
 	while answer == 0:

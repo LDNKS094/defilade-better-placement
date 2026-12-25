@@ -393,6 +393,8 @@ func planned_strokes(c):
 	var origin := at - Vector2(16, 16)
 	cache.capture(c, Tool.FOB)
 	var initial = cache.key(Tool.FOB)
+	var slot = Vector2i(Tool.FOB, c.team)
+	cache.changes(slot)
 	var stroke = tr.plan_stroke(PackedVector2Array([at - Vector2(25, 0), at, at + Vector2(25, 0)]), 0, Vector2.DOWN, c.team)
 	var expected := PackedByteArray()
 	for distant in [false, true]:
@@ -413,6 +415,21 @@ func planned_strokes(c):
 		tr.dig_stroke_now(stroke)
 		cache.capture(c, Tool.FOB)
 		check(cache.key(Tool.FOB) != initial, "dug line did not invalidate FOB")
+		cache.changes(slot)
+		check(cache.only_new_spans, "pure digging lost reuse")
+		var update = bp._trench_update.new(cache._main)
+		check(update.answer(g, at, 0) == 0, "uncached cell reused")
+		check(update.answer(g, at, 2) == 1, "new trench did not block clear ground")
+		check(update.answer(g, at + Vector2(0, 60), 1) == 1, "old denial lost")
+		cache.states[slot][4].dug = {}
+		cache.states[slot][1] = {-1: [Rect2(Vector2.ZERO, Vector2.ONE), Facility.Kind.BARRACKS, Transform3D.IDENTITY]}
+		cache.key(Tool.FOB)
+		cache.changes(slot)
+		check(not cache.only_new_spans, "mixed facility edit reused")
+		cache._dug = {}
+		cache.key(Tool.FOB)
+		cache.changes(slot)
+		check(not cache.only_new_spans, "removed spans reused")
 
 func check_batch(c, b):
 	var tr = c.trench

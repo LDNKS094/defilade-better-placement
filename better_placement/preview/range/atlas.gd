@@ -76,7 +76,7 @@ func reset(mask, changes: Array[Rect2]) -> void:
 			for y in range(first.y, mini(b.y, count)):
 				for x in range(first.x, mini(b.x, count)):
 					var id := Vector2i(x, y)
-					_invalidate_edge(id, dirty)
+					_invalidate_edge(id, dirty, mask._trench_update)
 		for j in range(a.y, mini(b.y, count)):
 			for i in range(a.x, mini(b.x, count)):
 				if levels.has(Vector2i(i, j)):
@@ -87,7 +87,7 @@ func reset(mask, changes: Array[Rect2]) -> void:
 				_remaining.erase(Vector2i(i, j))
 
 # Keep the unaffected mixed cells even when a new tile job supersedes the old one.
-func _invalidate_edge(id: Vector2i, dirty: Rect2i) -> void:
+func _invalidate_edge(id: Vector2i, dirty: Rect2i, update) -> void:
 	var tile = edges.get(id)
 	edges.erase(id)
 	if detail != null:
@@ -96,6 +96,8 @@ func _invalidate_edge(id: Vector2i, dirty: Rect2i) -> void:
 		tile = partial_edges.get(id)
 		if tile == null:
 			return
+	if update != null and not update.edges.has(id):
+		update.edges[id] = tile.duplicate()
 	var box := _bounds(id)
 	if dirty.encloses(box):
 		partial_edges.erase(id)
@@ -445,6 +447,11 @@ func finish_ground(mask, cell: Vector2i) -> int:
 	var id := cell / SIDE
 	var code: int
 	var p := _at(cell)
+	if mask._trench_update != null:
+		var update = mask._trench_update
+		var old: int = update.cells.get(cell.y * _side + cell.x, 0)
+		if old:
+			return update.answer(mask.game, p, old)
 	if _review_tiles.has(id):
 		var data: PackedByteArray = _review_tiles[id]
 		var local := cell - id * SIDE
@@ -460,11 +467,15 @@ func finish_ground(mask, cell: Vector2i) -> int:
 		return 0
 	return _review_ground(mask, p, code)
 
-func edge_clear(mask, point: Vector2i, code := 0) -> bool:
+func edge_clear(mask, point: Vector2i, code := 0, previous := 0) -> bool:
 	var p := _origin + (Vector2(point) + Vector2.ONE) * (CELL * 0.5)
 	var at := Vector3(p.x, 0, p.y)
 	if _tool == Tool.TANKPIT:
 		return mask._sampling._pit_clear(mask.game, _team, at)
+	if previous:
+		var reused: int = mask._trench_update.answer(mask.game, p, previous)
+		if reused:
+			return reused == 2
 	if code:
 		var answer := _review_ground(mask, p, code)
 		if answer:

@@ -158,10 +158,13 @@ func _sample(mask, atlas) -> void:
 		if tile is PackedByteArray:
 			bits = tile[index]
 		else:
+			var update = mask._trench_update
+			var old: int = update.edges[id][index] if update != null and update.edges.has(id) else 0
 			for i in offsets.size():
 				var point: Vector2i = pos * 2 + offsets[i]
 				if not _used.has(point):
-					_used[point] = _recent[point] if _recent.has(point) else atlas.edge_clear(mask, point)
+					var previous := (2 if old & (1 << i) else 1) if old else 0
+					_used[point] = _recent[point] if _recent.has(point) else atlas.edge_clear(mask, point, 0, previous)
 				if _used[point]:
 					bits |= 1 << i
 			# Retain exact foreground work across moves and tool switches.
