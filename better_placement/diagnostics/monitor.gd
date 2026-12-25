@@ -7,6 +7,7 @@ const PATH_US := 8000
 const BEFORE := 4
 const AFTER := 3
 const WINDOW_US := 3000000
+const DISPLAY_ERROR_M := 0.01
 
 var _label := Label.new()
 var _file: FileAccess
@@ -21,6 +22,12 @@ var _peaks := []
 var _tail := 0
 var _overhead := 0
 var _hud_format: String
+var _range_mask
+var _display_tool := -1
+var _display := {}
+var _display_seen := false
+var _display_lag := 0
+var _next_display := 0
 
 # Use one scope per function. Locals in the same function can be freed in
 # declaration order. Separate function returns unwind in nesting order.
@@ -50,6 +57,7 @@ func finish(category: StringName, elapsed: int) -> void:
 		_children[-1] += elapsed
 
 func placement(c: CommandLayer) -> void:
+	_range_mask = c.build_mask
 	if c.build_mode:
 		_context.tool = CommandLayer.Tool.find_key(c.tool)
 		_context.drag = c._dragging
@@ -68,6 +76,47 @@ func _event(data: Dictionary) -> void:
 	if not _context.has("range_events"):
 		_context.range_events = []
 	_context.range_events.append(data)
+
+func _display_frame(now: int) -> void:
+	var tool := -1
+	if is_instance_valid(_range_mask) and is_instance_valid(_range_mask.command) and _range_mask.command.build_mode:
+		tool = _range_mask.command.tool
+	if tool != _display_tool:
+		_report_display()
+		_display_tool = tool
+		_display_seen = false
+		_display_lag = 0
+		_next_display = now + WINDOW_US
+	if tool < 0:
+		return
+	if not _range_mask._sample_display(self):
+		_display_lag = 0
+	if now >= _next_display:
+		_report_display()
+		_next_display = now + WINDOW_US
+
+func range_display(visible: bool, error_m: float) -> void:
+	if _display.is_empty():
+		_display = {"kind":"display", "tool":CommandLayer.Tool.find_key(_display_tool),
+				"frames":0, "hidden":0, "cold_hidden":0, "max_error_m":0.0, "max_lag_frames":0}
+	_display.frames += 1
+	if visible:
+		_display_seen = true
+		_display.max_error_m = maxf(_display.max_error_m, error_m)
+	else:
+		_display.hidden += 1
+		if not _display_seen:
+			_display.cold_hidden += 1
+	if _display_seen and (not visible or error_m > DISPLAY_ERROR_M):
+		_display_lag += 1
+		_display.max_lag_frames = maxi(_display.max_lag_frames, _display_lag)
+	else:
+		_display_lag = 0
+
+func _report_display() -> void:
+	if not _display.is_empty():
+		_event(_display)
+		_display = {}
 
 func round_started(mask, fresh: bool, reuse: bool, local: bool, changes: Array[Rect2]) -> void:
 	var cache = mask._ranges
@@ -152,6 +201,7 @@ func _frame() -> void:
 	var now := Time.get_ticks_usec()
 	var interval := now - _last
 	_last = now
+	_display_frame(now)
 	var total := 0
 	var hottest := ""
 	var longest := 0

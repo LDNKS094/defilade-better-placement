@@ -321,6 +321,28 @@ func tick(delta: float) -> void:
 		_scheduler.schedule(command)
 	_spent(start)
 
+# Called after rendering, once pending pre-draw publications have run.
+func _sample_display(monitor) -> bool:
+	if _background or not _active or command.tool != _tool or command.team != _team:
+		return false
+	if command.spectating or game.view_below or not command._bf_placing():
+		return false
+	if command._bf_has_anchor() and command._bf_placement._direction != Vector3.ZERO:
+		return false
+	var target := _cursor
+	if _tool == Tool.FOB and _stake_free():
+		target = _pointer()
+	if not target.is_finite():
+		return false
+	var visible := is_instance_valid(_pass) and _pass.is_visible_in_tree() and _fade > 0.0
+	var centre := _published
+	if visible and command._bf_range_fade:
+		var circle: Vector3 = _mat.get_shader_parameter("bp_circle")
+		if circle.z > 0.0:
+			centre = Vector2(circle.x, circle.y)
+	monitor.range_display(visible, centre.distance_to(target) if visible and centre.is_finite() else 0.0)
+	return true
+
 func _bf_locate() -> bool:
 	var c: CommandLayer = command
 	var p := c._area_at() if c.area_tool() else c._ground_under_mouse()
