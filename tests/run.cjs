@@ -44,6 +44,7 @@ function main(args) {
     : args.includes('--background') ? 'background.gd'
     : args.includes('--outpost') ? 'outpost.gd'
     : args.includes('--crossings') ? 'crossings.gd'
+    : args.includes('--routes') ? 'routes.gd'
     : args.includes('--follow') ? 'follow.gd'
     : args.includes('--diagnostics') ? 'diagnostics.gd'
     : args.includes('--slopes') ? 'slopes.gd'
@@ -86,6 +87,10 @@ function main(args) {
   }
   const profile = local('Godot/app_userdata/Defilade');
   fs.mkdirSync(profile,{recursive:true});
+  if (probe === 'routes.gd') {
+    write(path.join(profile, 'display.cfg'), '[reports]\nguide_seen=true\n');
+    write(path.join(profile, 'help.cfg'), '[help]\nsupply_seen=true\n');
+  }
   if (fourWay) write(path.join(profile, 'test-four-way'), '1');
   if (factoryOnly) write(path.join(profile, 'test-factory-only'), '1');
   fs.mkdirSync(local('mods/ai_test'), {recursive: true});

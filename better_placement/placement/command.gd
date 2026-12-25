@@ -59,6 +59,14 @@ func _area_at() -> Vector3:
 		return _bf_placement._anchor
 	return super._area_at()
 
+func _unhandled_input(event: InputEvent) -> void:
+	if _bf_local_input():
+		var editor = _bf_placement._route_editor
+		if editor != null and editor.command == self and editor.take_unhandled(event):
+			get_viewport().set_input_as_handled()
+			return
+	super._unhandled_input(event)
+
 func _take_input(event: InputEvent) -> void:
 	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT
 			and event.shift_pressed and not (event.alt_pressed or event.ctrl_pressed or event.meta_pressed)

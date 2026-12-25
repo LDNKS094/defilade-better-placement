@@ -19,6 +19,9 @@ var _preview
 var _extensions
 var _restore
 var _command: Node
+var _route_supply: SupplyNet
+var _route_network
+var _route_editor
 var _tool := -1
 var _anchor := Vector3.INF
 var _direction := Vector3.ZERO
@@ -193,6 +196,9 @@ func _attach_geometry(node: Node) -> bool:
 	return true
 
 func _mod_unload() -> void:
+	_clear_route_editor()
+	_route_network = null
+	_route_supply = null
 	stop_range_jobs.emit()
 	_set_diagnostics(false)
 	get_tree().node_added.disconnect(_on_layer_added)
@@ -209,6 +215,10 @@ func _mod_unload() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		_cancel()
+		if _route_editor != null:
+			_route_editor.focus_lost()
+	elif what == NOTIFICATION_PAUSED and _route_editor != null:
+		_route_editor.cancel()
 
 func _end_drag() -> void:
 	_anchor = Vector3.INF
@@ -257,6 +267,9 @@ func _sync() -> bool:
 
 func _input(event: InputEvent) -> void:
 	var _timing = _measure(&"input")
+	if _route_editor != null and _route_editor.take_captured(event):
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		_cancel()
 		return
@@ -387,9 +400,49 @@ func _submit(listener := Callable()) -> void:
 	_preview.clear()
 	_end_drag()
 
+func _sync_route_editor() -> void:
+	var game: Node = _api.get_game()
+	var command = game.get("command") if is_instance_valid(game) else null
+	var supply = game.get("supply") if is_instance_valid(game) else null
+	if not is_instance_valid(supply) or not is_instance_valid(_route_supply) or supply != _route_supply:
+		_clear_route_editor()
+		_route_network = null
+		_route_supply = supply if is_instance_valid(supply) else null
+	if (not is_instance_valid(command) or not command.is_inside_tree()
+			or not command.has_method("_bf_local_input") or command.get("_bf_placement") != self):
+		_clear_route_editor()
+		return
+	if _route_editor != null and not is_same(_route_editor.command, command):
+		_clear_route_editor()
+	if _route_editor != null or not is_instance_valid(supply):
+		return
+	var marks: Control = command.get("_overlay")
+	if not is_instance_valid(marks):
+		return
+	if _route_network == null:
+		_route_network = _api.load_script("routes/network.gd").new()
+	var overlay: Control = _api.load_script("routes/overlay.gd").new()
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	overlay.hide()
+	marks.get_parent().add_child(overlay)
+	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_route_editor = _api.load_script("routes/editor.gd").new(command, _route_network, overlay)
+
+func _clear_route_editor() -> void:
+	if _route_editor == null:
+		return
+	var overlay = _route_editor.overlay
+	if is_instance_valid(overlay):
+		overlay.hide()
+		overlay.queue_free()
+	_route_editor = null
+
 func _process(_delta: float) -> void:
 	var _timing = _measure(&"update")
 	_radar.update()
+	_sync_route_editor()
+	if _route_editor != null:
+		_route_editor.update()
 	# No area callback when the player leaves placement or switches to a brush.
 	if (not is_instance_valid(_command) or not _command.is_inside_tree()
 			or (_tool >= 0 and (_command.tool != _tool or not _command._bf_placing()))):

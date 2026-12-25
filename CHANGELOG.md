@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Drag a completed FOB’s supply route to add or move waypoints. Right-click a waypoint to remove it.
 - Player-drawn trenches can now cross roads. Planks appear as each crossing section is dug.
 
 ## v0.3.2
