@@ -98,11 +98,18 @@ func _display_frame(now: int) -> void:
 func range_display(visible: bool, error_m: float) -> void:
 	if _display.is_empty():
 		_display = {"kind":"display", "tool":CommandLayer.Tool.find_key(_display_tool),
-				"frames":0, "hidden":0, "cold_hidden":0, "max_error_m":0.0, "max_lag_frames":0}
+				"frames":0, "hidden":0, "cold_hidden":0, "max_error_m":0.0, "max_lag_frames":0, "window_overflow_frames":0}
 	_display.frames += 1
 	if visible:
 		_display_seen = true
 		_display.max_error_m = maxf(_display.max_error_m, error_m)
+		if _range_mask.command._bf_range_fade:
+			var circle: Vector3 = _range_mask._mat.get_shader_parameter("bp_circle")
+			if circle.z > 0.0:
+				var published: Vector2 = _range_mask._published
+				var buffer_m: float = _range_mask.BUFFER_M
+				if not published.is_finite() or published.distance_squared_to(Vector2(circle.x, circle.y)) > buffer_m * buffer_m:
+					_display.window_overflow_frames += 1
 	else:
 		_display.hidden += 1
 		if not _display_seen:
@@ -195,13 +202,17 @@ func _exit_tree() -> void:
 	if RenderingServer.frame_post_draw.is_connected(_frame):
 		RenderingServer.frame_post_draw.disconnect(_frame)
 	if _file != null:
+		_report_display()
+		if _context.has("range_events"):
+			_frame(true)
 		_file.close()
 
-func _frame() -> void:
+func _frame(closing := false) -> void:
 	var now := Time.get_ticks_usec()
 	var interval := now - _last
 	_last = now
-	_display_frame(now)
+	if not closing:
+		_display_frame(now)
 	var total := 0
 	var hottest := ""
 	var longest := 0
@@ -210,7 +221,7 @@ func _frame() -> void:
 		if _costs[key] > longest:
 			longest = _costs[key]
 			hottest = key
-	var spike := interval >= FRAME_US or total >= PATH_US
+	var spike := not closing and (interval >= FRAME_US or total >= PATH_US)
 	var row := {"frame": Engine.get_process_frames(), "time": now, "frame_us": interval,
 			"bp_us": total, "paths": _costs, "context": _context, "spike": spike, "monitor_us": _overhead}
 	var event := _context.has("range_events")
@@ -231,6 +242,8 @@ func _frame() -> void:
 		_history.append(row)
 		if _history.size() > BEFORE:
 			_history.pop_front()
+	if closing:
+		return
 	_peaks.append([now, interval, total, hottest])
 	while not _peaks.is_empty() and now - _peaks[0][0] > WINDOW_US:
 		_peaks.pop_front()

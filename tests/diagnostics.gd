@@ -25,6 +25,47 @@ func move_display_cursor(c, b) -> bool:
 	g.camera.h_offset = offset
 	return moved
 
+func check_display_window(c, b, m) -> bool:
+	var saved_circle: Vector3 = b._mat.get_shader_parameter("bp_circle")
+	var saved_cursor: Vector2 = b._cursor
+	var saved_published: Vector2 = b._published
+	var saved_fade: float = b._fade
+	var saved_visible: bool = b._pass.visible
+	var saved_range_fade: bool = c._bf_range_fade
+	var centre := saved_cursor.round()
+	var buffer_m: float = b.BUFFER_M
+	var counts := []
+	var sampled := []
+	var previous: int = m._display.get("window_overflow_frames", 0)
+	var previous_error: float = m._display.get("max_error_m", 0.0)
+	b._cursor = centre
+	b._fade = 1.0
+	b._pass.visible = true
+	b._mat.set_shader_parameter("bp_circle", Vector3(centre.x, centre.y, 54.0))
+	# Keep the shader on target while changing only the published window.
+	for offset in [Vector2.ZERO, Vector2(buffer_m, 0.0), Vector2(buffer_m + 1.0, 0.0), Vector2.INF]:
+		b._published = centre + offset
+		sampled.append(b._sample_display(m))
+		counts.append(m._display.get("window_overflow_frames", 0) - previous)
+	b._pass.visible = false
+	sampled.append(b._sample_display(m))
+	counts.append(m._display.get("window_overflow_frames", 0) - previous)
+	b._pass.visible = true
+	c._bf_range_fade = false
+	sampled.append(b._sample_display(m))
+	counts.append(m._display.get("window_overflow_frames", 0) - previous)
+	c._bf_range_fade = saved_range_fade
+	b._cursor = Vector2.INF
+	sampled.append(b._sample_display(m))
+	counts.append(m._display.get("window_overflow_frames", 0) - previous)
+	b._mat.set_shader_parameter("bp_circle", saved_circle)
+	b._cursor = saved_cursor
+	b._published = saved_published
+	b._fade = saved_fade
+	b._pass.visible = saved_visible
+	return (sampled == [true, true, true, true, true, true, false]
+			and counts == [0, 0, 1, 2, 2, 2, 2] and m._display.get("max_error_m") == previous_error)
+
 func probe():
 	var c = g.command
 	var bp = c._bf_placement
@@ -56,6 +97,8 @@ func probe():
 		return "HUD did not update"
 	if not await move_display_cursor(c, b):
 		return "Mine cursor did not move on each test frame"
+	if not check_display_window(c, b, m):
+		return "Incorrect published window overflow samples"
 	var switch_frame := Engine.get_process_frames()
 	c.tool = CommandLayer.Tool.FACTORY
 	b.tick(0.016)
@@ -65,11 +108,14 @@ func probe():
 	var fixed_frame := Engine.get_process_frames()
 	c.tool = CommandLayer.Tool.WIRE
 	b.tick(0.016)
-	await wait_frames(1)
-	c.build_mode = false
 	await wait_frames(3)
+	var closing_frames: int = m._display.get("frames", 0)
+	if m._display.get("tool") != "WIRE" or closing_frames == 0 or Time.get_ticks_usec() >= m._next_display:
+		return "No short wire display aggregate before stop"
+	var stop_frame := Engine.get_process_frames()
 	var path = m.LOG_PATH
 	bp._api.set_setting("diagnostics", false)
+	c.build_mode = false
 	var text = FileAccess.get_file_as_string(path)
 	await wait_frames(3)
 	if bp._diagnostics != null or FileAccess.get_file_as_string(path) != text:
@@ -77,6 +123,7 @@ func probe():
 	var rows = text.strip_edges().split("\n")
 	var found_spike := false
 	var found_display := false
+	var found_close := false
 	for i in rows.size():
 		var row = JSON.parse_string(rows[i])
 		if not row.has("paths"):
@@ -86,6 +133,10 @@ func probe():
 				continue
 			if event.get("tool") == "FACTORY":
 				return "Fixed range produced a display event"
+			if event.get("tool") == "WIRE" and row.frame == stop_frame:
+				if found_close or event.get("frames") != closing_frames:
+					return "Stop did not log the wire aggregate exactly once"
+				found_close = true
 			if event.get("tool") != "MINE":
 				continue
 			if found_display or row.frame < switch_frame or row.frame >= fixed_frame:
@@ -93,11 +144,14 @@ func probe():
 			var frames = event.get("frames")
 			var hidden = event.get("hidden")
 			var error_m = event.get("max_error_m")
+			var overflow = event.get("window_overflow_frames")
 			if not ((frames is float or frames is int) and (hidden is float or hidden is int)
-					and (error_m is float or error_m is int)):
+					and (error_m is float or error_m is int) and (overflow is float or overflow is int)):
 				return "Missing numeric display counters " + str(event)
 			if frames < DISPLAY_STEPS or hidden < 0 or hidden >= frames or not is_finite(error_m) or error_m < 0:
 				return "Invalid mine display aggregate " + str(event)
+			if overflow < 2 or overflow > frames - hidden:
+				return "Invalid mine window overflow counter " + str(event)
 			found_display = true
 		var total = 0
 		for key in row.paths:
@@ -124,4 +178,6 @@ func probe():
 		return "No spike logged"
 	if not found_display:
 		return "No mine display aggregate"
+	if not found_close:
+		return "No wire display aggregate logged on stop"
 	return ""
