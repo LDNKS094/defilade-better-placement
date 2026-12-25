@@ -91,7 +91,9 @@ var _quick := false
 var _published := Vector2.INF
 var _detail
 var _next_circle := Vector3.ZERO
-var _project_fob := false
+var _project_move := false
+var _round_slot := Vector2i(-1, -1)
+var _round_key := 0
 var _visible_atlas
 var _trench_update
 var _visible_houses
@@ -148,18 +150,14 @@ func _begin(t: int, side: int) -> void:
 
 func _new_round(fresh: bool) -> void:
 	var _timing = command._bf_placement._measure(&"invalidation")
-	# Keep the published texture and its coordinates together across rescans.
-	if fresh and _detail != null:
-		_detail = null
-		_mat.set_shader_parameter("bp_grid", Vector3.ZERO)
 	_trench_update = null
 	_visible_houses = null
 	if not _background and _tool == Tool.FOB and FobHouse.enabled:
 		_visible_houses = command._bf_placement._house_range.new()
-	if fresh and not _background and _cursor_range():
-		_published = Vector2.INF
-		_pass.visible = false
 	var slot := Vector2i(_tool, _team)
+	var same_round := not fresh and slot == _round_slot and _key == _round_key
+	_round_slot = slot
+	_round_key = _key
 	var saved: Array = _ranges.answers.get(slot, [])
 	_ranges.answers.erase(slot)
 	var changes: Array[Rect2] = []
@@ -179,6 +177,19 @@ func _new_round(fresh: bool) -> void:
 	if _tool == Tool.FOB:
 		command._bf_placement._atlas.mark_spacing(self)
 	var local := not changes.is_empty() and (not fresh or not saved.is_empty())
+	var projection_tool := _tool in [Tool.FOB, Tool.OUTPOST]
+	var full_change := not reuse and not local and not same_round
+	if projection_tool and not reuse and not same_round:
+		_scheduler.reset_projection(slot, local, _n * _n)
+	# An explicit rescan of the same rules can keep the displayed world window.
+	var clear_window := (fresh and (_cursor_range() or _detail != null)) or (projection_tool and full_change)
+	if not _background and clear_window:
+		_project_move = false
+		_published = Vector2.INF
+		_pass.visible = false
+		if _detail != null:
+			_detail = null
+			_mat.set_shader_parameter("bp_grid", Vector3.ZERO)
 	var monitor = command._bf_placement._diagnostics
 	if monitor != null and _managed(_tool):
 		monitor.round_started(self, fresh, reuse, local, changes)
@@ -229,7 +240,7 @@ func _restore_pixels(boxes: Array) -> void:
 	var _timing = command._bf_placement._measure(&"range_cache")
 	if _background:
 		return
-	_project_fob = false
+	_project_move = false
 	_visible_atlas = _scheduler.import_visible(self, boxes)
 	if _quick:
 		# Finish each disc before collecting the next so overlaps reuse answers.
@@ -239,7 +250,8 @@ func _restore_pixels(boxes: Array) -> void:
 		_dirty = true
 		_upload()
 		return
-	var previous: PackedByteArray = _scheduler.previous_cells(Vector2i(_tool, _team))
+	var slot := Vector2i(_tool, _team)
+	var previous: PackedByteArray = _scheduler.previous_cells(slot)
 	var missing := false
 	var unknown := false
 	var spacing: bool = _tool == Tool.FOB and not _ranges.circles.is_empty()
@@ -254,19 +266,22 @@ func _restore_pixels(boxes: Array) -> void:
 				var answer := _asked[k]
 				if answer == 0:
 					missing = true
+					# Previous values share the world grid and only feed the display.
 					if not previous.is_empty():
 						answer = previous[k]
-					if not answer:
-						unknown = true
+					unknown = unknown or answer == 0
 				_px[k] = 255 if answer == 2 else 0
 	_dirty = true
 	_walking = missing
-	if _tool == Tool.FOB and _visible_atlas != null and not _discs.is_empty():
+	if _projects_cursor():
 		var centre := Vector2(_discs[0].x, _discs[0].y)
-		_project_fob = centre != _published and (_published.is_finite() or (not unknown and not previous.is_empty()))
+		_project_move = centre != _published and (_published.is_finite() or (not unknown and not previous.is_empty()))
+		if missing:
+			# Native coarse passes can paint over unresolved cells in the display buffer.
+			_exact_walk()
+			if _project_move and not RenderingServer.frame_pre_draw.is_connected(_publish_move):
+				RenderingServer.frame_pre_draw.connect(_publish_move)
 	if missing:
-		if _project_fob and not RenderingServer.frame_pre_draw.is_connected(_publish_move):
-			RenderingServer.frame_pre_draw.connect(_publish_move)
 		_push_fade()
 	else:
 		_upload()
@@ -388,7 +403,7 @@ func _follow(view: Vector3) -> void:
 
 func _track_circle(view: Vector3) -> void:
 	_next_circle = view
-	if (_tool == Tool.FOB and _visible_atlas != null) or (not _quick and _detail == null) or _published.distance_squared_to(Vector2(view.x, view.y)) <= BUFFER_M * BUFFER_M:
+	if _projects_cursor() or (not _quick and _detail == null) or _published.distance_squared_to(Vector2(view.x, view.y)) <= BUFFER_M * BUFFER_M:
 		_mat.set_shader_parameter("bp_circle", view)
 
 func _cursor_regions(view: Vector3) -> Array[Vector3]:
@@ -417,15 +432,21 @@ func _regions() -> Array[Vector3]:
 func _cursor_range() -> bool:
 	return _cursor.is_finite() or (_tool == Tool.FOB and _stake_free())
 
+func _projects_cursor() -> bool:
+	return not _discs.is_empty() and (
+		(_tool == Tool.FOB and _stake_free()) or (_tool == Tool.OUTPOST and _cursor.is_finite()))
+
 func _restart_walk() -> void:
 	if _quick:
 		return
 	super._restart_walk()
-	# Only exact answers are published. Skip the native coarse painting passes.
 	if _walking:
-		_level = STRIDES.size() - 1
-		_row = _cells[0].position.y
-		_col = _cells[0].position.x
+		_exact_walk()
+
+func _exact_walk() -> void:
+	_level = STRIDES.size() - 1
+	_row = _cells[0].position.y
+	_col = _cells[0].position.x
 
 func _ask(cell: int) -> void:
 	if not _background and _tool == Tool.FOB:
@@ -484,9 +505,9 @@ func _move_region(disc: Vector3) -> void:
 func _publish_move() -> void:
 	var _timing = command._bf_placement._measure(&"range_upload")
 	RenderingServer.frame_pre_draw.disconnect(_publish_move)
-	var moving := _project_fob
-	_project_fob = false
-	if not _active or (_walking and not moving):
+	var moving := _project_move
+	_project_move = false
+	if not _active or command.tool != _tool or command.team != _team or (_walking and not moving):
 		return
 	if command._bf_range_fade and not _cells.is_empty() and (_visible_atlas != null or _sampling.local_edges(self)):
 		if _detail == null:
@@ -503,7 +524,10 @@ func _publish_move() -> void:
 			return
 	_show_window()
 	if _walking:
+		# The native upload expects a stopped walk. Keep exact sampling pending.
+		_walking = false
 		super._upload()
+		_walking = true
 		_dirty = true
 	else:
 		_publish_range()
@@ -518,7 +542,7 @@ func _show_window() -> void:
 
 func _push_fade() -> void:
 	if _walking or (_detail != null and _detail.waiting):
-		if _tool == Tool.FOB and _visible_atlas != null and _published.is_finite() and _active:
+		if _projects_cursor() and _published.is_finite() and _active:
 			super._push_fade()
 		elif _detail == null or not _published.is_finite() or not _active:
 			_pass.visible = false

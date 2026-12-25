@@ -287,6 +287,78 @@ func check_link_edits(b, near):
 				b._asked[i] = expected
 			check((cleared > 0) == (point == near), "wrong link invalidation window")
 
+	# Publish a complete window before testing display during a local rescan.
+	b._move_region(b._sample_disc(b._disc()))
+	finish_mask(b)
+	b._upload()
+	if RenderingServer.frame_pre_draw.is_connected(b._publish_move):
+		b._publish_move()
+	var start = b._sample_disc(b._disc())
+	check(not b._walking and b._pass.visible and b._published == Vector2(start.x, start.y)
+			and b._img.get_data() == b._px, "Outpost initial window incomplete")
+
+	# Use a known allowed cell near the centre, inside both windows.
+	var centre = Vector2i((b._cursor - b._origin) / b.CELL_M)
+	var sample := -1
+	var closest := 15 * 15 + 1
+	var search = b._cells[0].intersection(Rect2i(centre - Vector2i(15, 15), Vector2i(31, 31)))
+	for y in range(search.position.y, search.end.y):
+		for x in range(search.position.x, search.end.x):
+			var k = y * b._n + x
+			var distance = Vector2i(x, y).distance_squared_to(centre)
+			if b._cand[k] and b._asked[k] == 2 and b._px[k] == 255 and distance < closest:
+				sample = k
+				closest = distance
+	check(sample >= 0, "Outpost projection needs a visible allowed cell")
+	if sample < 0:
+		return
+	var at = b._origin + (Vector2(sample % b._n, sample / b._n) + Vector2.ONE * 0.5) * b.CELL_M
+	var edit = g.arena.add_box(Vector3(at.x, 0, at.y), Vector3(5, 2, 5), null,
+			{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
+	b._key = b._key_now()
+	b._new_round(false)
+	check(b._walking and b._asked[sample] == 0, "Outpost edit did not invalidate the allowed cell")
+
+	b._cursor += Vector2(12, 0)
+	var view = b._disc()
+	var target = b._sample_disc(view)
+	b._follow(view)
+	var scheduled = RenderingServer.frame_pre_draw.is_connected(b._publish_move)
+	check(scheduled, "Outpost moving projection was not queued")
+	if scheduled:
+		b._publish_move()
+	check(b._walking and b._pass.visible and b._published == Vector2(target.x, target.y),
+			"Outpost window did not move during rescan")
+	if b.command._bf_range_fade:
+		check(b._mat.get_shader_parameter("bp_circle") == view, "Outpost circle did not follow")
+	check(b._cand[sample] and b._img.get_data()[sample] == 255 and b._asked[sample] == 0,
+			"Outpost projected pixel was lost or reused as an answer")
+
+	finish_mask(b)
+	b._upload()
+	if RenderingServer.frame_pre_draw.is_connected(b._publish_move):
+		b._publish_move()
+	var c = b.command
+	var snap = c.op_place().snap(Vector3(at.x, 0, at.y))
+	check(c._area_error(snap) not in ["", "NOT ENOUGH SUPPLY"], "Outpost obstacle did not block the sample")
+	check(b._asked[sample] == 1 and b._px[sample] == 0, "Outpost retained a blocked pixel")
+	var box = b._cells[0]
+	var matches := true
+	for y in range(box.position.y, box.end.y, 12):
+		for x in range(box.position.x, box.end.x, 12):
+			var k = y * b._n + x
+			if not b._cand[k]:
+				continue
+			var p = b._origin + (Vector2(x, y) + Vector2.ONE * 0.5) * b.CELL_M
+			var expected = c._area_error(c.op_place().snap(Vector3(p.x, 0, p.y))) in ["", "NOT ENOUGH SUPPLY"]
+			matches = matches and b._asked[k] == (2 if expected else 1) and b._px[k] == (255 if expected else 0)
+	check(matches and not b._walking and b._pass.visible
+			and b._published == Vector2(target.x, target.y) and b._img.get_data() == b._px,
+			"Outpost settled window disagrees with independent placement")
+	g.arena.remove_box(edit)
+	b._key = b._key_now()
+	b._new_round(false)
+
 func outpost_range(c, f):
 	var b = c.build_mask
 	c.build_mode = true

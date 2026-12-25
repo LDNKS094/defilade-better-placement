@@ -17,6 +17,8 @@ var _mask
 var _front: BuildMask
 var _dirty_slots := {}
 var _maps := {}
+# World-grid values retained only for display after local invalidation.
+var _projection_cells := {}
 var _job
 var _visible_job := false
 var houses
@@ -31,8 +33,16 @@ func reset_tiles(source: BuildMask, slot: Vector2i, changes: Array[Rect2]) -> vo
 			_maps[slot] = _mask.command._bf_placement._atlas.new()
 		_maps[slot].reset(source, changes)
 
+func reset_projection(slot: Vector2i, local: bool, size: int) -> void:
+	if not local:
+		_projection_cells.erase(slot)
+	elif not _projection_cells.has(slot):
+		var previous := PackedByteArray()
+		previous.resize(size)
+		_projection_cells[slot] = previous
+
 func previous_cells(slot: Vector2i) -> PackedByteArray:
-	return _maps[slot].prior_cells if global_job(slot.x) and slot.x == Tool.FOB else PackedByteArray()
+	return _projection_cells.get(slot, PackedByteArray())
 
 func import_visible(mask: BuildMask, boxes: Array):
 	if not global_job(mask._tool):
@@ -66,6 +76,7 @@ func close() -> void:
 		atlas.close()
 	finish(false)
 	_maps.clear()
+	_projection_cells.clear()
 	_mask.free()
 
 func invalidate(slot: Vector2i) -> void:
