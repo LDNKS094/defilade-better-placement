@@ -434,7 +434,7 @@ func _clear_route_editor() -> void:
 	if _route_editor == null:
 		return
 	if _route_editor.menu != null and is_instance_valid(_route_editor.command):
-		_route_editor.menu.sync(_route_editor.command, null, _route_editor, false)
+		_route_editor.menu.sync(_route_editor.command, null, _route_editor)
 	var overlay = _route_editor.overlay
 	if is_instance_valid(overlay):
 		overlay.hide()

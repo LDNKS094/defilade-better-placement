@@ -104,13 +104,5 @@ func probe() -> String:
 			or net.haul_path(f) != cleared.path):
 		return "Removing the last waypoint lost the selected upstream or its haul path"
 
-	if not network.restore_auto(f) or network.is_manual(f):
-		return "Restore auto did not clear the manual upstream"
-	var restored: Dictionary = network.current(f)
-	path = net.haul_path(f)
-	if restored.is_empty() or path.size() < 2 or restored.path != path or not restored.points.is_empty():
-		return "Restore auto did not leave a usable native route"
-	if not path[0].is_equal_approx(entry):
-		return "The restored haul path does not start at the supply entry"
-	print("PROBE upstream entry selection, switch, cycle rejection, waypoint removal and restore auto passed")
+	print("PROBE upstream entry selection, switch, cycle rejection and waypoint removal passed")
 	return ""

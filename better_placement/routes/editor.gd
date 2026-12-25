@@ -35,8 +35,7 @@ func update() -> void:
 	_sync_selection()
 	var has_fob := is_instance_valid(_fob)
 	if menu != null:
-		var manual: bool = has_fob and _network.is_manual(_fob)
-		menu.sync(command, _fob, self, manual)
+		menu.sync(command, _fob, self)
 	if not has_fob:
 		overlay.hide()
 		return
@@ -54,14 +53,8 @@ func choose_upstream() -> void:
 	if is_instance_valid(_fob):
 		cancel()
 		_choosing_upstream = true
-
-func restore_auto() -> bool:
-	_sync_selection()
-	cancel()
-	if not is_instance_valid(_fob) or not _network.restore_auto(_fob):
-		return false
-	_refresh_route()
-	return true
+		if menu != null:
+			menu.begin_drag(_fob)
 
 func cancel() -> bool:
 	if _drag_index < 0 and not _choosing_upstream:

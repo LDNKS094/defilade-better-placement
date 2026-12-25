@@ -104,8 +104,7 @@ func _draw_upstream(cam: Camera3D, near_plane: Plane) -> void:
 			var t := float(i) / 24.0
 			arc.append(start.lerp(finish, t) + Vector2.UP * (4.0 * t * (1.0 - t) * bend))
 		if not start.is_equal_approx(finish):
-			draw_polyline(arc, TARGET_HIGHLIGHT_INK if active else TARGET_INK,
-				TARGET_HIGHLIGHT_WIDTH if active else 2.0, true)
+			draw_polyline(arc, TARGET_HIGHLIGHT_INK, TARGET_HIGHLIGHT_WIDTH, true)
 
 	for target in _targets:
 		var center := _target_center(target)
@@ -115,10 +114,7 @@ func _draw_upstream(cam: Camera3D, near_plane: Plane) -> void:
 		var to: Fob = target.to
 		if to == null:
 			if near_plane.distance_to(center) >= 0.0:
-				var at := cam.unproject_position(center)
-				if highlight:
-					draw_circle(at, 9.0, Color(ink, 0.16), false, 6.0, true)
-				draw_circle(at, 9.0, ink, false, width, true)
+				_draw_entrance(cam.unproject_position(center), highlight)
 			continue
 		var radius := upstream_radius(to)
 		var previous := center + Vector3.RIGHT * radius
@@ -127,6 +123,15 @@ func _draw_upstream(cam: Camera3D, near_plane: Plane) -> void:
 			var point := center + Vector3(cos(angle), 0.0, sin(angle)) * radius
 			_draw_segment(cam, near_plane, previous, point, ink, width, highlight)
 			previous = point
+
+func _draw_entrance(at: Vector2, highlight: bool) -> void:
+	var outline := _diamond(at, 12.0)
+	var ink := TARGET_HIGHLIGHT_INK if highlight else CURRENT_INK
+	draw_colored_polygon(outline.slice(0, 4), Color(0.05, 0.17, 0.12, 0.96))
+	draw_polyline(outline, ink, TARGET_HIGHLIGHT_WIDTH if highlight else 2.0, true)
+	draw_line(at + Vector2(-5, 0), at + Vector2(4, 0), ink, 2.0, true)
+	draw_polyline(PackedVector2Array([at + Vector2(0, -4), at + Vector2(4, 0),
+		at + Vector2(0, 4)]), ink, 2.0, true)
 
 func upstream_radius(to: Fob) -> float:
 	return to.pad() * 0.64

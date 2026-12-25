@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Choose an upstream FOB or supply entrance, or restore automatic routing.
+- Choose an upstream FOB or connect directly to the supply entrance.
 - Drag a completed FOB’s supply route to add or move waypoints. Preview delivery estimates while dragging. Right-click a waypoint to remove it.
 - Player-drawn trenches can now cross roads. Planks appear as each crossing section is dug.
 

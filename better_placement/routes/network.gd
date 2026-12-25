@@ -59,37 +59,6 @@ func is_manual(f: Fob) -> bool:
 	return bool(_edit(f, link).get("manual", false))
 
 
-func restore_auto(f: Fob) -> bool:
-	var net := _network(f)
-	if net == null or Net.puppet() or f.team < 0 or f.team >= net.gates.size():
-		return false
-	var id := f.get_instance_id()
-	var link: Dictionary = net.links.get(id, {})
-	if not bool(_edit(f, link).get("manual", false)):
-		return false
-
-	# The native grid search selects from live FOBs, including downstream ones.
-	var excluded: Array[int] = []
-	for to: Fob in net.fobs:
-		if (is_instance_valid(to) and to != f and to.team == f.team and net.is_live(to)
-				and not _target_at(net, f, to).is_finite()):
-			excluded.append(to.get_instance_id())
-	for other_id in excluded:
-		net._live.erase(other_id)
-	var door := f.delivery_point() - f.global_position
-	var restored := net._relink_base(f)
-	if restored:
-		_edits.erase(id)
-		net._road_owed.erase(id)
-		net._haul_len.clear()
-		net._rebake_roads()
-		net._rg_built = false
-	elif f.house == null and f.delivery_point() - f.global_position != door:
-		f.set_door(door)
-	net._recompute_live()
-	return restored
-
-
 func preview(f: Fob, points: PackedVector2Array) -> Dictionary:
 	var net := _network(f)
 	if net == null:
