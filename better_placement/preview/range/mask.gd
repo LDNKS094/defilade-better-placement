@@ -524,6 +524,10 @@ func _publish_move() -> void:
 	if command._bf_range_fade and not _cells.is_empty() and (_visible_atlas != null or _sampling.local_edges(self)):
 		if _detail == null:
 			_detail = command._bf_placement._edge_view.new()
+			# Defer once at creation so the first complete view cannot starve.
+			if _tool == Tool.TANKPIT and not _published.is_finite() and _idle_frame == Engine.get_process_frames() and _range_us >= IDLE_US:
+				RenderingServer.frame_pre_draw.connect(_publish_move)
+				return
 		if moving and _detail.snapshot(self, _visible_atlas):
 			if not _walking:
 				RenderingServer.frame_pre_draw.connect(_publish_move)

@@ -5,12 +5,16 @@ func paused_range(c):
 	get_tree().paused = true
 	b.tick(0.016)
 	check(not b._scheduler.started and b._scheduler.tool == -1, "paused takeover")
+	var initial_pass = b._pass
+	check(is_instance_valid(initial_pass) and not initial_pass.visible, "range pass must be preallocated and hidden")
 	c.build_mode = true
 	for tool in [Tool.FACTORY, Tool.BARRACKS, Tool.MEDIC_TENT, Tool.RESEARCH, Tool.HELIPAD, Tool.SILO, Tool.DOCKS, Tool.MINE]:
 		b._ranges.answers.erase(Vector2i(tool, c.team))
 		var before = b.asked
 		c.tool = tool
 		b.tick(0.016)
+		if tool == Tool.FACTORY:
+			check(is_instance_valid(b._pass) and b._pass == initial_pass, "first tool replaced the preallocated range pass")
 		check(not b._walking, "unfinished first tick " + Tool.find_key(tool))
 		check(b._px.count(255) == b._asked.count(2), "incomplete first upload " + Tool.find_key(tool))
 		check(b._active and b._tool == tool and b.asked > before, "paused samples " + str(tool))
@@ -22,16 +26,21 @@ func paused_range(c):
 func publish_complete(b):
 	var grid = b._mat.get_shader_parameter("bp_grid")
 	var previous = b._detail._texture.get_image().get_data() if grid.z > 0 else null
+	var queued := RenderingServer.frame_pre_draw.is_connected(b._publish_move)
 	for step in 300:
+		if not queued:
+			break
 		b._publish_move()
-		if b._detail == null or not b._detail.waiting:
+		queued = RenderingServer.frame_pre_draw.is_connected(b._publish_move)
+		if not queued:
 			break
 		if previous == null:
 			check(not b._pass.visible, "partial first edge texture visible")
 		else:
 			check(b._pass.visible and b._mat.get_shader_parameter("bp_grid") == grid, "detail dropped mid-update")
 			check(b._detail._texture.get_image().get_data() == previous, "partial edge upload")
-		check(RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing edge continuation")
+	check(queued or b._detail == null or not b._detail.waiting, "missing edge continuation")
+	check(not queued, "edge publication did not finish")
 	var local = b._tool in [Tool.MINE, Tool.CWALL, Tool.WIRE, Tool.TANKTRAP, Tool.HESCO, Tool.BUNKER_FORT]
 	local = local or (b._tool == Tool.TRENCH and TrenchBrush.is_line(b._brush_kind))
 	var detailed = (b._visible_atlas != null or local) and b.command._bf_range_fade

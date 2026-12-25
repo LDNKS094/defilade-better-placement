@@ -113,10 +113,23 @@ func _on_layer_added(node: Node) -> void:
 		var extra := ""
 		if "_bf_sampling" in node.command:
 			extra = _extensions.methods(RANGE_PREVIEW)
-		_extensions.attach(node, _vanilla_fixes.PAUSED_MASK + _checks.MASK, extra)
+		var extension: GDScript = _extensions.attach(node, _vanilla_fixes.PAUSED_MASK + _checks.MASK, extra)
+		if extension != null and not extra.is_empty():
+			# Let native setup finish assigning the foreground mask before allocating its render pass.
+			_preallocate_range_mask.call_deferred(node)
 	elif node is WorkFootprint or node is CoverSystem or node is TacticalMap or node is TrenchNet or node is SupplyNet:
 		if _single_process_game():
 			_attach_world(node)
+
+func _preallocate_range_mask(mask: BuildMask) -> void:
+	if not is_instance_valid(mask) or not mask.is_inside_tree() or mask._n > 0:
+		return
+	var command: CommandLayer = mask.command
+	if not is_instance_valid(command) or command.build_mask != mask or command.get("_bf_placement") != self:
+		return
+	var _timing = _measure(&"setup")
+	mask._alloc()
+	mask._pass.visible = false
 
 func _attach_command(command: CommandLayer) -> void:
 	var _timing = _measure(&"setup")
