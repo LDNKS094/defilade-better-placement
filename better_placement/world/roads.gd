@@ -6,6 +6,14 @@ var _bf_slice: Callable
 var _bf_run
 var _bf_back_at := Vector3.INF
 
+var _bf_route_search: RefCounted
+
+
+func _bf_route_view(fob_id: int, roads: Array, editable_count: int, reuse: bool):
+	if _bf_route_search == null:
+		return null
+	return _bf_route_search.call("view_for", self, fob_id, roads, editable_count, reuse)
+
 func _bf_obstacle(rects: Array, rect: Rect2, building: Node3D) -> void:
 	var turn := building.global_basis
 	if is_zero_approx(turn.z.x) or is_zero_approx(turn.z.z):

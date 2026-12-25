@@ -1,0 +1,7 @@
+# Leave the selection and spacing markers above the line branch intact.
+@id route_editor_supply_line
+@target CommandLayer._draw_supply
+@match not mine or not f.built
+@after :
+@expect 1
+@replace $original or (has_method("_bf_hide_supply_line") and call("_bf_hide_supply_line", f))

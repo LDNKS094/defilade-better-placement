@@ -238,14 +238,20 @@ func routes_input(f: Fob, editor, network) -> String:
 	if committed.get("points") != candidate.points or g.supply.haul_path(f) != candidate.path:
 		return "Injected left release did not commit the displayed candidate"
 
+	var cleared: Dictionary = editor._network.preview(f, PackedVector2Array())
+	if cleared.is_empty():
+		return "Could not preview a route without the committed waypoint"
 	var point: Vector2 = committed.points[0]
 	var hit: Vector2 = camera.unproject_position(editor._road_world(point))
 	routes_pointer(hit)
 	routes_pointer(hit, MOUSE_BUTTON_RIGHT, true, MOUSE_BUTTON_MASK_RIGHT)
 	routes_pointer(hit, MOUSE_BUTTON_RIGHT)
 	await wait_frames(2)
-	if not editor._current.get("points", PackedVector2Array()).is_empty() or routes_snapshot(f) != baseline:
-		return "Injected right click did not delete the waypoint and restore the native route"
+	var after_delete := routes_snapshot(f)
+	if (not editor._current.get("points", PackedVector2Array()).is_empty()
+			or after_delete[0] != baseline[0] or after_delete[2] != cleared.path
+			or after_delete[1] != routes_road_shape(cleared.roads)):
+		return "Injected right click did not publish the recalculated route without the waypoint"
 	print("PROBE routes input candidate draw, cancel, commit and delete passed")
 	return ""
 
@@ -264,22 +270,39 @@ func probe() -> String:
 	var editor = bp.get("_route_editor")
 	if editor == null or not is_instance_valid(editor.overlay):
 		return "Route overlay was not attached to the command layer"
+	var command: CommandLayer = g.command
+	if not command.has_method("_bf_hide_supply_line"):
+		return "Missing the native supply-line visibility hook"
+	var loading_problem := await routes_wait_for_loading(command.get_viewport())
+	if not loading_problem.is_empty():
+		return loading_problem
+	if g._intro_t >= 0:
+		g._end_intro()
+
 	var overlay: Control = editor.overlay
 	var drawn := [false]
 	var on_draw: Callable = func(): drawn[0] = true
 	overlay.draw.connect(on_draw, Object.CONNECT_ONE_SHOT)
-	g.command.selected_fob = f
+	command.selected_fob = f
 	g.look_at_ground(f.global_position)
 	await wait_frames(3)
 	await RenderingServer.frame_post_draw
 	var shown: bool = drawn[0] and overlay.is_visible_in_tree() and overlay.get("_fob") == f
-	g.command.selected_fob = null
+	var displayed_route: Dictionary = overlay.get("_current")
+	var has_roads: bool = not displayed_route.get("roads", []).is_empty()
+	var ordinary: bool = (not overlay.get("_dragging") and not overlay.get("_choosing")
+			and overlay.get("_hovered").is_empty())
+	var hidden_while_selected: bool = command.call("_bf_hide_supply_line", f)
+	command.selected_fob = null
 	await wait_frames(2)
 	if overlay.draw.is_connected(on_draw):
 		overlay.draw.disconnect(on_draw)
-	if not shown or overlay.is_visible_in_tree():
-		return "Route overlay did not draw for the selected FOB and hide after clearing it"
-	print("PROBE routes overlay first draw and deselection passed")
+	if not shown or not has_roads or not ordinary or overlay.is_visible_in_tree():
+		return "Expected the overlay to draw the selected FOB's road in ordinary mode and hide on deselection"
+	var hidden_after_deselection: bool = command.call("_bf_hide_supply_line", f)
+	if not hidden_while_selected or hidden_after_deselection:
+		return "Expected the native supply line to hide on selection and return on deselection"
+	print("PROBE routes overlay and native supply-line visibility passed")
 
 	var supply: SupplyNet = g.supply
 	var before := routes_snapshot(f)
@@ -350,18 +373,23 @@ func probe() -> String:
 			or not is_finite(routes_point_order(truck._route, points[1]))):
 		return "A new native truck did not receive the edited haul path"
 
-	var restored: Dictionary = network.preview(f, PackedVector2Array())
-	if restored.is_empty() or not restored.points.is_empty() or restored.path != original:
-		return "Delete-all preview did not recover the original haul path"
+	var cleared: Dictionary = network.preview(f, PackedVector2Array())
+	if cleared.is_empty() or not cleared.points.is_empty() or cleared.path.size() < 2:
+		return "Delete-all did not calculate a route without waypoints"
 	if routes_snapshot(f) != edited or network.current(f).get("points") != points:
 		return "Delete-all preview changed the live route before apply"
-	if not network.apply(f, restored):
-		return "Apply rejected the original route"
-	if routes_snapshot(f).slice(0, 4) != before.slice(0, 4) or not supply.off_supply_road(witness, 0.0):
-		return "Delete-all did not restore the native link, gate and road coverage"
+	if not network.apply(f, cleared):
+		return "Apply rejected the recalculated route"
+	var after_delete := routes_snapshot(f)
+	if (after_delete[0] != before[0] or after_delete[1] != routes_road_shape(cleared.roads)
+			or after_delete[2] != cleared.path):
+		return "Delete-all did not publish the recalculated roads and haul path"
+	if (not routes_rotated_gate(f, routes_xz(cleared.path[-1]))
+			or not routes_xz(f.delivery_point()).is_equal_approx(routes_xz(cleared.path[-1]))):
+		return "Recalculated haul path does not end at the rotated delivery gate"
 	if network.current(f).get("points") != PackedVector2Array():
 		return "Delete-all left committed waypoints"
-	print("PROBE routes native path ", original.size(), " -> ", path.size(), " -> ", original.size())
+	print("PROBE routes native path ", original.size(), " -> ", path.size(), " -> ", cleared.path.size())
 	var old_pointer: Vector2 = g.command.stage_pointer
 	g.command.selected_fob = f
 	var input_problem: String = await routes_input(f, editor, network)

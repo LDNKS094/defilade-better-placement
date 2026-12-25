@@ -1,9 +1,17 @@
 extends CommandLayer
 var _bf_placement: Node
 var _bf_free_rotation: bool
+var _bf_route_overlay: Control
 
 func _bf_local_input() -> bool:
 	return net_mouse == null and net_says == null and is_instance_valid(_bf_placement)
+
+func _bf_hide_supply_line(f: Fob) -> bool:
+	if (not is_instance_valid(_bf_route_overlay) or not _bf_local_input()
+			or build_mode or placing_order() or game._noinput or game.match_over
+			or game.view_below or spectating or out_watching):
+		return false
+	return _bf_route_overlay.call(&"replaces_supply_line", selected_fob, f)
 
 func _bf_preview_active() -> bool:
 	return not (_dragging and _erasing) and _bf_local_input()

@@ -186,6 +186,9 @@ func _attach_world(node: Node) -> void:
 	elif node is SupplyNet:
 		if _extensions.attach_script(node, "world/roads.gd") != null:
 			node.set("_bf_slice", _collision.solid_boxes)
+			var route_search: GDScript = _extensions.script_for("routes/pathfinding.gd")
+			if route_search != null:
+				node.set("_bf_route_search", route_search.new())
 
 func _attach_geometry(node: Node) -> bool:
 	if node is CoverSystem:

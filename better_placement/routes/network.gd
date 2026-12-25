@@ -51,7 +51,7 @@ func preview_upstream(f: Fob, to: Fob) -> Dictionary:
 		return {}
 	var link: Dictionary = net.links.get(f.get_instance_id(), {})
 	var edit := _edit(f, link)
-	return _preview(net, f, link, edit, _waypoints(edit), {"upstream": to})
+	return _preview(net, f, link, edit, PackedVector2Array(), {"upstream": to})
 
 
 func is_manual(f: Fob) -> bool:
@@ -104,10 +104,7 @@ func _preview(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
 	source["request"] = request
 	source["wet"] = bool(link.get("wet", false))
 	source["points"] = edit.get("points", PackedVector2Array())
-	var roads: Array = route.roads
-	if route.fresh.is_empty() and not edit.is_empty():
-		roads = _copy_roads(roads.slice(0, route.editable_count)) + route.tail
-	var result := {"roads": roads, "points": points, "path": route.path,
+	var result := {"roads": route.roads, "points": points, "path": route.path,
 			"editable_count": route.editable_count, "_source": source, "disconnect_count": 0}
 	if target.has("owner"):
 		result["join_owner"] = _fob_from_id(target.owner)
@@ -136,7 +133,7 @@ func apply(f: Fob, candidate: Dictionary) -> bool:
 		return false
 	var points: PackedVector2Array = candidate.points
 	var request: Dictionary = source.request
-	if request.has("upstream") and points != _waypoints(edit):
+	if request.has("upstream") and not points.is_empty():
 		return false
 	var target := _edit_target(net, f, link, edit, points, request)
 	if target.has("invalid"):
@@ -150,13 +147,13 @@ func apply(f: Fob, candidate: Dictionary) -> bool:
 	if _route_changed(link, edit, route, target):
 		var followers := _followers(net, f)
 		_install(net, f, link, route, target)
-		_save_edit(net, f, link, edit, route, target, points)
+		_save_edit(net, f, edit, route, target, points)
 		_update_followers(net, followers)
 		net._haul_len.clear()
 		net._recompute_live()
 		_rebake(net)
 	else:
-		_save_edit(net, f, link, edit, route, target, points)
+		_save_edit(net, f, edit, route, target, points)
 	return true
 
 
@@ -192,23 +189,17 @@ func _install(net: SupplyNet, f: Fob, link: Dictionary, route: Dictionary,
 		])
 
 
-func _save_edit(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
+func _save_edit(net: SupplyNet, f: Fob, edit: Dictionary,
 		route: Dictionary, target: Dictionary, points: PackedVector2Array) -> void:
 	var id := f.get_instance_id()
 	var manual := not target.is_empty() or bool(edit.get("manual", false))
 	if points.is_empty() and not manual:
 		_edits.erase(id)
 		return
-	var original: Array = []
-	if points.is_empty():
-		original = _copy_roads(route.roads)
-	elif target.is_empty():
-		original = _copy_roads(link.get("roads", [])) if edit.is_empty() else edit.original
 	_edits[id] = {
-		"original": original,
 		"applied": _link_ref(net.links[id]),
 		"points": points.duplicate(),
-		"tail": route.tail,
+		"editable_count": route.editable_count,
 		"manual": manual,
 		"owner": target.get("owner", 0),
 	}
@@ -238,11 +229,6 @@ func _edit(f: Fob, link: Dictionary) -> Dictionary:
 	if not edit.is_empty() and _same_link(link, edit.applied):
 		return edit
 	return {}
-
-
-func _waypoints(edit: Dictionary) -> PackedVector2Array:
-	var points: PackedVector2Array = edit.get("points", PackedVector2Array())
-	return points if edit.get("owner", 0) == 0 else points.slice(0, points.size() - 1)
 
 
 func _fob_from_id(id: int) -> Fob:
@@ -430,7 +416,7 @@ func _update_followers(net: SupplyNet, followers: Array[Dictionary]) -> void:
 			_recover(net, f)
 		else:
 			_install(net, f, {}, plan.route, plan.target)
-			_save_edit(net, f, {}, child.edit, plan.route, plan.target, plan.points)
+			_save_edit(net, f, child.edit, plan.route, plan.target, plan.points)
 
 
 func _recover(net: SupplyNet, f: Fob) -> void:
@@ -482,6 +468,7 @@ func _target_at(net: SupplyNet, f: Fob, to: Fob) -> Vector3:
 func _prepare(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
 		points: PackedVector2Array, target: Dictionary, links: Dictionary = {}) -> Dictionary:
 	var roads: Array = link.get("roads", [])
+	var old_count := _editable_count(link, roads, edit)
 	var path_link := link
 	var start := _xz(f.delivery_point())
 	var finish: Vector2
@@ -490,11 +477,9 @@ func _prepare(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
 		if roads.is_empty():
 			return {}
 		finish = link.get("spur", roads.back().b)
-		var count := _editable_count(link, roads, edit)
-		if count < 0:
+		if old_count < 0:
 			return {}
-		if count < roads.size():
-			tail = edit.tail if edit.has("tail") else roads.slice(count)
+		tail = roads.slice(old_count)
 	elif target.has("owner"):
 		finish = target.at
 		tail = target.tail
@@ -514,34 +499,28 @@ func _prepare(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
 		if not _inside(point, half) or SupplyNet._in_any(point, all_obstacles):
 			return {}
 
-	# Preserve a valid laid branch even if the current road graph favors a different path.
-	if (target.has("owner") and target.owner == edit.get("owner", 0)
-			and target.to == link.get("to") and finish == link.get("spur")
-			and points == edit.get("points")):
-		var count := _editable_count(link, roads, edit)
-		if count > 0:
-			var laid := roads.slice(0, count)
-			if _clear_branch(net, laid, start, finish, obstacles, half):
-				var retained := _candidate(net, f, path_link, laid + tail, [], tail, finish, links)
-				if not retained.is_empty():
-					return retained
-
-	if points.is_empty() and target.is_empty():
-		var original: Array = edit.get("original", roads)
-		var previous := original.slice(0, original.size() - tail.size())
-		if _clear_branch(net, previous, start, finish, obstacles, half):
-			var restored := _candidate(net, f, path_link, previous + tail, [], tail, finish, links)
-			if not restored.is_empty():
-				return restored
-
 	var branch: Array = []
+	var view
 	var at := start
 	var legs := points.size() if target.has("owner") else points.size() + 1
 	for i in legs:
 		var goal := finish if i == points.size() else points[i]
 		if at.distance_to(goal) < JOIN_EPSILON:
 			return {}
-		var leg := _leg(net, at, goal, obstacles)
+		var grid := _grid_for(net, at, goal)
+		var leg: Array
+		if grid != null:
+			leg = net._grid_road(grid, at, goal, SupplyNet.ROAD_W, obstacles)
+		else:
+			if view == null:
+				if not net.has_method("_bf_route_view"):
+					return {}
+				var id := f.get_instance_id()
+				var reuse := links.is_empty() and net.links.has(id)
+				view = net.call("_bf_route_view", id, roads, old_count, reuse)
+				if view == null:
+					return {}
+			leg = _leg(net, view, at, goal, obstacles)
 		if not _clear_branch(net, leg, at, goal, obstacles, half):
 			return {}
 		branch.append_array(leg)
@@ -555,15 +534,15 @@ func _candidate(net: SupplyNet, f: Fob, link: Dictionary, roads: Array,
 	var path := _full_path(net, f, link, roads, links)
 	if path.is_empty() or net._route_cut(path):
 		return {}
-	return {"roads": roads, "path": path, "fresh": fresh, "tail": tail, "end": finish,
+	return {"roads": roads, "path": path, "fresh": fresh, "end": finish,
 			"editable_count": roads.size() - tail.size()}
 
 
 func _editable_count(link: Dictionary, roads: Array, edit: Dictionary) -> int:
 	if not link.has("spur"):
 		return roads.size()
-	if edit.has("tail"):
-		return roads.size() - edit.tail.size()
+	if edit.has("editable_count"):
+		return edit.editable_count
 	return _spur_split(roads, link.spur)
 
 
@@ -575,17 +554,13 @@ func _spur_split(roads: Array, join: Vector2) -> int:
 	return -1
 
 
-func _leg(net: SupplyNet, start: Vector2, finish: Vector2, obstacles: Array) -> Array:
-	var grid := _grid_for(net, start, finish)
-	if grid != null:
-		return net._grid_road(grid, start, finish, SupplyNet.ROAD_W, obstacles)
-
+func _leg(net: SupplyNet, view, start: Vector2, finish: Vector2, obstacles: Array) -> Array:
 	var roads: Array = []
 	var at := start
-	for goal: Vector2 in net._route(start, finish, 0, obstacles):
+	for goal: Vector2 in view.route(start, finish, obstacles):
 		if at.distance_to(goal) >= 2.0:
 			roads.append_array(net._bowed(at, goal, SupplyNet.ROAD_W, obstacles,
-					Callable(), net._route_flat.has(goal)))
+					Callable(), view.is_flat(goal)))
 		elif at != goal:
 			roads.append(TownPlan.Road.new(at, goal, SupplyNet.ROAD_W))
 		at = goal

@@ -7,7 +7,6 @@ const JOIN_SNAP_RADIUS := 14.0
 const ROAD_OVERLAP_EPSILON := 0.01
 const ROAD_RADIUS := 8.0
 const DRAG_THRESHOLD := 4.0
-const ROAD_LIFT := 0.4
 
 var command: CommandLayer
 var overlay: Control
@@ -34,6 +33,7 @@ func _init(layer: CommandLayer, network, view: Control) -> void:
 	command = layer
 	_network = network
 	overlay = view
+	command.set(&"_bf_route_overlay", overlay)
 
 func update() -> void:
 	_sync_selection()
@@ -241,7 +241,7 @@ func _upstream_at(cursor: Vector2) -> Dictionary:
 		var to: Fob = target.to
 		if to != null and to == picked:
 			return target
-		var center: Vector3 = target.at if to == null else to.global_position + Vector3.UP * ROAD_LIFT
+		var center: Vector3 = overlay.call(&"_target_center", target)
 		if camera.is_position_behind(center):
 			continue
 		var distance := camera.unproject_position(center).distance_squared_to(cursor)
@@ -277,9 +277,7 @@ func _ground() -> Vector2:
 	return Vector2(ground.x, ground.z) if ground.is_finite() else Vector2.INF
 
 func _road_world(p: Vector2) -> Vector3:
-	var at := Vector3(p.x, 0.0, p.y)
-	at.y = maxf(0.0, command.game.supply.ground_y(at)) + ROAD_LIFT
-	return at
+	return overlay.call(&"road_world", command.game, p)
 
 func _point_at(camera: Camera3D, cursor: Vector2) -> int:
 	var points: PackedVector2Array = _current.points
@@ -299,20 +297,15 @@ func _point_at(camera: Camera3D, cursor: Vector2) -> int:
 
 func _road_at(camera: Camera3D, cursor: Vector2, editable_count: int) -> float:
 	var roads: Array = _current.roads
+	var view := camera.get_camera_transform()
+	var depth := Plane(-view.basis.z, view.origin)
 	var station := -1.0
 	var best := ROAD_RADIUS * ROAD_RADIUS
 	for i in editable_count:
-		var a := _road_world(roads[i].a)
-		var b := _road_world(roads[i].b)
-		if camera.is_position_behind(a) or camera.is_position_behind(b):
-			continue
-		var start := camera.unproject_position(a)
-		var end := camera.unproject_position(b)
-		var fraction := _segment_fraction(cursor, start, end)
-		var distance := start.lerp(end, fraction).distance_squared_to(cursor)
-		if distance < best:
-			station = float(i) + fraction
-			best = distance
+		var hit := _road_hit(camera, depth, cursor, roads[i])
+		if hit.y < best:
+			station = float(i) + hit.x
+			best = hit.y
 	return station
 
 # Compare positions along the routed polyline rather than distances to the FOB.
@@ -358,40 +351,53 @@ func _join_projections(camera: Camera3D, cursor: Vector2) -> Array[Dictionary]:
 		for road in link.get("roads", []):
 			var a: Vector2 = road.a
 			var b: Vector2 = road.b
-			var start := _road_world(a)
-			var finish := _road_world(b)
-			var da := depth.distance_to(start)
-			var db := depth.distance_to(finish)
-			if da < camera.near and db < camera.near:
+			var hit := _road_hit(camera, depth, cursor, road)
+			if hit.y > radius_squared:
 				continue
-			var first := 0.0
-			var last := 1.0
-			if da < camera.near:
-				first = (camera.near - da) / (db - da)
-				start = start.lerp(finish, first)
-				da = camera.near
-			elif db < camera.near:
-				last = (camera.near - da) / (db - da)
-				finish = start.lerp(finish, last)
-				db = camera.near
-			var screen_a := camera.unproject_position(start)
-			var screen_b := camera.unproject_position(finish)
-			var fraction := _segment_fraction(cursor, screen_a, screen_b)
-			var distance := screen_a.lerp(screen_b, fraction).distance_squared_to(cursor)
-			if distance > radius_squared:
-				continue
-			# Screen interpolation is linear in world space only for orthographic cameras.
-			if camera.projection != Camera3D.PROJECTION_ORTHOGONAL:
-				fraction = fraction * da / lerpf(db, da, fraction)
-			var at := a.lerp(b, lerpf(first, last, fraction))
+			var at := a.lerp(b, hit.x)
 			if _overlaps_current(a, b, at):
 				continue
-			nearby.append({"owner": owner, "at": at, "distance": distance, "order": nearby.size()})
+			nearby.append({"owner": owner, "at": at, "distance": hit.y, "order": nearby.size()})
 	nearby.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		if a.distance == b.distance:
 			return a.order < b.order
 		return a.distance < b.distance)
 	return nearby
+
+# The overlay supplies road samples only. Its decorative connectors never enter hit testing.
+func _road_hit(camera: Camera3D, depth: Plane, cursor: Vector2, road) -> Vector2:
+	var samples: PackedVector3Array = overlay.call(&"road_points", command.game,
+		road.a, road.b, int(road.link), {})
+	var count := samples.size() - 1
+	var hit := Vector2(0.0, INF)
+	for i in count:
+		var start := samples[i]
+		var finish := samples[i + 1]
+		var da := depth.distance_to(start)
+		var db := depth.distance_to(finish)
+		if da < camera.near and db < camera.near:
+			continue
+		var first := 0.0
+		var last := 1.0
+		if da < camera.near:
+			first = (camera.near - da) / (db - da)
+			start = start.lerp(finish, first)
+			da = camera.near
+		elif db < camera.near:
+			last = (camera.near - da) / (db - da)
+			finish = start.lerp(finish, last)
+			db = camera.near
+		var screen_a := camera.unproject_position(start)
+		var screen_b := camera.unproject_position(finish)
+		var fraction := _segment_fraction(cursor, screen_a, screen_b)
+		var distance := screen_a.lerp(screen_b, fraction).distance_squared_to(cursor)
+		if distance >= hit.y:
+			continue
+		# Perspective projection changes the interpolation weight along this segment.
+		if camera.projection != Camera3D.PROJECTION_ORTHOGONAL:
+			fraction = fraction * da / lerpf(db, da, fraction)
+		hit = Vector2((i + lerpf(first, last, fraction)) / count, distance)
+	return hit
 
 func _preview_join(camera: Camera3D, cursor: Vector2, points: PackedVector2Array) -> Dictionary:
 	var eligible := {}

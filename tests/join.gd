@@ -158,7 +158,8 @@ func probe() -> String:
 	var reverse_at := reverse_a.lerp(reverse_b, 0.5)
 	var retained: Dictionary = network.preview(f, points)
 	if (retained.is_empty() or retained.get("join_owner") != owner
-			or retained.get("points") != points or retained.path != joined_path):
+			or retained.get("points") != points or not join_tail_matches(retained, owner_roads, at)
+			or not join_path_contains(retained.path, at)):
 		return "Preview with the same final point lost the join"
 	if (network.can_join(owner, f)
 			or not network.preview_join(owner, PackedVector2Array([reverse_at]), 0, f, reverse_at).is_empty()):
@@ -185,22 +186,60 @@ func probe() -> String:
 			or not join_path_contains(followed_path, expected)):
 		return "The branch haul path did not follow the upstream edit to the closest point on the new road"
 
+	# Insert a waypoint before the junction so deletion has another constraint to keep.
+	var prefix := Vector2.INF
+	for road: TownPlan.Road in followed.roads.slice(0, followed.editable_count):
+		var middle := road.a.lerp(road.b, 0.5)
+		if middle.distance_to(expected) < 5.0:
+			continue
+		var with_prefix := PackedVector2Array([middle, expected])
+		var longer: Dictionary = network.preview_join(f, with_prefix, 1, owner, expected)
+		if not longer.is_empty() and network.apply(f, longer):
+			prefix = middle
+			break
+	if not prefix.is_finite():
+		return "Could not commit a waypoint before the junction"
+
+	var id := f.get_instance_id()
+	var joined_upstream = net.links[id].get("to")
+	if joined_upstream == owner:
+		return "Need a join whose effective upstream differs from the original manual FOB"
 	owner_before = join_snapshot(network, net, owner)
 	branch_before = join_snapshot(network, net, f)
-	var cleared: Dictionary = network.preview(f, PackedVector2Array())
+	var kept := PackedVector2Array([prefix])
+	var cleared: Dictionary = network.preview(f, kept)
 	if owner_before != join_snapshot(network, net, owner) or branch_before != join_snapshot(network, net, f):
 		return "Deleting the join point in preview changed a live route"
-	if cleared.is_empty() or cleared.get("join_owner") != null or cleared.get("points") != PackedVector2Array():
-		return "Deleting the final point did not preview a route without the join"
+	if cleared.is_empty() or cleared.get("join_owner") != null or cleared.get("points") != kept:
+		return "Deleting just the junction did not preserve the preceding waypoint"
 	if not network.apply(f, cleared):
 		return "Could not commit deletion of the join point"
 	var detached: Dictionary = network.current(f)
 	var detached_path := net.haul_path(f)
 	if (detached.is_empty() or detached.get("join_owner") != null
-			or detached.get("points") != PackedVector2Array()
+			or detached.get("points") != kept or not network.is_manual(f)
+			or net.links[id].get("to") != joined_upstream or net.links[id].has("spur")
 			or detached_path.size() < 2 or detached_path != cleared.path
+			or not join_path_contains(detached_path, prefix)
 			or owner_before != join_snapshot(network, net, owner)):
-		return "Deleting the point did not detach the branch and publish its new haul path"
+		return "Deleting the junction did not keep the effective upstream and preceding waypoint"
 
-	print("PROBE join midway, cycle rejection, upstream reroute, and join point deletion passed")
+	var rejoined: Dictionary = network.preview_join(f, PackedVector2Array([prefix, expected]), 1, owner, expected)
+	if rejoined.is_empty() or not network.apply(f, rejoined):
+		return "Could not rejoin before testing a new upstream selection"
+	branch_before = join_snapshot(network, net, f)
+	var switched: Dictionary = network.preview_upstream(f, owner)
+	if switched.is_empty() or switched.get("join_owner") != null or not switched.points.is_empty():
+		return "Selecting a new upstream did not clear the join and both old waypoints"
+	if branch_before != join_snapshot(network, net, f) or owner_before != join_snapshot(network, net, owner):
+		return "Upstream reselection preview changed a live route"
+	if not network.apply(f, switched):
+		return "Could not commit the upstream reselection"
+	var selected: Dictionary = network.current(f)
+	if (selected.is_empty() or selected.get("join_owner") != null or not selected.points.is_empty()
+			or not network.is_manual(f) or net.links[id].get("to") != owner or net.links[id].has("spur")
+			or net.haul_path(f) != switched.path or owner_before != join_snapshot(network, net, owner)):
+		return "Upstream reselection did not publish the new constraints and haul path"
+
+	print("PROBE join midway, cycle rejection, follower reroute, junction deletion and upstream reselection passed")
 	return ""
