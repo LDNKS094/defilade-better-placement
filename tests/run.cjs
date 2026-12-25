@@ -43,6 +43,7 @@ function main(args) {
     : args.includes('--native-edge') ? 'native_edge.gd'
     : args.includes('--background') ? 'background.gd'
     : args.includes('--outpost') ? 'outpost.gd'
+    : args.includes('--follow') ? 'follow.gd'
     : args.includes('--diagnostics') ? 'diagnostics.gd'
     : args.includes('--slopes') ? 'slopes.gd'
     : args.includes('--rocks') ? 'rocks.gd'
@@ -81,7 +82,7 @@ function main(args) {
   for (const phase of save ? ['save', 'restore'] : ['test']) {
     write(path.join(profile,'defiladese_config.json'),JSON.stringify({mod_settings:{better_placement:{
       free_rotation: factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
-      building_ghost:phase !== 'restore', placement_range:true, range_fade:!args.includes('--native-edge')
+      building_ghost:phase !== 'restore', placement_range:true, range_fade:!args.includes('--native-edge') && (probe !== 'follow.gd' || !args.includes('--no-fade'))
     }}}));
     const log = local(phase + '.log');
     const run = cp.spawnSync(local('Defilade.exe'), [

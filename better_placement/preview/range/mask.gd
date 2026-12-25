@@ -149,6 +149,8 @@ func _begin(t: int, side: int) -> void:
 		_push_fade()
 
 func _new_round(fresh: bool) -> void:
+	if _tool == Tool.TRENCH:
+		_quick = not _point_cursor()
 	var _timing = command._bf_placement._measure(&"invalidation")
 	_trench_update = null
 	_visible_houses = null
@@ -247,6 +249,10 @@ func _restore_pixels(boxes: Array) -> void:
 		_walking = false
 		for box in boxes:
 			_sampling.prepare(self, box)
+		if _tool == Tool.TANKPIT and _projects_cursor() and _published.is_finite():
+			# Move the detail window while its new edges are still being refined.
+			var disc := _discs[0]
+			_project_move = Vector2(disc.x, disc.y) != _published
 		_dirty = true
 		_upload()
 		return
@@ -431,9 +437,14 @@ func _regions() -> Array[Vector3]:
 func _cursor_range() -> bool:
 	return _cursor.is_finite() or (_tool == Tool.FOB and _stake_free())
 
+func _point_cursor() -> bool:
+	return not _background and _cursor.is_finite() and (
+		_tool in [Tool.TOWER, Tool.RADAR] or (_tool == Tool.TRENCH and not TrenchBrush.is_line(_brush_kind)))
+
 func _projects_cursor() -> bool:
 	return not _discs.is_empty() and (
-		(_tool == Tool.FOB and _stake_free()) or (_tool == Tool.OUTPOST and _cursor.is_finite()))
+		(_tool == Tool.FOB and _stake_free()) or (_tool == Tool.OUTPOST and _cursor.is_finite())
+		or (_tool == Tool.TANKPIT and _cursor.is_finite() and command._bf_range_fade) or _point_cursor())
 
 func _restart_walk() -> void:
 	if _quick:
@@ -507,6 +518,8 @@ func _publish_move() -> void:
 	var moving := _project_move
 	_project_move = false
 	if not _active or command.tool != _tool or command.team != _team or (_walking and not moving):
+		return
+	if _tool == Tool.TRENCH and command._brush_kind != _brush_kind:
 		return
 	if command._bf_range_fade and not _cells.is_empty() and (_visible_atlas != null or _sampling.local_edges(self)):
 		if _detail == null:
@@ -632,8 +645,10 @@ func _foreground_step(paused: bool) -> bool:
 		_visible_atlas.collect_visible(self)
 	if _tool != Tool.FACTORY and not _cursor.is_finite():
 		return super.idle_step(paused)
-	# Input can switch tools between tick() and the game's idle work.
+	# Input can switch tools or brushes between tick() and idle work.
 	if not command.build_mode or command.tool != _tool or command.team != _team or not is_instance_valid(command._bf_placement):
+		return false
+	if _tool == Tool.TRENCH and command._brush_kind != _brush_kind:
 		return false
 	return _sample_step(paused)
 
