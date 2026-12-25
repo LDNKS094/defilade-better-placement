@@ -247,6 +247,9 @@ func _capture_works(tr: TrenchNet, nests: bool) -> void:
 			var w := tr.centre_of(cell)
 			_works[Vector3(cell.x, 0, cell.y)] = Vector2(w.x, w.z)
 
+func stamp_radius(kind: int) -> float:
+	return FrontWorks.PIT_R if kind == FrontWorks.Kind.PIT else FrontWorks.DUGOUT_SIZE.length() * 0.5
+
 func capture(c: CommandLayer, tool := -1, background := false) -> void:
 	var _timing = c._bf_placement._measure(&"snapshot")
 	var shared := background or tool == -1
@@ -408,6 +411,8 @@ func key(tool: int) -> int:
 		reach = FobBunker.REACH + 0.4 + maxf(TrenchNet.CELL, SupplyNet.ROAD_CLEAR)
 	elif tool == Tool.FOB:
 		reach = maxf(Fob.foot_half(_main) * sqrt(2.0) + SupplyNet.ROAD_CLEAR, Fob.door_off(_main) + SupplyNet.BASE_CLEAR)
+	elif tool == Tool.TRENCH and not TrenchBrush.is_line(_brush):
+		reach = maxf(reach, stamp_radius(_brush) + maxf(0.15, TrenchBrush.EARTH + TrenchRuns.RES))
 	elif CommandLayer.TOOL_FACILITY[tool] >= 0:
 		var pad: float = Facility.PAD[CommandLayer.TOOL_FACILITY[tool]]
 		reach = maxf(pad + SupplyNet.ROAD_CLEAR, Facility.exit_lane(Vector3.ZERO).end.length() + 3.0)

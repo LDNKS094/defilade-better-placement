@@ -114,6 +114,19 @@ func _rocks(hills: TerraceSet, radius: float) -> void:
 				var tile := Rect2(hills._lo + Vector2(x, y) * TerraceSet.CCELL, Vector2.ONE * TerraceSet.CCELL)
 				_mark(tile.grow(pad), ROCK)
 
+func _sync_surface(mask: BuildMask, tr: TrenchNet) -> void:
+	if _surface.is_empty():
+		_surface.resize(tr.gn * tr.gn)
+	if _stamp != mask._key:
+		_stamp = mask._key
+		_surface.fill(0)
+
+func _grid_window(mask: BuildMask, tr: TrenchNet, first: Vector2i, end: Vector2i) -> void:
+	var w := tr.centre_of(first)
+	var half := TrenchNet.CELL * 0.5
+	_window(Vector2(w.x, w.z), TrenchNet.CELL, end - first)
+	_obstacles(mask.game, half, half, TrenchNet.CELL * 0.75, mask._tool)
+
 # BuildMask samples and TrenchNet cells are aligned to different grids.
 # Cache their axis conversion once per match, without rounding cell boundaries.
 func _grid(mask: BuildMask, box: Rect2i, pending: PackedInt32Array) -> void:
@@ -123,12 +136,9 @@ func _grid(mask: BuildMask, box: Rect2i, pending: PackedInt32Array) -> void:
 		for i in mask._n:
 			var pos := mask._origin.x + (i + 0.5) * BuildMask.CELL_M
 			_axis[i] = tr.cell_of(Vector3(pos, 0, pos)).x
-		_surface.resize(tr.gn * tr.gn)
+	_sync_surface(mask, tr)
 	var nest := mask._tool == Tool.HMG
 	var snap_enabled := nest and MgNest.lip_on and tr.runs != null
-	if _stamp != mask._key:
-		_stamp = mask._key
-		_surface.fill(0)
 	var first := Vector2i(_axis[box.position.x], _axis[box.position.y]).max(Vector2i.ZERO)
 	var end := Vector2i(_axis[box.end.x - 1] + 1, _axis[box.end.y - 1] + 1).min(Vector2i.ONE * tr.gn)
 	var built := false
@@ -149,9 +159,7 @@ func _grid(mask: BuildMask, box: Rect2i, pending: PackedInt32Array) -> void:
 			var id := y * tr.gn + x
 			if _surface[id] == 0:
 				if not built:
-					var w := tr.centre_of(first)
-					_window(Vector2(w.x, w.z), TrenchNet.CELL, end - first)
-					_obstacles(mask.game, TrenchNet.CELL * 0.5, TrenchNet.CELL * 0.5, TrenchNet.CELL * 0.75, mask._tool)
+					_grid_window(mask, tr, first, end)
 					built = true
 				var flags := _flags[(y - first.y) * _width + x - first.x]
 				var cell := Vector2i(x, y)
@@ -234,13 +242,30 @@ func sample(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 func sample_edges(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, start: Vector2, width: int, box: Rect2i) -> void:
 	if mask._tool == Tool.MINE or mask._tool == Tool.CWALL:
 		var tr: TrenchNet = mask.game.trench
+		_sync_surface(mask, tr)
 		var bit := WALL if mask._tool == Tool.CWALL else MINE
+		var built := false
+		var first := Vector2i.ZERO
 		for k in pending:
 			var p := start + Vector2(k % width, k / width)
 			var cell := tr.cell_of(Vector3(p.x, 0, p.y))
-			var flags := _surface[cell.y * tr.gn + cell.x] if _stamp == mask._key and tr.in_bounds(cell) else 0
-			var ok: bool = not (flags & bit) if flags else mask.command._bf_grid_clear(cell)
-			pixels[k] = 255 if ok else 0
+			if not tr.in_bounds(cell):
+				pixels[k] = 0
+				continue
+			var id := cell.y * tr.gn + cell.x
+			var bits := _surface[id]
+			if bits == 0:
+				if not built:
+					var lo := start + Vector2(box.position)
+					var hi := start + Vector2(box.end - Vector2i.ONE)
+					first = tr.cell_of(Vector3(lo.x, 0, lo.y)).max(Vector2i.ZERO)
+					var end := (tr.cell_of(Vector3(hi.x, 0, hi.y)) + Vector2i.ONE).min(Vector2i.ONE * tr.gn)
+					_grid_window(mask, tr, first, end)
+					built = true
+				var local := cell - first
+				bits = KNOWN | _grid_bits(tr, cell, _flags[local.y * _width + local.x])
+				_surface[id] = bits
+			pixels[k] = 255 if not (bits & bit) else 0
 		return
 	_window(start + Vector2(box.position), 1.0, box.size)
 	_sample_lines(mask, pending, pixels, width, box.position)
@@ -249,14 +274,16 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 	var tr: TrenchNet = mask.game.trench
 	var _timing = mask.command._bf_placement._measure(&"line_ground" if _step == BuildMask.CELL_M else &"line_edge")
 	var brush := mask._tool == Tool.TRENCH
+	var stamp := brush and not TrenchBrush.is_line(mask._brush_kind)
+	var stamp_r: float = mask._ranges.stamp_radius(mask._brush_kind) if stamp else 0.0
 	var hesco := mask._tool == Tool.HESCO
 	var trap := mask._tool == Tool.TANKTRAP
 	var radius: float
 	var edge: float
 	var channel := 0.0
 	if brush:
-		# Match _ghost_brush before dragging. Only a stroke has a tangent.
-		radius = TrenchBrush.width_of(mask._brush_kind) * 0.5 + 0.15
+		# Before dragging, both brushes test ground at the sample centre.
+		radius = (stamp_r if stamp else TrenchBrush.width_of(mask._brush_kind) * 0.5) + 0.15
 		edge = tr.half - TrenchBrush.EDGE
 		_ground(tr, radius, mask._tool)
 	else:
@@ -287,6 +314,9 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 				ok = not tr._on_way(w, road_pad)
 			if ok and flags & ROCK:
 				ok = not _line_rocks.near(p, radius + Terraces.FOOT)
+			if ok and stamp:
+				var dist: float = tr.runs.sdf(p.x, p.y)
+				ok = dist >= stamp_r + TrenchBrush.EARTH or dist < stamp_r - 0.4
 			if ok and not brush and flags & RUN:
 				ok = tr.runs.sdf(p.x, p.y) >= channel + TrenchNet.RUNS_SURFACE_CLEAR
 			if ok and water != null and not water._sd.is_empty():

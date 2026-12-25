@@ -29,7 +29,7 @@ func prepare(mask: BuildMask, box: Rect2i) -> void:
 	if mask.command._bf_placement._diagnostics != null:
 		mask.command._bf_placement._diagnostics.samples(_pending.size())
 	mask._walking = not _pending.is_empty()
-	if not mask._walking or (mask._tool == Tool.TRENCH and not TrenchBrush.is_line(mask._brush_kind)):
+	if not mask._walking:
 		return
 	var large: bool = mask._tool in mask._ranges.LARGE or CommandLayer.TOOL_FACILITY[mask._tool] >= 0
 	if _batch == null:

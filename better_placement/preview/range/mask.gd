@@ -149,8 +149,6 @@ func _begin(t: int, side: int) -> void:
 		_push_fade()
 
 func _new_round(fresh: bool) -> void:
-	if _tool == Tool.TRENCH:
-		_quick = not _point_cursor()
 	var _timing = command._bf_placement._measure(&"invalidation")
 	_trench_update = null
 	_visible_houses = null
@@ -437,14 +435,11 @@ func _regions() -> Array[Vector3]:
 func _cursor_range() -> bool:
 	return _cursor.is_finite() or (_tool == Tool.FOB and _stake_free())
 
-func _point_cursor() -> bool:
-	return not _background and _cursor.is_finite() and (
-		_tool in [Tool.TOWER, Tool.RADAR] or (_tool == Tool.TRENCH and not TrenchBrush.is_line(_brush_kind)))
-
 func _projects_cursor() -> bool:
+	var point_cursor := not _background and _cursor.is_finite() and _tool in [Tool.TOWER, Tool.RADAR]
 	return not _discs.is_empty() and (
 		(_tool == Tool.FOB and _stake_free()) or (_tool == Tool.OUTPOST and _cursor.is_finite())
-		or (_tool == Tool.TANKPIT and _cursor.is_finite() and command._bf_range_fade) or _point_cursor())
+		or (_tool == Tool.TANKPIT and _cursor.is_finite() and command._bf_range_fade) or point_cursor)
 
 func _restart_walk() -> void:
 	if _quick:

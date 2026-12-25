@@ -1,8 +1,9 @@
 # EA fixture. Freeze simulation and drive one native mask slice per rendered frame.
 const Tool = CommandLayer.Tool
-const STAMP := 3
+const STAMP := FrontWorks.Kind.PIT
 const LINE := 0
 const STEP_M := 24.0
+const FOLLOW_GROUND := Vector3(1.458, 0.0, 534.85)
 const FOLLOW_EDITS := false
 const MOVE_FRAMES := 8
 const DELTA := 1.0 / 60.0
@@ -13,7 +14,6 @@ const COSTS := [
 	&"invalidation", &"snapshot", &"line_ground", &"line_edge", &"footprints",
 	&"edge", &"edge_upload", &"background_review"
 ]
-
 func follow_path(b) -> String:
 	if not b._active:
 		return "-"
@@ -23,39 +23,31 @@ func follow_path(b) -> String:
 	if b._visible_atlas != null:
 		path = "atlas+large"
 	elif b._quick:
-		if b._tool == Tool.TRENCH and b._brush_kind == STAMP:
-			path = "stamp-slices"
-		else:
-			path = "large-batch" if b._tool in b._ranges.LARGE else "batch"
+		path = "large-batch" if b._tool in b._ranges.LARGE else "batch"
 	if b._tool == Tool.HMG and MgNest.lip_on and b.command.trench.runs != null:
 		path += "+lip"
 	if b._projects_cursor():
 		path += "+projection"
 	return path + ("+edge" if b._detail != null else "")
-
 func follow_box(at: Vector2, width: float) -> int:
 	return g.arena.add_box(Vector3(at.x, 0, at.y), Vector3(width, 2, width), null,
 			{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
-
 func follow_has_radar(c) -> bool:
 	for unit in c.game.vehicles:
 		if unit is Vehicle and unit.team == c.team and not unit.dead and unit.radar != null:
 			return true
 	return false
-
 func follow_nest_site(b, at: Vector3) -> Dictionary:
 	var tr: TrenchNet = b.command.trench
 	if MgNest.lip_on and tr.runs != null:
 		return tr.nest_lip(at, b._team, Vector3.ZERO, b._nest.NO_BAY)
 	return {}
-
 func follow_native_clear(b, at: Vector3) -> bool:
 	var c = b.command
 	if b._tool == Tool.HMG:
 		var site := follow_nest_site(b, at)
 		return c.trench.can_place_nest(c.trench.cell_of(at)) if site.is_empty() else site.ok
 	return c._area_error(at) in ["", "NOT ENOUGH SUPPLY"]
-
 func follow_add_near(b, at: Vector3) -> Variant:
 	match b._tool:
 		Tool.BUNKER_FORT:
@@ -78,7 +70,6 @@ func follow_add_near(b, at: Vector3) -> Variant:
 			b.command.trench.nests[cell] = self
 			return cell
 	return follow_box(Vector2(at.x, at.z), 6.0)
-
 func follow_remove_near(tool: int, obstacle: Variant) -> void:
 	match tool:
 		Tool.BUNKER_FORT:
@@ -88,7 +79,6 @@ func follow_remove_near(tool: int, obstacle: Variant) -> void:
 			g.trench.nests.erase(obstacle)
 		_:
 			g.arena.remove_box(obstacle)
-
 func follow_witness(b, target: Vector2) -> int:
 	var best := -1
 	var distance := 32.0 * 32.0
@@ -106,8 +96,7 @@ func follow_witness(b, target: Vector2) -> int:
 				best = k
 				distance = d
 	return best
-
-func follow_full_scan(b, witness: int) -> Vector3i:
+func follow_full_scan(b, witness: int) -> Vector4i:
 	# Use the same placement rules on a detached mask with no saved answers.
 	var ref = b.get_script().new()
 	var c = b.command
@@ -132,8 +121,10 @@ func follow_full_scan(b, witness: int) -> Vector3i:
 			ref._nest = bp._nest_range.new()
 			ref._nest.refresh(c, ref._ranges, ref._key)
 		ref._sampling.prepare(ref, box)
+	var stamp: bool = b._tool == Tool.TRENCH and not TrenchBrush.is_line(b._brush_kind)
 	var differences := 0
 	var samples := 0
+	var stamp_differences := 0
 	for y in range(box.position.y, box.end.y):
 		for x in range(box.position.x, box.end.x):
 			var k: int = y * b._n + x
@@ -145,19 +136,60 @@ func follow_full_scan(b, witness: int) -> Vector3i:
 				samples += 1
 			if ref._asked[k] == 0 or b._asked[k] != ref._asked[k] or b._px[k] != ref._px[k]:
 				differences += 1
-	var result := Vector3i(differences, samples, ref._asked[witness])
+			if stamp:
+				var p: Vector2 = b._origin + (Vector2(x, y) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+				var clear: bool = c._stamp_ok(c._stamp_at(p))
+				if (witness < 0 and clear) or b._asked[k] != (2 if clear else 1) or b._px[k] != (255 if clear else 0):
+					stamp_differences += 1
+	var result := Vector4i(differences, samples, ref._asked[witness] if witness >= 0 else 0, stamp_differences)
 	ref.free()
 	return result
-
-func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int, brush: int) -> bool:
+func follow_edge_scan(c, b) -> Vector2i:
+	var detail = b._detail
+	var box: Rect2i = b._cells[0]
+	var width := maxi(box.size.x, box.size.y) * 2
+	if detail == null or detail._origin != box.position or detail._width != width or detail._pixels.size() != width * width:
+		return Vector2i(-1, 0)
+	var n: int = b._n
+	var pixels: PackedByteArray = detail._pixels
+	var offsets := [Vector2i(1, 0), Vector2i(0, 1), Vector2i.ONE, Vector2i(2, 1), Vector2i(1, 2)]
+	var result := Vector2i.ZERO
+	for y in range(box.position.y, box.end.y - 1):
+		for x in range(box.position.x, box.end.x - 1):
+			var k := y * n + x
+			if not (b._cand[k] and b._cand[k + 1] and b._cand[k + n] and b._cand[k + n + 1]):
+				continue
+			var a: int = b._px[k]
+			if a == b._px[k + 1] and a == b._px[k + n] and a == b._px[k + n + 1]:
+				continue
+			var base := Vector2i(x, y) * 2
+			for offset: Vector2i in offsets:
+				var local := base + offset - box.position * 2
+				var p: Vector2 = b._origin + (Vector2(base + offset) * 0.5 + Vector2.ONE * 0.5) * BuildMask.CELL_M
+				var cell: Vector2i = c.trench.cell_of(Vector3(p.x, 0, p.y))
+				var clear: bool = c._bf_grid_clear(cell)
+				result.y += 1
+				if pixels[local.y * width + local.x] != (255 if clear else 0):
+					result.x += 1
+	return result
+func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false) -> bool:
 	await wait_frames(1)
 	c.build_mode = false
 	b.tick(0.0)
 	c.tool = tool
 	if tool == Tool.TRENCH:
 		c._brush_kind = brush
+	c._test_ground = FOLLOW_GROUND
 	c.build_mode = true
 	var edits := FOLLOW_EDITS
+	if edits and tool == Tool.TRENCH and brush in [FrontWorks.Kind.DUGOUT, FrontWorks.Kind.POST]:
+		if brush == FrontWorks.Kind.POST and not c.brush_active():
+			print("PROBE follow POST SKIP brush_active=false")
+			return true
+		if TrenchBrush.is_line(brush):
+			print("PROBE follow FAIL expected nonlinear stamp kind=", brush)
+			return false
+	var check_edges: bool = edits and c._bf_range_fade and tool in [Tool.MINE, Tool.CWALL]
 	var first := 0
 	var cold_us := 0
 	var stop := 0
@@ -189,7 +221,8 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 	var far_stage := 0
 	var before_edit := 0
 	var observed := false
-	var scans: Array[Vector3i] = []
+	var scans: Array[Vector4i] = []
+	var edge_scans: Array[Vector2i] = []
 	var native_answers := PackedInt32Array()
 	var answers := PackedInt32Array()
 	var poll_frames := ceili(BuildMask.KEY_EVERY / DELTA) + 2 if edits else 0
@@ -209,8 +242,7 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 					offset = direction * STEP_M * mini(step, MOVE_FRAMES - step)
 				else:
 					offset += direction * STEP_M
-			camera.global_transform = origin.translated(Vector3.RIGHT * offset)
-			camera.force_update_transform()
+			c._test_ground = FOLLOW_GROUND + Vector3.RIGHT * offset
 			var at: Vector3 = c._area_at() if c.area_tool() else c._ground_under_mouse()
 			var target := Vector2(at.x, at.z)
 			if edits and phase == 1:
@@ -263,7 +295,6 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 				peak_step_us = hottest_us
 			if phase == 0 and first == 0:
 				cold_us += us
-
 			var aligned: bool = b._active and b._tool == tool and b._team == c.team and target.is_finite() and b._cursor.distance_to(target) <= EPS
 			var visible: bool = aligned and b._published.is_finite() and b._pass.is_visible_in_tree() and b._fade > 0.0
 			var centre: Vector2 = b._published
@@ -272,17 +303,21 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 				visible = circle.z == b.RADIUS_M
 				centre = Vector2(circle.x, circle.y)
 			var deviation := centre.distance_to(target) if visible else INF
-
 			var pending: bool = b._walking or (b._detail != null and b._detail.waiting)
 			pending = pending or RenderingServer.frame_pre_draw.is_connected(b._publish_move)
 			pending = pending or (edits and b._dirty)
 			if phase == 0 and visible and first == 0:
 				first = i + 1
+			if phase == 0 and visible and (not edits or (deviation <= EPS and not pending)):
+				if empty_stamp:
+					var scan := follow_full_scan(b, -1)
+					var matches: bool = scan.x == 0 and scan.y > 0 and scan.w == 0 and b._brush_kind == brush and c.brush_active()
+					print("PROBE edits empty ", FrontWorks.Kind.find_key(brush), " cold(diff,samples,unused,stamp_diff)=", scan, "" if matches else " FAIL")
+					return matches
+				cold_ready = true
 				start = target
 				previous = target
 				direction = -1.0 if start.x > 0.0 else 1.0
-			if phase == 0 and visible and (not edits or (deviation <= EPS and not pending)):
-				cold_ready = true
 				if edits:
 					witness = follow_witness(b, start)
 					if witness >= 0:
@@ -337,9 +372,12 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 					if edits:
 						answers.append(b._asked[witness] if b._cand[witness] != 0 else 0)
 						scans.append(follow_full_scan(b, witness))
+						if check_edges:
+							edge_scans.append(follow_edge_scan(c, b))
 						if tool in [Tool.BUNKER_FORT, Tool.HMG]:
 							native_answers.append(2 if follow_native_clear(b, witness_at) else 1)
 					break
+				previous = target
 		if phase == 0 and (not cold_ready or (edits and witness < 0)):
 			break
 		if edits and moving and (not observed or offset != 0.0):
@@ -357,18 +395,24 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 		follow_remove_near(tool, near)
 	var label: String = Tool.find_key(tool)
 	if tool == Tool.TRENCH:
-		label = "STAMP" if brush == STAMP else "TRENCH_LINE"
+		label = "STAMP" if brush == STAMP else ("TRENCH_LINE" if brush == LINE else FrontWorks.Kind.find_key(brush))
 	var ok: bool = first > 0 and moved == motion_frames and motion_frames >= MOVE_FRAMES
 	ok = ok and max_travel > b.BUFFER_M * 2.0 and stop > 0 and hidden == 0 and stop_hidden == 0
 	if edits:
 		ok = ok and far_stage == 4 and settle > 0 and answers == PackedInt32Array([1, 2])
 		ok = ok and scans.size() == 2
 		for i in scans.size():
-			var scan: Vector3i = scans[i]
-			ok = ok and scan.x == 0 and scan.y > 0 and scan.z == i + 1
+			var scan: Vector4i = scans[i]
+			ok = ok and scan.x == 0 and scan.y > 0 and scan.z == i + 1 and scan.w == 0
+		if check_edges:
+			var edge_ok := edge_scans.size() == 2
+			if edge_ok:
+				edge_ok = edge_scans[0].x == 0 and edge_scans[1].x == 0 and edge_scans[0].y + edge_scans[1].y > 0
+			ok = ok and edge_ok
+			print("PROBE edits ", label, " edge(diff,samples)=", edge_scans, "" if edge_ok else " FAIL")
 		if tool in [Tool.BUNKER_FORT, Tool.HMG]:
 			ok = ok and b._quick and native_answers == PackedInt32Array([1, 2])
-		print(("PROBE edits %s far=%d/4 witness=%d live=%s native=%s cold(diff,samples,witness)=%s"
+		print(("PROBE edits %s far=%d/4 witness=%d live=%s native=%s cold(diff,samples,witness,stamp_diff)=%s"
 				+ " edit_us(far_add/far_del/near_add/near_del)=%d/%d/%d/%d stop_after_del=%df/%d/%d") %
 				[label, far_stage, witness, str(answers), str(native_answers), str(scans),
 				edit_costs[0], edit_costs[1], edit_costs[2], edit_costs[3], settle, settling_us.x, settling_us.y])
@@ -376,6 +420,10 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 		ok = ok and error >= 0.0 and error <= EPS and overflow == 0
 	if tool == Tool.TRENCH:
 		ok = ok and b._brush_kind == brush and c.brush_active()
+	if edits and not ok:
+		print("PROBE follow input ", label, " ground=", c._test_ground,
+				" start=", start, " cursor=", b._cursor, " published=", b._published, " offset=", offset,
+				" walking=", b._walking, " dirty=", b._dirty, " edge_wait=", b._detail != null and b._detail.waiting)
 	move_costs.sort()
 	var p95 := -1
 	var move_peak := -1
@@ -400,37 +448,43 @@ func probe():
 	var monitor = bp._diagnostics
 	if monitor == null:
 		return "Range timings unavailable"
-
 	var tree := get_tree()
-	var camera: Camera3D = g.camera
 	var paused := tree.paused
-	var mode := camera.process_mode
-	var origin := camera.global_transform
 	var original: int = c._brush_kind
 	tree.paused = true
-	camera.process_mode = Node.PROCESS_MODE_DISABLED
 	print("PROBE follow fade=", c._bf_range_fade, " edits=", FOLLOW_EDITS, " step_m=", STEP_M, " stamp/line=3/0 first=frames/us stop=frames/total_us/settled_us missing=-1")
 	var failed := PackedStringArray()
 	var tools := [Tool.HMG, Tool.TOWER, Tool.RADAR, Tool.TANKPIT, Tool.BUNKER_FORT,
 			Tool.MINE, Tool.CWALL, Tool.WIRE, Tool.TANKTRAP, Tool.HESCO]
 	if FOLLOW_EDITS:
-		tools = [Tool.TANKPIT, Tool.BUNKER_FORT, Tool.MINE, Tool.HMG, Tool.RADAR, Tool.WIRE]
+		tools = [Tool.TANKPIT, Tool.BUNKER_FORT, Tool.MINE, Tool.CWALL, Tool.HMG, Tool.RADAR, Tool.WIRE]
 	for tool in tools:
 		if tool == Tool.TOWER and not c.tool_available(Tool.TOWER):
 			print("PROBE follow TOWER SKIP tool_available=false (unavailable in this match)")
 			continue
-		if not await follow_case(c, b, monitor, camera, origin, tool, -1):
+		if not await follow_case(c, b, monitor, tool, -1):
 			failed.append(Tool.find_key(tool))
 	for brush in [STAMP, LINE]:
-		if not await follow_case(c, b, monitor, camera, origin, Tool.TRENCH, brush):
+		if not await follow_case(c, b, monitor, Tool.TRENCH, brush):
 			failed.append("STAMP" if brush == STAMP else "TRENCH_LINE")
-
+	if FOLLOW_EDITS:
+		for empty: bool in [true, false]:
+			if not empty:
+				c.build_mode = false
+				b.tick(0.0)
+				var pts := PackedVector2Array()
+				for x in range(-55, 56, 2):
+					pts.append(Vector2(FOLLOW_GROUND.x + x, FOLLOW_GROUND.z + sin(x * 0.09) * 8.0))
+				g.trench.dig_stroke_now(g.trench.plan_stroke(pts, LINE, Vector2.DOWN, c.team))
+				print("PROBE trench fixture at=", FOLLOW_GROUND, " tiles=", g.trench.runs._f.size())
+			for brush in [FrontWorks.Kind.DUGOUT, FrontWorks.Kind.POST]:
+				if not await follow_case(c, b, monitor, Tool.TRENCH, brush, empty):
+					failed.append(str(FrontWorks.Kind.find_key(brush)) + (" empty" if empty else ""))
 	await wait_frames(1)
 	c.build_mode = false
 	b.tick(0.0)
 	c._brush_kind = original
-	camera.global_transform = origin
-	camera.process_mode = mode
+	c._test_ground = Vector3.INF
 	tree.paused = paused
 	bp._api.set_setting("diagnostics", false)
 	return "" if failed.is_empty() else "Follow coverage failed: " + ", ".join(failed)

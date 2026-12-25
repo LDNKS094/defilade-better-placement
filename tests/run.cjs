@@ -73,6 +73,15 @@ function main(args) {
   });
   copy(path.join(game, 'mods/DefiladeSE'), 'mods/DefiladeSE');
   copy(path.join(__dirname,'../better_placement'), 'mods/better_placement');
+  if (probe === 'follow.gd') {
+    const command = local('mods/better_placement/placement/command.gd');
+    fs.appendFileSync(command, [
+      '', 'var _test_ground := Vector3.INF', '',
+      'func _ground_under_mouse() -> Vector3:',
+      '\treturn _test_ground if _test_ground.is_finite() else super._ground_under_mouse()',
+      ''
+    ].join('\n'));
+  }
   const profile = local('Godot/app_userdata/Defilade');
   fs.mkdirSync(profile,{recursive:true});
   if (fourWay) write(path.join(profile, 'test-four-way'), '1');
