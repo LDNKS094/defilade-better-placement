@@ -3,6 +3,7 @@ extends RefCounted
 const Tool = CommandLayer.Tool
 var _batch
 var _large
+var _outpost_ring_at := Vector3.INF
 
 # Quick tools publish a complete disc. Only queue uncached cells, once each.
 var _pending := PackedInt32Array()
@@ -144,4 +145,20 @@ func outpost_clear(c: CommandLayer, cache, at: Vector3) -> bool:
 	if ui.picked() == null and Outpost.ruin_at(c.game, at, c.team) == null:
 		if not cache.reachable(p) or OutpostLink.pit_blocked(c.game, p):
 			return false
-	return ui.why(p) in ["", "NOT ENOUGH SUPPLY"]
+		_outpost_ring_at = p
+	var clear: bool = ui.why(p) in ["", "NOT ENOUGH SUPPLY"]
+	_outpost_ring_at = Vector3.INF
+	return clear
+
+func outpost_needs_ring(game: Node, at: Vector3) -> bool:
+	if at != _outpost_ring_at or (Terraces.on and Terraces.cur != null):
+		return true
+	var trench: TrenchNet = game.trench
+	const REACH := OutpostPlan.PIT_MAX + 0.01
+	if (trench.runs != null and trench.runs.tile_d(at, REACH) < INF) or trench.blocked_at(at, REACH):
+		return true
+	# blocked_at only looks for a building at its centre, regardless of radius.
+	for p: Vector2 in game.supply._ring_points(at, OutpostPlan.PIT_MAX - 0.6):
+		if game.arena.building_at(Vector3(p.x, 0, p.y)) != null:
+			return true
+	return false

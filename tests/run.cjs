@@ -42,6 +42,7 @@ function main(args) {
   const probe = save ? 'save.gd' : args.includes('--angles') ? 'angles.gd'
     : args.includes('--native-edge') ? 'native_edge.gd'
     : args.includes('--background') ? 'background.gd'
+    : args.includes('--outpost') ? 'outpost.gd'
     : args.includes('--diagnostics') ? 'diagnostics.gd'
     : args.includes('--slopes') ? 'slopes.gd'
     : args.includes('--rocks') ? 'rocks.gd'

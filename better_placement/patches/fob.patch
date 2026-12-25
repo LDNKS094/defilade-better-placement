@@ -19,6 +19,12 @@
 @match f.traffic_rect().grow(1.0).intersects(foot)
 @replace (f.call("_bf_spacing",foot,1.0) if f.has_method("_bf_spacing") else $original)
 
+@id outpost_range_ring
+@target SupplyNet.outpost_error
+@match game.trench != null and in_ruin == null
+@expect 1
+@replace $original and (not game.has_meta("bp_range_outpost") or game.get_meta("bp_range_outpost").outpost_needs_ring(game,at))
+
 # Only the synchronous background range query supplies a feasibility plan.
 @id house_range
 @target FobHouse.placement_error

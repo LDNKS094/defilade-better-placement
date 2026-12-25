@@ -26,6 +26,7 @@ var _fob_terrain := {}
 var _facilities := {}
 var _posts := {}
 var _has_ruin := false
+var _failed_search := Vector3.INF
 var _obstacles: int
 var stake_free: bool
 var at_cap: bool
@@ -220,6 +221,9 @@ func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]
 				regions.append(Rect2(before.bases[id][0], Vector2.ZERO).grow(after.spacing))
 	for rect: Rect2 in before.boxes:
 		regions.append(rect.grow(reach))
+	var at: Vector3 = before.failed_search
+	if at.is_finite() and at != after.failed_search:
+		regions.append(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(0.06))
 
 # Arena retains dead boxes. Both removal and reshape increment shape_changes.
 func obstacle_key(arena: Arena) -> int:
@@ -339,13 +343,23 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 		_collect_links(c)
 
 func picked_id(c: CommandLayer) -> int:
-	var picked = c.op_place().picked()
+	if c._op_place == null:
+		return 0
+	var picked = c._op_place.picked()
 	return picked.get_instance_id() if picked != null else 0
 
 func _collect_links(c: CommandLayer) -> void:
 	var g = c.game
 	var net = g.supply
-	selected = picked_id(c)
+	var ui = c._op_place if g.command != null else null
+	selected = picked_id(c) if ui != null else 0
+	_failed_search = Vector3.INF
+	if selected == 0 and not _has_ruin and ui != null:
+		var search = ui.search
+		if search != null and search.done and not search.ok:
+			var at: Vector3 = search.at
+			if ui._is_for(at, ui.facing_at(at), ui.base_for(at)):
+				_failed_search = at
 	links = {}
 	var force := _force
 	for group in [net.fobs, net.posts]:
@@ -388,9 +402,8 @@ func key(tool: int) -> int:
 	var stamp := hash([_pending, _world if auto_link else geometry, obstacles, pits, works, lines])
 	var reach := _reach
 	if auto_link:
-		# A changed obstacle can affect the route all the way back to the parent.
-		var entrance := maxf(OutpostPlan.REACH, maxf(Fob.door_off(true), Fob.door_off(false)))
-		reach = OutpostLink.MAX_M + entrance + OutpostLink.WINDOW + OutpostLink.CELL + Outpost.RUIN_SNAP
+		stamp = hash([stamp, _failed_search])
+		reach = OutpostPlan.PIT_MAX + 1.4
 	elif tool == Tool.BUNKER_FORT:
 		reach = FobBunker.REACH + 0.4 + maxf(TrenchNet.CELL, SupplyNet.ROAD_CLEAR)
 	elif tool == Tool.FOB:
@@ -400,14 +413,18 @@ func key(tool: int) -> int:
 		reach = maxf(pad + SupplyNet.ROAD_CLEAR, Facility.exit_lane(Vector3.ZERO).end.length() + 3.0)
 	var spacing := maxf(_spacing, reach * 2) if tool == Tool.FOB else reach * 2
 	if auto_link:
-		spacing = reach
+		var entrance := maxf(OutpostPlan.REACH, maxf(Fob.door_off(true), Fob.door_off(false)))
+		spacing = OutpostLink.MAX_M + entrance + OutpostLink.WINDOW + OutpostLink.CELL + Outpost.RUIN_SNAP
 	elif CommandLayer.TOOL_FACILITY[tool] >= 0:
 		spacing = maxf(spacing, Facility.NEAR_BASE + 1.0)
 	# SupplyNet tests dug runs against the FOB footprint, not the entrance lane.
 	# Keep the same sampling margin as the worker's trench regions.
 	var dug_reach := Fob.foot_half(_main) + SupplyNet.RUN_STEP if tool == Tool.FOB else reach
+	if auto_link:
+		dug_reach = reach + SupplyNet.RUN_STEP
 	_pending.append({
 		"dug_reach": dug_reach,
+		"failed_search": _failed_search if auto_link else Vector3.INF,
 		"road_blocks": _road_blocks if tool == Tool.FOB else {},
 		"terrain": _fob_terrain if tool == Tool.FOB else _terrain, "dug": _dug, "bases": _bases, "boxes": {},
 		"spacing": spacing, "reach": reach, "pits": pits, "works": works, "lines": lines,

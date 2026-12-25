@@ -641,9 +641,13 @@ func _sample_step(paused: bool) -> bool:
 	command._bf_sampling = self
 	if _tool == Tool.FACTORY:
 		game.set_meta("bp_facility_turn", _angles)
+	elif _tool == Tool.OUTPOST:
+		game.set_meta("bp_range_outpost", _sampling)
 	var worked := super.idle_step(paused)
 	if _tool == Tool.FACTORY:
 		game.remove_meta("bp_facility_turn")
+	elif _tool == Tool.OUTPOST:
+		game.remove_meta("bp_range_outpost")
 	command._bf_sampling = null
 	return worked
 
