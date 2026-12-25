@@ -206,7 +206,7 @@ func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]
 	if not is_same(before.dug, after.dug):
 		for key in before.dug:
 			if not after.dug.has(key):
-				regions.append(before.dug[key].grow(reach))
+				regions.append(before.dug[key].grow(after.dug_reach))
 	if not is_same(before.terrain, after.terrain):
 		for rect: Rect2 in before.terrain:
 			if before.terrain[rect] != after.terrain.get(rect):
@@ -400,7 +400,11 @@ func key(tool: int) -> int:
 		spacing = reach
 	elif CommandLayer.TOOL_FACILITY[tool] >= 0:
 		spacing = maxf(spacing, Facility.NEAR_BASE + 1.0)
+	# SupplyNet tests dug runs against the FOB footprint, not the entrance lane.
+	# Keep the same sampling margin as the worker's trench regions.
+	var dug_reach := Fob.foot_half(_main) + SupplyNet.RUN_STEP if tool == Tool.FOB else reach
 	_pending.append({
+		"dug_reach": dug_reach,
 		"road_blocks": _road_blocks if tool == Tool.FOB else {},
 		"terrain": _fob_terrain if tool == Tool.FOB else _terrain, "dug": _dug, "bases": _bases, "boxes": {},
 		"spacing": spacing, "reach": reach, "pits": pits, "works": works, "lines": lines,
@@ -436,7 +440,7 @@ func changes(slot: Vector2i) -> Array[Rect2]:
 				regions.append(Rect2(Vector2(pos.x, pos.z), Vector2.ZERO).grow(OutpostLink.ENEMY_M + Outpost.RUIN_SNAP))
 	for bounds in hills:
 		regions.append(bounds)
-	if slot.x == Tool.OUTPOST and regions.size() > 1:
+	if slot.x in [Tool.OUTPOST, Tool.FOB] and regions.size() > 1:
 		# Adjacent trench cells often cover almost the same search window.
 		var compact: Array[Rect2] = []
 		for rect in regions:

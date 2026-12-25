@@ -114,9 +114,28 @@ func probe():
 	var plans: Dictionary = b._ranges.house_plans[c.team]
 	var site = FobHouse.site_of(g, cells[open])
 	var count := plans.size()
-	var dirty: Array[Rect2] = [Rect2(site.rect.get_center(), Vector2.ONE)]
+	# Dig along a wall. The new footprint must invalidate the whole house plan.
+	var slot := Vector2i(FOB, c.team)
+	b._ranges.capture(c, FOB)
+	b._ranges.key(FOB)
+	b._ranges.changes(slot)
+	var wing := FobHouse.main_wing(site)
+	var at := wing.get_center() + Vector2(wing.size.x * 0.5 + 1.0, 0)
+	var path := PackedVector2Array([at - Vector2(0, 2), at + Vector2(0, 2)])
+	c.trench.dig_stroke_now(c.trench.plan_stroke(path, 0, Vector2.RIGHT, c.team))
+	b._ranges.capture(c, FOB)
+	b._ranges.key(FOB)
+	var dirty = b._ranges.changes(slot)
+	if dirty.is_empty() or dirty[0].size.x >= 2.0 * (Fob.door_off(b._ranges._main) + SupplyNet.BASE_CLEAR):
+		return "Dug span invalidated a full FOB entrance zone"
 	b._ranges.invalidate_houses(c.team, dirty)
 	if plans.has(site) or not dirty.has(site.rect) or plans.is_empty() or plans.size() >= count:
 		return "House invalidation lost locality"
+	var replanned = c._bf_placement._house_range.new()
+	var answer = replanned.sample(b, open, true)
+	while answer == 0:
+		answer = replanned.sample(b, open, true)
+	if (answer == 2) != c.ground_error(FOB, cells[open], c.team).is_empty():
+		return "House exit differs after digging"
 	print("PROBE house cells ", cells.size(), " native searches ", FobHouse.hatch_searches - before)
 	return ""
