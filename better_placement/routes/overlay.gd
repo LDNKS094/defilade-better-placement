@@ -4,6 +4,7 @@ const CURRENT_INK := Color(0.42, 0.92, 0.52, 0.90)
 const PREVIEW_INK := Color(0.98, 0.81, 0.36, 0.98)
 const OLD_INK := Color(0.42, 0.92, 0.52, 0.48)
 const FAINT_INK := Color(0.42, 0.78, 0.50, 0.28)
+const TARGET_INK := Color(0.61, 0.88, 0.99, 0.94)
 const ROAD_LIFT := 0.4
 
 var readout
@@ -12,18 +13,25 @@ var _current: Dictionary
 var _candidate: Dictionary
 var _dragging := false
 var _cursor := Vector2.ZERO
+var _choosing := false
+var _targets: Array[Dictionary] = []
+var _hovered := {}
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	focus_mode = Control.FOCUS_NONE
 	hide()
 
-func present(f: Fob, current: Dictionary, candidate: Dictionary, dragging: bool, cursor: Vector2) -> void:
+func present(f: Fob, current: Dictionary, candidate: Dictionary, dragging: bool, cursor: Vector2,
+		choosing: bool = false, targets: Array[Dictionary] = [], hovered: Dictionary = {}) -> void:
 	_fob = f
 	_current = current
 	_candidate = candidate
 	_dragging = dragging
 	_cursor = cursor
+	_choosing = choosing
+	_targets = targets
+	_hovered = hovered
 	show()
 	queue_redraw()
 
@@ -45,10 +53,11 @@ func _draw() -> void:
 	var current := {}
 	var preview := {}
 	var selected := _own_link(net, _fob, team)
+	var previewing := _dragging or not _hovered.is_empty()
 	if not selected.is_empty():
 		_add_editable(current, _current)
-		if _dragging:
-			_add_editable(preview, _candidate)
+	if previewing:
+		_add_editable(preview, _candidate)
 
 	# Read each FOB's direct link once. Native spur tails copy full roads and
 	# may start with a shortened copy ending at the original road endpoint.
@@ -61,20 +70,52 @@ func _draw() -> void:
 
 	var ground := {}
 	_draw_roads(net, cam, near_plane, ground, faint, FAINT_INK, 1.5, false, current, preview)
-	if not selected.is_empty():
-		var ink := OLD_INK if _dragging else CURRENT_INK
-		_draw_roads(net, cam, near_plane, ground, current, ink, 2.5, not _dragging, preview)
-		_draw_roads(net, cam, near_plane, ground, preview, PREVIEW_INK, 2.5, true)
-		var preview_points: PackedVector2Array = _candidate.get("points", PackedVector2Array()) if _dragging \
-			else PackedVector2Array()
-		var current_points: PackedVector2Array = _current.get("points", PackedVector2Array())
-		for point in current_points:
-			if not preview_points.has(point):
-				_draw_point(cam, near_plane, _on_ground(net, ground, point), ink)
-		for point in preview_points:
-			_draw_point(cam, near_plane, _on_ground(net, ground, point), PREVIEW_INK)
-		if _dragging and is_instance_valid(readout):
-			readout.draw(self, net, _fob, _candidate, _cursor)
+	var ink := OLD_INK if previewing else CURRENT_INK
+	_draw_roads(net, cam, near_plane, ground, current, ink, 2.5, not previewing, preview)
+	_draw_roads(net, cam, near_plane, ground, preview, PREVIEW_INK, 2.5, true)
+	var preview_points: PackedVector2Array = _candidate.get("points", PackedVector2Array())
+	var current_points: PackedVector2Array = _current.get("points", PackedVector2Array())
+	for point in current_points:
+		if not preview_points.has(point):
+			_draw_point(cam, near_plane, _on_ground(net, ground, point), ink)
+	for point in preview_points:
+		_draw_point(cam, near_plane, _on_ground(net, ground, point), PREVIEW_INK)
+	if _choosing:
+		_draw_upstream(cam)
+	if previewing and is_instance_valid(readout):
+		readout.draw(self, net, _fob, _candidate, _cursor)
+
+func _draw_upstream(cam: Camera3D) -> void:
+	var from := _fob.global_position + Vector3.UP * ROAD_LIFT
+	if not cam.is_position_behind(from):
+		var start := cam.unproject_position(from)
+		var finish := _cursor if _hovered.is_empty() else cam.unproject_position(_hovered.at)
+		var span := finish - start
+		var bend := minf(span.length() * 0.22, 85.0)
+		var arc := PackedVector2Array()
+		for i in range(25):
+			var t := float(i) / 24.0
+			arc.append(start.lerp(finish, t) + Vector2.UP * (4.0 * t * (1.0 - t) * bend))
+		var ink := TARGET_INK if _hovered.is_empty() else PREVIEW_INK
+		if not start.is_equal_approx(finish):
+			draw_polyline(arc, ink, 2.0, true)
+
+	for target in _targets:
+		if cam.is_position_behind(target.at):
+			continue
+		var at := cam.unproject_position(target.at)
+		var hovered := target == _hovered
+		var ink := PREVIEW_INK if hovered else TARGET_INK
+		var radius := 9.0 if hovered else 7.0
+		var fill := Color(0.07, 0.13, 0.10, 0.92)
+		if target.to == null:
+			draw_circle(at, radius, fill, true, -1.0, true)
+			draw_circle(at, radius, ink, false, 2.0, true)
+		else:
+			var outline := _diamond(at, radius)
+			draw_colored_polygon(outline.slice(0, 4), fill)
+			draw_polyline(outline, ink, 2.0, true)
+		draw_circle(at, 2.0, ink, true, -1.0, true)
 
 func _own_fob(f: Fob, team: int) -> bool:
 	return is_instance_valid(f) and f.is_inside_tree() and f.team == team and f.built and f.hp > 0

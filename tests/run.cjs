@@ -45,6 +45,7 @@ function main(args) {
     : args.includes('--outpost') ? 'outpost.gd'
     : args.includes('--crossings') ? 'crossings.gd'
     : args.includes('--inflight') ? 'inflight.gd'
+    : args.includes('--upstream') ? 'upstream.gd'
     : args.includes('--routes') ? 'routes.gd'
     : args.includes('--merge') ? 'merge.gd'
     : args.includes('--follow') ? 'follow.gd'
@@ -90,7 +91,7 @@ function main(args) {
   }
   const profile = local('Godot/app_userdata/Defilade');
   fs.mkdirSync(profile,{recursive:true});
-  if (probe === 'routes.gd' || inflight) {
+  if (['routes.gd', 'upstream.gd'].includes(probe) || inflight) {
     write(path.join(profile, 'display.cfg'), '[reports]\nguide_seen=true\n');
     write(path.join(profile, 'help.cfg'), '[help]\nsupply_seen=true\n');
   }

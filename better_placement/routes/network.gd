@@ -20,19 +20,95 @@ func current(f: Fob) -> Dictionary:
 			"path": path, "editable_count": maxi(0, _editable_count(link, roads, edit))}
 
 
+func targets(f: Fob) -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	var net := _network(f)
+	if net == null:
+		return result
+	var gate := _gate_at(net, f)
+	if not gate.is_finite():
+		return result
+	result.append({"at": gate, "to": null})
+	for to: Fob in net.fobs:
+		if not is_instance_valid(to):
+			continue
+		var at := _target_at(net, f, to)
+		if at.is_finite():
+			result.append({"at": at, "to": to})
+	return result
+
+
+func preview_upstream(f: Fob, to: Fob) -> Dictionary:
+	var net := _network(f)
+	if net == null:
+		return {}
+	var at := _target_at(net, f, to)
+	if not at.is_finite():
+		return {}
+	var link: Dictionary = net.links.get(f.get_instance_id(), {})
+	var edit := _edit(f, link)
+	var points: PackedVector2Array = edit.get("points", PackedVector2Array())
+	return _preview(net, f, link, edit, points, {"at": at, "to": to})
+
+
+func is_manual(f: Fob) -> bool:
+	var net := _network(f)
+	if net == null:
+		return false
+	var link: Dictionary = net.links.get(f.get_instance_id(), {})
+	return bool(_edit(f, link).get("manual", false))
+
+
+func restore_auto(f: Fob) -> bool:
+	var net := _network(f)
+	if net == null or Net.puppet() or f.team < 0 or f.team >= net.gates.size():
+		return false
+	var id := f.get_instance_id()
+	var link: Dictionary = net.links.get(id, {})
+	if not bool(_edit(f, link).get("manual", false)):
+		return false
+
+	# The native grid search selects from live FOBs, including downstream ones.
+	var excluded: Array[int] = []
+	for to: Fob in net.fobs:
+		if (is_instance_valid(to) and to != f and to.team == f.team and net.is_live(to)
+				and not _target_at(net, f, to).is_finite()):
+			excluded.append(to.get_instance_id())
+	for other_id in excluded:
+		net._live.erase(other_id)
+	var door := f.delivery_point() - f.global_position
+	var restored := net._relink_base(f)
+	if restored:
+		_edits.erase(id)
+		net._road_owed.erase(id)
+		net._haul_len.clear()
+		net._rebake_roads()
+		net._rg_built = false
+	elif f.house == null and f.delivery_point() - f.global_position != door:
+		f.set_door(door)
+	net._recompute_live()
+	return restored
+
+
 func preview(f: Fob, points: PackedVector2Array) -> Dictionary:
 	var net := _network(f)
 	if net == null:
 		return {}
-	var id := f.get_instance_id()
-	var link: Dictionary = net.links.get(id, {})
-	var edit := _edit(f, link)
-	var route := _prepare(net, f, link, edit, points)
+	var link: Dictionary = net.links.get(f.get_instance_id(), {})
+	return _preview(net, f, link, _edit(f, link), points)
+
+
+func _preview(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
+		points: PackedVector2Array, target: Dictionary = {}) -> Dictionary:
+	var route := _prepare(net, f, link, edit, points, target)
 	if route.is_empty():
 		return {}
 	var source := _link_ref(link)
 	source["network"] = get_instance_id()
-	source["fob"] = id
+	source["fob"] = f.get_instance_id()
+	source["manual"] = bool(edit.get("manual", false))
+	if not target.is_empty():
+		source["upstream"] = target.to
 	source["wet"] = bool(link.get("wet", false))
 	source["points"] = edit.get("points", PackedVector2Array())
 	# Native shared tail segments are read-only to consumers of the preview.
@@ -55,19 +131,33 @@ func apply(f: Fob, candidate: Dictionary) -> bool:
 	if not source is Dictionary or source.get("network") != get_instance_id() or source.get("fob") != id:
 		return false
 	if (not _same_link(link, source) or bool(link.get("wet", false)) != source.get("wet")
-			or edit.get("points", PackedVector2Array()) != source.get("points")):
+			or edit.get("points", PackedVector2Array()) != source.get("points")
+			or bool(edit.get("manual", false)) != source.get("manual")):
 		return false
 	if not candidate.get("points") is PackedVector2Array or not candidate.get("roads") is Array:
 		return false
 	var points: PackedVector2Array = candidate.points
-	var route := _prepare(net, f, link, edit, points)
+	var target: Dictionary = {}
+	if source.has("upstream"):
+		var to = source.upstream
+		if (typeof(to) != TYPE_NIL and (typeof(to) != TYPE_OBJECT
+				or not is_instance_valid(to) or not to is Fob)) or points != source.points:
+			return false
+		var at := _target_at(net, f, to)
+		if not at.is_finite():
+			return false
+		target = {"at": at, "to": to}
+
+	var route := _prepare(net, f, link, edit, points, target)
 	if (route.is_empty() or candidate.get("path") != route.path
 			or candidate.get("editable_count") != route.editable_count
 			or not _same_roads(candidate.roads, route.roads)):
 		return false
 
-	if not _same_roads(link.roads, route.roads) or bool(link.get("wet", false)):
-		var updated := link.duplicate()
+	var old_roads: Array = link.get("roads", [])
+	if (not target.is_empty() or not _same_roads(old_roads, route.roads)
+			or bool(link.get("wet", false))):
+		var updated := link.duplicate() if target.is_empty() else {"to": target.to}
 		updated["roads"] = route.roads
 		updated["cross"] = net._crossings_of(route.roads)
 		updated["wet"] = false
@@ -80,19 +170,26 @@ func apply(f: Fob, candidate: Dictionary) -> bool:
 			var keep := Fob.PAD * 0.5 + 2.0
 			net._grade(route.fresh, [
 				{"at": _xz(f.global_position), "r": keep},
-				{"at": route.end, "r": SupplyNet.ROAD_W if link.has("spur") else keep},
+				{"at": route.end, "r": SupplyNet.ROAD_W if updated.has("spur") else keep},
 			])
 		net._rebake_roads()
 		net._rg_built = false
 
-	if points.is_empty():
+	var manual := not target.is_empty() or bool(edit.get("manual", false))
+	if points.is_empty() and not manual:
 		_edits.erase(id)
 	else:
+		var original: Array = []
+		if points.is_empty():
+			original = _copy_roads(route.roads)
+		elif target.is_empty():
+			original = _copy_roads(old_roads) if edit.is_empty() else edit.original
 		_edits[id] = {
-			"original": _copy_roads(link.roads) if edit.is_empty() else edit.original,
+			"original": original,
 			"applied": _link_ref(net.links[id]),
 			"points": points.duplicate(),
 			"tail": route.tail,
+			"manual": manual,
 		}
 	return true
 
@@ -118,21 +215,54 @@ func _edit(f: Fob, link: Dictionary) -> Dictionary:
 	return {}
 
 
+func _gate_at(net: SupplyNet, f: Fob) -> Vector3:
+	if f.team < 0 or f.team >= net.gates.size():
+		return Vector3.INF
+	return net.gates[f.team]
+
+
+func _target_at(net: SupplyNet, f: Fob, to: Fob) -> Vector3:
+	var gate := _gate_at(net, f)
+	if not gate.is_finite() or typeof(to) == TYPE_NIL:
+		return gate
+	if (not is_instance_valid(to) or to == f or to.team != f.team
+			or not to.built or to.hp <= 0 or not net.is_live(to)):
+		return Vector3.INF
+
+	var seen: Dictionary = {f.get_instance_id(): true}
+	var walk = to
+	while typeof(walk) != TYPE_NIL:
+		if not is_instance_valid(walk):
+			return Vector3.INF
+		var id: int = walk.get_instance_id()
+		if seen.has(id):
+			return Vector3.INF
+		seen[id] = true
+		var link: Dictionary = net.links.get(id, {})
+		if link.is_empty():
+			return Vector3.INF
+		walk = link.get("to")
+	return to.delivery_point()
+
+
 func _prepare(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
-		points: PackedVector2Array) -> Dictionary:
+		points: PackedVector2Array, target: Dictionary = {}) -> Dictionary:
 	var roads: Array = link.get("roads", [])
-	if roads.is_empty():
-		return {}
 	var start := _xz(f.delivery_point())
-	var finish: Vector2 = link.get("spur", roads.back().b)
-	if not start.is_finite() or not finish.is_finite():
-		return {}
-	var count := _editable_count(link, roads, edit)
-	if count < 0:
-		return {}
+	var finish: Vector2
 	var tail: Array = []
-	if count < roads.size():
-		tail = edit.tail if edit.has("tail") else roads.slice(count)
+	if target.is_empty():
+		if roads.is_empty():
+			return {}
+		finish = link.get("spur", roads.back().b)
+		var count := _editable_count(link, roads, edit)
+		if count < 0:
+			return {}
+		if count < roads.size():
+			tail = edit.tail if edit.has("tail") else roads.slice(count)
+	else:
+		finish = _xz(target.at)
+		link = {"to": target.to}
 
 	# Query with finite coordinates so the rotation extension leaves door caches alone.
 	var half: float = net.game.arena.half
@@ -145,7 +275,7 @@ func _prepare(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
 		if not _inside(point, half) or SupplyNet._in_any(point, all_obstacles):
 			return {}
 
-	if points.is_empty():
+	if points.is_empty() and target.is_empty():
 		var original: Array = edit.get("original", roads)
 		var previous := original.slice(0, original.size() - tail.size())
 		if _clear_branch(net, previous, start, finish, obstacles, half):

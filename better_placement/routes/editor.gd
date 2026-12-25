@@ -1,5 +1,6 @@
 extends RefCounted
 
+const TARGET_RADIUS := 14.0
 const POINT_RADIUS := 10.0
 const ROAD_RADIUS := 8.0
 const DRAG_THRESHOLD := 4.0
@@ -7,6 +8,7 @@ const ROAD_LIFT := 0.4
 
 var command: CommandLayer
 var overlay: Control
+var menu
 var _network
 var _fob: Fob
 var _route_state := []
@@ -19,6 +21,10 @@ var _dragging := false
 var _press := Vector2.ZERO
 var _offset := Vector2.ZERO
 var _last_target := Vector2.INF
+var _choosing_upstream := false
+var _targets: Array[Dictionary] = []
+var _hovered := {}
+var _hover_route_state := []
 
 func _init(layer: CommandLayer, network, view: Control) -> void:
 	command = layer
@@ -27,19 +33,45 @@ func _init(layer: CommandLayer, network, view: Control) -> void:
 
 func update() -> void:
 	_sync_selection()
-	if not is_instance_valid(_fob):
+	var has_fob := is_instance_valid(_fob)
+	if menu != null:
+		var manual: bool = has_fob and _network.is_manual(_fob)
+		menu.sync(command, _fob, self, manual)
+	if not has_fob:
 		overlay.hide()
 		return
 	var cursor := command.pointer()
-	if _drag_index >= 0:
+	if _choosing_upstream:
+		_targets = _network.targets(_fob)
+		_update_upstream(cursor)
+	elif _drag_index >= 0:
 		_update_candidate(cursor)
-	overlay.call(&"present", _fob, _current, _candidate, _dragging, cursor)
+	overlay.call(&"present", _fob, _current, _candidate, _dragging, cursor,
+		_choosing_upstream, _targets, _hovered)
+
+func choose_upstream() -> void:
+	_sync_selection()
+	if is_instance_valid(_fob):
+		cancel()
+		_choosing_upstream = true
+
+func restore_auto() -> bool:
+	_sync_selection()
+	cancel()
+	if not is_instance_valid(_fob) or not _network.restore_auto(_fob):
+		return false
+	_refresh_route()
+	return true
 
 func cancel() -> bool:
-	if _drag_index < 0:
+	if _drag_index < 0 and not _choosing_upstream:
 		return false
 	_drag_index = -1
 	_dragging = false
+	_choosing_upstream = false
+	_targets = []
+	_hovered = {}
+	_hover_route_state = []
 	_candidate = {}
 	return true
 
@@ -55,9 +87,16 @@ func take_unhandled(event: InputEvent) -> bool:
 		return false
 	if event.button_index not in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
 		return false
+	_sync_selection()
+	if _choosing_upstream and event.button_index == MOUSE_BUTTON_LEFT:
+		_capture(event.button_index)
+		_targets = _network.targets(_fob)
+		var target := _upstream_at(event.position)
+		if not target.is_empty() and _apply(_network.preview_upstream(_fob, target.to)):
+			cancel()
+		return true
 	if event.alt_pressed or event.ctrl_pressed or event.meta_pressed or event.shift_pressed:
 		return false
-	_sync_selection()
 	if _current.is_empty():
 		return false
 	var camera := command.get_viewport().get_camera_3d()
@@ -120,7 +159,7 @@ func take_captured(event: InputEvent) -> bool:
 		if _drag_index >= 0:
 			_update_candidate(event.position)
 			_apply(_candidate)
-		cancel()
+			cancel()
 	return true
 
 func _capture(button: int) -> void:
@@ -135,7 +174,7 @@ func _sync_selection() -> void:
 		_current = {}
 		return
 	var state := _read_route_state(selected)
-	if not is_instance_valid(_fob) or selected != _fob or not _same_route(state):
+	if not is_instance_valid(_fob) or selected != _fob or not _same_route(state, _route_state):
 		cancel()
 		_fob = selected
 		_route_state = state
@@ -179,13 +218,43 @@ func _read_route_state(f: Fob) -> Array:
 		f = upstream as Fob
 	return state
 
-func _same_route(state: Array) -> bool:
-	if state.size() != _route_state.size():
+func _same_route(state: Array, previous: Array) -> bool:
+	if state.size() != previous.size():
 		return false
 	for i in state.size():
-		if not is_same(state[i], _route_state[i]):
+		if not is_same(state[i], previous[i]):
 			return false
 	return true
+
+func _upstream_at(cursor: Vector2) -> Dictionary:
+	var camera := command.get_viewport().get_camera_3d()
+	var nearest := {}
+	if not is_instance_valid(camera):
+		return nearest
+	var best := TARGET_RADIUS * TARGET_RADIUS
+	for target in _targets:
+		var at: Vector3 = target.at
+		if camera.is_position_behind(at):
+			continue
+		var distance := camera.unproject_position(at).distance_squared_to(cursor)
+		if distance < best:
+			nearest = target
+			best = distance
+	return nearest
+
+func _update_upstream(cursor: Vector2) -> void:
+	var target := _upstream_at(cursor)
+	if target.is_empty():
+		_hovered = {}
+		_hover_route_state = []
+		_candidate = {}
+		return
+	var route := _read_route_state(target.to)
+	if target == _hovered and _same_route(route, _hover_route_state):
+		return
+	_hovered = target
+	_hover_route_state = route
+	_candidate = _network.preview_upstream(_fob, target.to)
 
 func _ground() -> Vector2:
 	var ground: Vector3 = command._ground_under_mouse()
@@ -278,7 +347,12 @@ func _update_candidate(cursor: Vector2) -> void:
 		points[_drag_index] = target
 	_candidate = _network.preview(_fob, points)
 
-func _apply(candidate: Dictionary) -> void:
-	if not candidate.is_empty() and _network.apply(_fob, candidate):
-		_route_state = _read_route_state(_fob)
-		_current = _network.current(_fob)
+func _apply(candidate: Dictionary) -> bool:
+	if candidate.is_empty() or not _network.apply(_fob, candidate):
+		return false
+	_refresh_route()
+	return true
+
+func _refresh_route() -> void:
+	_route_state = _read_route_state(_fob)
+	_current = _network.current(_fob)

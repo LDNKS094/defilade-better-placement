@@ -428,10 +428,13 @@ func _sync_route_editor() -> void:
 	marks.get_parent().add_child(overlay)
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_route_editor = _api.load_script("routes/editor.gd").new(command, _route_network, overlay)
+	_route_editor.menu = _api.load_script("routes/menu.gd").new()
 
 func _clear_route_editor() -> void:
 	if _route_editor == null:
 		return
+	if _route_editor.menu != null and is_instance_valid(_route_editor.command):
+		_route_editor.menu.sync(_route_editor.command, null, _route_editor, false)
 	var overlay = _route_editor.overlay
 	if is_instance_valid(overlay):
 		overlay.hide()
