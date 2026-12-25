@@ -7,6 +7,7 @@ const FOLLOW_EDITS := false
 const MOVE_FRAMES := 8
 const DELTA := 1.0 / 60.0
 const EPS := 0.01
+# Exclusive range scopes on the main thread, including synchronous scheduler review.
 const COSTS := [
 	&"range_tick", &"range_idle", &"range_upload", &"range_cache", &"range_samples",
 	&"invalidation", &"snapshot", &"line_ground", &"line_edge", &"footprints",
@@ -157,18 +158,21 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 		c._brush_kind = brush
 	c.build_mode = true
 	var edits := FOLLOW_EDITS
-	var started := Time.get_ticks_usec()
 	var first := 0
-	var first_us := 0
+	var cold_us := 0
 	var stop := 0
 	var moved := 0
 	var hidden := 0
 	var stop_hidden := 0
 	var overflow := 0
 	var error := -1.0
-	var total_us := 0
-	var peak_us := 0
-	var move_us := 0
+	var peak_us := -1
+	var peak_step := ""
+	var peak_step_us := 0
+	var move_costs := PackedInt64Array()
+	var edit_costs := PackedInt64Array([-1, -1, -1, -1])
+	var settling_us := Vector2i(0, -1)
+	var stopped_us := Vector2i(0, -1)
 	var offset := 0.0
 	var direction := 1.0
 	var start := Vector2.INF
@@ -188,7 +192,6 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 	var scans: Array[Vector3i] = []
 	var native_answers := PackedInt32Array()
 	var answers := PackedInt32Array()
-	var scan_us := 0
 	var poll_frames := ceili(BuildMask.KEY_EVERY / DELTA) + 2 if edits else 0
 	var limits := [72, MOVE_FRAMES, 36]
 	if edits:
@@ -232,16 +235,34 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 				near = null
 				before_edit = b._key
 				observed = false
-			var costs: Dictionary = monitor._costs
+			# Subtract work before this tick, including any detached scan.
+			var tick_costs: Dictionary = monitor._costs
+			var baseline := tick_costs.duplicate()
 			b.tick(DELTA)
 			b.idle_step(true)
+			# The publication callback is connected before this pre_draw wait.
+			# A previous post_draw may already have rotated the bucket.
 			await RenderingServer.frame_pre_draw
-			await RenderingServer.frame_post_draw
+			var draw_costs: Dictionary = monitor._costs
+			var rotated := not is_same(tick_costs, draw_costs)
 			var us := 0
+			var hottest_step := ""
+			var hottest_us := 0
 			for key in COSTS:
-				us += int(costs.get(key, 0))
-			total_us += us
-			peak_us = maxi(peak_us, us)
+				var cost := int(tick_costs.get(key, 0)) - int(baseline.get(key, 0))
+				if rotated:
+					cost += int(draw_costs.get(key, 0))
+				us += cost
+				if cost > hottest_us:
+					hottest_step = String(key)
+					hottest_us = cost
+			await RenderingServer.frame_post_draw
+			if us > peak_us:
+				peak_us = us
+				peak_step = hottest_step
+				peak_step_us = hottest_us
+			if phase == 0 and first == 0:
+				cold_us += us
 
 			var aligned: bool = b._active and b._tool == tool and b._team == c.team and target.is_finite() and b._cursor.distance_to(target) <= EPS
 			var visible: bool = aligned and b._published.is_finite() and b._pass.is_visible_in_tree() and b._fade > 0.0
@@ -257,7 +278,6 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 			pending = pending or (edits and b._dirty)
 			if phase == 0 and visible and first == 0:
 				first = i + 1
-				first_us = Time.get_ticks_usec() - started
 				start = target
 				previous = target
 				direction = -1.0 if start.x > 0.0 else 1.0
@@ -283,7 +303,7 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 				if c._bf_range_fade and b._published.distance_to(target) > b.BUFFER_M:
 					overflow += 1
 			if moving:
-				move_us = maxi(move_us, us)
+				var edit_index := -1
 				if aligned and target.distance_to(previous) > 0.05:
 					moved += 1
 				previous = target
@@ -296,23 +316,29 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 						break
 					if b._key != before_edit:
 						if phase == 1 and far_stage in [1, 3]:
+							edit_index = 0 if far_stage == 1 else 1
 							far_stage += 1
-						elif phase == 3 or near != null:
+						elif not observed and (phase == 3 or near != null):
+							edit_index = 2 if phase == 1 else 3
 							observed = true
-					if observed and offset == 0.0:
-						break
+				if edit_index >= 0:
+					edit_costs[edit_index] = us
+				else:
+					move_costs.append(us)
+				if edits and observed and offset == 0.0:
+					break
 			elif phase > 0:
+				settling_us.x += us
 				if not visible:
 					stop_hidden += 1
 				if deviation <= EPS and target.distance_to(previous) <= EPS and not pending and (not edits or observed):
 					settle = i + 1
+					settling_us.y = us
 					if edits:
-						var scan_started := Time.get_ticks_usec()
 						answers.append(b._asked[witness] if b._cand[witness] != 0 else 0)
 						scans.append(follow_full_scan(b, witness))
 						if tool in [Tool.BUNKER_FORT, Tool.HMG]:
 							native_answers.append(2 if follow_native_clear(b, witness_at) else 1)
-						scan_us += Time.get_ticks_usec() - scan_started
 					break
 		if phase == 0 and (not cold_ready or (edits and witness < 0)):
 			break
@@ -320,7 +346,9 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 			break
 		if phase == 2:
 			stop = settle
+			stopped_us = settling_us
 			settle = 0
+			settling_us = Vector2i(0, -1)
 			if stop == 0 or not edits:
 				break
 	if far_id >= 0:
@@ -340,15 +368,24 @@ func follow_case(c, b, monitor, camera: Camera3D, origin: Transform3D, tool: int
 			ok = ok and scan.x == 0 and scan.y > 0 and scan.z == i + 1
 		if tool in [Tool.BUNKER_FORT, Tool.HMG]:
 			ok = ok and b._quick and native_answers == PackedInt32Array([1, 2])
-		print("PROBE edits %s far=%d/4 witness=%d live=%s native=%s cold(diff,samples,witness)=%s stop=%d/%df scan=%dus wall=%dus" %
-				[label, far_stage, witness, str(answers), str(native_answers), str(scans), stop, settle, scan_us, Time.get_ticks_usec() - started])
+		print(("PROBE edits %s far=%d/4 witness=%d live=%s native=%s cold(diff,samples,witness)=%s"
+				+ " edit_us(far_add/far_del/near_add/near_del)=%d/%d/%d/%d stop_after_del=%df/%d/%d") %
+				[label, far_stage, witness, str(answers), str(native_answers), str(scans),
+				edit_costs[0], edit_costs[1], edit_costs[2], edit_costs[3], settle, settling_us.x, settling_us.y])
 	if c._bf_range_fade:
 		ok = ok and error >= 0.0 and error <= EPS and overflow == 0
 	if tool == Tool.TRENCH:
 		ok = ok and b._brush_kind == brush and c.brush_active()
-	print("PROBE follow %s %s first=%df/%dus move=%d@%.1fm err=%.2fm hide=%d overflow=%d stop=%df hide=%d us=%d/%d/%d%s" %
-			[label, follow_path(b), first, first_us, moved, max_travel, error, hidden, overflow, stop, stop_hidden,
-			total_us, peak_us, move_us, "" if ok else " FAIL"])
+	move_costs.sort()
+	var p95 := -1
+	var move_peak := -1
+	if not move_costs.is_empty():
+		p95 = move_costs[ceili(move_costs.size() * 0.95) - 1]
+		move_peak = move_costs[-1]
+	print(("PROBE follow %s %s first=%df/%d move=%d@%.1fm err=%.2fm hide=%d overflow=%d"
+			+ " stop=%df/%d/%d hide=%d move_us(p95/peak)=%d/%d peak_us=%d step=%s/%d%s") %
+			[label, follow_path(b), first, cold_us if first > 0 else -1, moved, max_travel, error, hidden, overflow,
+			stop, stopped_us.x, stopped_us.y, stop_hidden, p95, move_peak, peak_us, peak_step, peak_step_us, "" if ok else " FAIL"])
 	return ok
 
 func probe():
@@ -372,7 +409,7 @@ func probe():
 	var original: int = c._brush_kind
 	tree.paused = true
 	camera.process_mode = Node.PROCESS_MODE_DISABLED
-	print("PROBE follow fade=", c._bf_range_fade, " edits=", FOLLOW_EDITS, " step_m=", STEP_M, " stamp/line=3/0 us=total/peak/move_peak")
+	print("PROBE follow fade=", c._bf_range_fade, " edits=", FOLLOW_EDITS, " step_m=", STEP_M, " stamp/line=3/0 first=frames/us stop=frames/total_us/settled_us missing=-1")
 	var failed := PackedStringArray()
 	var tools := [Tool.HMG, Tool.TOWER, Tool.RADAR, Tool.TANKPIT, Tool.BUNKER_FORT,
 			Tool.MINE, Tool.CWALL, Tool.WIRE, Tool.TANKTRAP, Tool.HESCO]
