@@ -1,7 +1,10 @@
 extends RefCounted
 
-const TARGET_RADIUS := 14.0
+const TARGET_RADIUS := 18.0
 const POINT_RADIUS := 10.0
+const JOIN_POINT_RADIUS := 13.0
+const JOIN_SNAP_RADIUS := 14.0
+const ROAD_OVERLAP_EPSILON := 0.01
 const ROAD_RADIUS := 8.0
 const DRAG_THRESHOLD := 4.0
 const ROAD_LIFT := 0.4
@@ -20,7 +23,8 @@ var _insert := false
 var _dragging := false
 var _press := Vector2.ZERO
 var _offset := Vector2.ZERO
-var _last_target := Vector2.INF
+var _last_cursor := Vector2.INF
+var _last_view := []
 var _choosing_upstream := false
 var _targets: Array[Dictionary] = []
 var _hovered := {}
@@ -129,7 +133,8 @@ func take_unhandled(event: InputEvent) -> bool:
 	_insert = insert
 	_press = event.position
 	_offset = origin - ground
-	_last_target = Vector2.INF
+	_last_cursor = Vector2.INF
+	_last_view = []
 	return true
 
 func take_captured(event: InputEvent) -> bool:
@@ -152,7 +157,7 @@ func take_captured(event: InputEvent) -> bool:
 	if button == MOUSE_BUTTON_LEFT:
 		_sync_selection()
 		if _drag_index >= 0:
-			_update_candidate(event.position)
+			_update_candidate(event.position, true)
 			_apply(_candidate)
 			cancel()
 	return true
@@ -205,8 +210,8 @@ func _read_route_state(f: Fob) -> Array:
 		seen[id] = true
 		var link: Dictionary = supply.links.get(id, {})
 		var roads: Array = link.get("roads", [])
-		state.append_array([id, f.built, f.team, roads.size(), null if roads.is_empty() else roads,
-			supply.river != null and supply._wet_cut(link)])
+		state.append_array([id, f.built, f.hp > 0, f.team, roads.size(),
+			null if roads.is_empty() else roads, supply.river != null and supply._wet_cut(link)])
 		var upstream = link.get("to")
 		if not is_instance_valid(upstream):
 			break
@@ -279,13 +284,15 @@ func _road_world(p: Vector2) -> Vector3:
 func _point_at(camera: Camera3D, cursor: Vector2) -> int:
 	var points: PackedVector2Array = _current.points
 	var index := -1
-	var best := POINT_RADIUS * POINT_RADIUS
+	var best := INF
+	var join_index := points.size() - 1 if is_instance_valid(_current.get("join_owner")) else -1
 	for i in points.size():
 		var at := _road_world(points[i])
 		if camera.is_position_behind(at):
 			continue
 		var distance := camera.unproject_position(at).distance_squared_to(cursor)
-		if distance < best:
+		var radius := JOIN_POINT_RADIUS if i == join_index else POINT_RADIUS
+		if distance <= radius * radius and (distance < best or (i == join_index and distance == best)):
 			index = i
 			best = distance
 	return index
@@ -329,7 +336,7 @@ func _insertion_index(station: float, editable_count: int) -> int:
 		if station < next:
 			return i
 		previous = next
-	return points.size()
+	return points.size() - 1 if is_instance_valid(_current.get("join_owner")) else points.size()
 
 func _segment_fraction(point: Vector2, a: Vector2, b: Vector2) -> float:
 	var span := b - a
@@ -338,27 +345,129 @@ func _segment_fraction(point: Vector2, a: Vector2, b: Vector2) -> float:
 		return 0.0
 	return clampf((point - a).dot(span) / length_squared, 0.0, 1.0)
 
-func _update_candidate(cursor: Vector2) -> void:
+func _join_projections(camera: Camera3D, cursor: Vector2) -> Array[Dictionary]:
+	var net: SupplyNet = command.game.supply
+	var nearby: Array[Dictionary] = []
+	var radius_squared := JOIN_SNAP_RADIUS * JOIN_SNAP_RADIUS
+	var view := camera.get_camera_transform()
+	var depth := Plane(-view.basis.z, view.origin)
+	for owner: Fob in net.fobs:
+		if not is_instance_valid(owner) or owner == _fob or owner.team != _fob.team:
+			continue
+		var link: Dictionary = net.links.get(owner.get_instance_id(), {})
+		for road in link.get("roads", []):
+			var a: Vector2 = road.a
+			var b: Vector2 = road.b
+			var start := _road_world(a)
+			var finish := _road_world(b)
+			var da := depth.distance_to(start)
+			var db := depth.distance_to(finish)
+			if da < camera.near and db < camera.near:
+				continue
+			var first := 0.0
+			var last := 1.0
+			if da < camera.near:
+				first = (camera.near - da) / (db - da)
+				start = start.lerp(finish, first)
+				da = camera.near
+			elif db < camera.near:
+				last = (camera.near - da) / (db - da)
+				finish = start.lerp(finish, last)
+				db = camera.near
+			var screen_a := camera.unproject_position(start)
+			var screen_b := camera.unproject_position(finish)
+			var fraction := _segment_fraction(cursor, screen_a, screen_b)
+			var distance := screen_a.lerp(screen_b, fraction).distance_squared_to(cursor)
+			if distance > radius_squared:
+				continue
+			# Screen interpolation is linear in world space only for orthographic cameras.
+			if camera.projection != Camera3D.PROJECTION_ORTHOGONAL:
+				fraction = fraction * da / lerpf(db, da, fraction)
+			var at := a.lerp(b, lerpf(first, last, fraction))
+			if _overlaps_current(a, b, at):
+				continue
+			nearby.append({"owner": owner, "at": at, "distance": distance, "order": nearby.size()})
+	nearby.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if a.distance == b.distance:
+			return a.order < b.order
+		return a.distance < b.distance)
+	return nearby
+
+func _preview_join(camera: Camera3D, cursor: Vector2, points: PackedVector2Array) -> Dictionary:
+	var eligible := {}
+	var attempted := {}
+	for projection in _join_projections(camera, cursor):
+		var owner: Fob = projection.owner
+		if not eligible.has(owner):
+			eligible[owner] = _network.can_join(_fob, owner)
+		if not eligible[owner]:
+			continue
+		var at: Vector2 = projection.at
+		var tried: Array = attempted.get(owner, [])
+		if tried.any(func(point: Vector2) -> bool: return point.is_equal_approx(at)):
+			continue
+		tried.append(at)
+		attempted[owner] = tried
+		points[_drag_index] = at
+		var candidate: Dictionary = _network.preview_join(_fob, points, _drag_index, owner, at)
+		if not candidate.is_empty():
+			return candidate
+	return {}
+
+func _overlaps_current(a: Vector2, b: Vector2, at: Vector2) -> bool:
+	var span := b - a
+	if span.is_zero_approx():
+		return true
+	var direction := span.normalized()
+	var roads: Array = _current.roads
+	var road_count := roads.size()
+	if is_instance_valid(_current.get("join_owner")):
+		road_count = mini(int(_current.get("editable_count", 0)), road_count)
+	for i in road_count:
+		var start: Vector2 = roads[i].a
+		var finish: Vector2 = roads[i].b
+		if (absf(direction.cross(start - a)) > ROAD_OVERLAP_EPSILON
+				or absf(direction.cross(finish - a)) > ROAD_OVERLAP_EPSILON):
+			continue
+		var start_distance := direction.dot(start - a)
+		var finish_distance := direction.dot(finish - a)
+		var first := maxf(0.0, minf(start_distance, finish_distance))
+		var last := minf(span.length(), maxf(start_distance, finish_distance))
+		var station := direction.dot(at - a)
+		if last - first > ROAD_OVERLAP_EPSILON and station >= first and station <= last:
+			return true
+	return false
+
+func _update_candidate(cursor: Vector2, recheck: bool = false) -> void:
 	if not _dragging:
 		if cursor.distance_squared_to(_press) < DRAG_THRESHOLD * DRAG_THRESHOLD:
 			return
 		_dragging = true
 		if menu != null:
 			menu.begin_drag(_fob)
+	var viewport := command.get_viewport()
+	var camera := viewport.get_camera_3d()
+	var view := []
+	if is_instance_valid(camera):
+		view = [camera, camera.get_camera_transform(), camera.get_camera_projection(),
+			viewport.get_visible_rect().size]
+	if not recheck and cursor == _last_cursor and view == _last_view:
+		var owner = _candidate.get("join_owner")
+		var route := _read_route_state(owner) if is_instance_valid(owner) else []
+		if _same_route(route, _hover_route_state):
+			return
+	_last_cursor = cursor
+	_last_view = view
 	var target := _ground() + _offset
-	if not target.is_finite():
-		_candidate = {}
-		_last_target = Vector2.INF
-		return
-	if target.is_equal_approx(_last_target):
-		return
-	_last_target = target
 	var points: PackedVector2Array = _current.points.duplicate()
 	if _insert:
 		points.insert(_drag_index, target)
-	else:
+	_candidate = _preview_join(camera, cursor, points) if is_instance_valid(camera) else {}
+	if _candidate.is_empty() and target.is_finite():
 		points[_drag_index] = target
-	_candidate = _network.preview(_fob, points)
+		_candidate = _network.preview(_fob, points)
+	var owner = _candidate.get("join_owner")
+	_hover_route_state = _read_route_state(owner) if is_instance_valid(owner) else []
 
 func _apply(candidate: Dictionary) -> bool:
 	if candidate.is_empty() or not _network.apply(_fob, candidate):

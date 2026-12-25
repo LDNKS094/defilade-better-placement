@@ -2,6 +2,10 @@ extends Control
 
 const CURRENT_INK := Color(0.42, 0.92, 0.52, 0.90)
 const PREVIEW_INK := Color(0.98, 0.81, 0.36, 0.98)
+const SHARED_INK := Color(0.42, 0.85, 0.96, 0.92)
+const OLD_SHARED_INK := Color(0.42, 0.85, 0.96, 0.42)
+const WARNING_INK := Color(1.0, 0.58, 0.43)
+const ENTRANCE_RADIUS := 18.0
 const OLD_INK := Color(0.42, 0.92, 0.52, 0.48)
 const FAINT_INK := Color(0.42, 0.78, 0.50, 0.28)
 const TARGET_INK := Color(0.42, 0.92, 0.52, 0.45)
@@ -53,13 +57,15 @@ func _draw() -> void:
 	var forward := -view.basis.z
 	var near_plane := Plane(forward, view.origin + forward * cam.near)
 	var current := {}
+	var current_tail := {}
 	var preview := {}
+	var preview_tail := {}
 	var selected := _own_link(net, _fob, team)
 	var previewing := _dragging or not _hovered.is_empty()
 	if not selected.is_empty():
-		_add_editable(current, _current)
+		_add_route(current, current_tail, _current)
 	if previewing:
-		_add_editable(preview, _candidate)
+		_add_route(preview, preview_tail, _candidate)
 
 	# Read each FOB's direct link once. Native spur tails copy full roads and
 	# may start with a shortened copy ending at the original road endpoint.
@@ -73,19 +79,37 @@ func _draw() -> void:
 	var ground := {}
 	_draw_roads(net, cam, near_plane, ground, faint, FAINT_INK, 1.5, false, current, preview)
 	var ink := OLD_INK if previewing else CURRENT_INK
-	_draw_roads(net, cam, near_plane, ground, current, ink, 2.5, not previewing, preview)
+	var tail_ink := OLD_SHARED_INK if previewing else SHARED_INK
+	_draw_roads(net, cam, near_plane, ground, current_tail, tail_ink, 2.0, false, preview, preview_tail)
+	_draw_roads(net, cam, near_plane, ground, current, ink, 2.5, not previewing, preview, preview_tail)
+	_draw_roads(net, cam, near_plane, ground, preview_tail, SHARED_INK, 2.5, true, preview)
 	_draw_roads(net, cam, near_plane, ground, preview, PREVIEW_INK, 2.5, true)
 	var preview_points: PackedVector2Array = _candidate.get("points", PackedVector2Array())
-	var current_points: PackedVector2Array = _current.get("points", PackedVector2Array())
-	for point in current_points:
-		if not preview_points.has(point):
-			_draw_point(cam, near_plane, _on_ground(net, ground, point), ink)
-	for point in preview_points:
-		_draw_point(cam, near_plane, _on_ground(net, ground, point), PREVIEW_INK)
+	_draw_route_points(net, cam, near_plane, ground, _current, ink, tail_ink, preview_points)
+	_draw_route_points(net, cam, near_plane, ground, _candidate, PREVIEW_INK, SHARED_INK)
 	if _choosing:
 		_draw_upstream(cam, near_plane)
 	if previewing and is_instance_valid(readout):
 		readout.draw(self, net, _fob, _candidate, _cursor)
+	var disconnect_count := int(_candidate.get("disconnect_count", 0))
+	if _dragging and disconnect_count > 0:
+		_draw_disconnect_warning(disconnect_count)
+
+func _draw_disconnect_warning(count: int) -> void:
+	var message := "%d downstream routes may disconnect" % count
+	if count == 1:
+		message = "1 downstream route may disconnect"
+	var font := get_theme_default_font()
+	var font_size := get_theme_default_font_size()
+	var label_size := font.get_string_size(message, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
+	var padding := Vector2(8.0, 4.0)
+	var box_size := label_size + padding * 2.0
+	var bounds := get_viewport_rect()
+	var at := _cursor - Vector2(box_size.x * 0.5, box_size.y + 18.0)
+	at = at.clamp(bounds.position, (bounds.end - box_size).max(bounds.position))
+	draw_rect(Rect2(at, box_size), Color(0.13, 0.065, 0.04, 0.96))
+	draw_string(font, at + padding + Vector2.DOWN * font.get_ascent(font_size), message,
+		HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, WARNING_INK)
 
 func _draw_upstream(cam: Camera3D, near_plane: Plane) -> void:
 	var active := not _candidate.is_empty()
@@ -125,7 +149,7 @@ func _draw_upstream(cam: Camera3D, near_plane: Plane) -> void:
 			previous = point
 
 func _draw_entrance(at: Vector2, highlight: bool) -> void:
-	var outline := _diamond(at, 12.0)
+	var outline := _diamond(at, ENTRANCE_RADIUS)
 	var ink := TARGET_HIGHLIGHT_INK if highlight else CURRENT_INK
 	draw_colored_polygon(outline.slice(0, 4), Color(0.05, 0.17, 0.12, 0.96))
 	draw_polyline(outline, ink, TARGET_HIGHLIGHT_WIDTH if highlight else 2.0, true)
@@ -150,11 +174,13 @@ func _own_link(net: SupplyNet, f: Fob, team: int) -> Dictionary:
 		return {}
 	return link
 
-func _add_editable(ends: Dictionary, route: Dictionary) -> void:
+func _add_route(branch: Dictionary, tail: Dictionary, route: Dictionary) -> void:
 	var roads: Array = route.get("roads", [])
-	for i in range(int(route.get("editable_count", 0))):
+	var editable_count := clampi(int(route.get("editable_count", 0)), 0, roads.size())
+	var road_count := roads.size() if is_instance_valid(route.get("join_owner")) else editable_count
+	for i in road_count:
 		var road = roads[i]
-		_add_road(ends, road.a, road.b)
+		_add_road(branch if i < editable_count else tail, road.a, road.b)
 
 func _add_road(ends: Dictionary, a: Vector2, b: Vector2) -> void:
 	if a == b:
@@ -237,10 +263,25 @@ func _diamond(center: Vector2, radius: float) -> PackedVector2Array:
 	return PackedVector2Array([center + Vector2.UP * radius, center + Vector2.RIGHT * radius,
 		center + Vector2.DOWN * radius, center + Vector2.LEFT * radius, center + Vector2.UP * radius])
 
-func _draw_point(cam: Camera3D, near_plane: Plane, world: Vector3, ink: Color) -> void:
+func _draw_route_points(net: SupplyNet, cam: Camera3D, near_plane: Plane, ground: Dictionary,
+		route: Dictionary, ink: Color, tail_ink: Color, exclude: PackedVector2Array = PackedVector2Array()) -> void:
+	var points: PackedVector2Array = route.get("points", PackedVector2Array())
+	var join_index := points.size() - 1 if is_instance_valid(route.get("join_owner")) else -1
+	for i in points.size():
+		var point := points[i]
+		if not exclude.has(point):
+			var joined := i == join_index
+			_draw_point(cam, near_plane, _on_ground(net, ground, point), tail_ink if joined else ink, joined)
+
+func _draw_point(cam: Camera3D, near_plane: Plane, world: Vector3, ink: Color, joined: bool) -> void:
 	if near_plane.distance_to(world) < 0.0:
 		return
 	var screen := cam.unproject_position(world)
+	if joined:
+		draw_circle(screen, 8.0, Color(0.07, 0.13, 0.10, ink.a * 0.92), true, -1.0, true)
+		draw_arc(screen, 8.0, 0.0, TAU, 24, ink, 2.0, true)
+		draw_circle(screen, 2.4, ink, true, -1.0, true)
+		return
 	var outline := _diamond(screen, 5.5)
 	for i in range(4):
 		var a := outline[i]
