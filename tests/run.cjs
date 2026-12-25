@@ -34,7 +34,6 @@ function checkFiles(game) {
 function main(args) {
   const game = path.resolve(__dirname, '../../../..');
   checkFiles(game);
-  if (args.includes('--static')) return;
   const keep = args.includes('--keep');
   const factoryOnly = args.includes('--save-factory');
   const fourWay = args.includes('--save-four-way');
@@ -50,8 +49,12 @@ function main(args) {
     : args.includes('--workers') ? 'workers.gd'
     : args.includes('--nest') ? 'nest.gd'
     : args.includes('--houses') ? 'houses.gd' : 'placement.gd';
+  const edits = args.includes('--edits');
+  if (edits && probe !== 'follow.gd') throw Error('--edits requires the --follow probe');
+  if (args.includes('--static')) return;
   const body = read(path.join(__dirname, probe))
-    .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')));
+    .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')))
+    .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
   const fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
     .replaceAll('SOVIET CITY', ['rocks.gd', 'slopes.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');

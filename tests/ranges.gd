@@ -313,15 +313,26 @@ func check_wire_edit(b):
 
 func check_distant_edit(b):
 	var grid = b._mat.get_shader_parameter("bp_grid")
-	var distant = g.arena.add_box(Vector3(-320, 0, -180), Vector3(3, 2, 3), null,
-			{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
+	var distant
 	for remove in [false, true]:
+		var queued_before = RenderingServer.frame_pre_draw.is_connected(b._publish_move)
+		var waiting_before = b._detail.waiting
+		var dirty_before = b._dirty
 		if remove:
 			g.arena.remove_box(distant)
+		else:
+			distant = g.arena.add_box(Vector3(-320, 0, -180), Vector3(3, 2, 3), null,
+					{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
 		b._key = b._key_now()
 		b._new_round(false)
-		check(b._pass.visible and grid.z > 0 and b._mat.get_shader_parameter("bp_grid") == grid, "distant edit dropped detail")
-		check(not RenderingServer.frame_pre_draw.is_connected(b._publish_move), "distant edit queued local redraw")
+		var queued_after = RenderingServer.frame_pre_draw.is_connected(b._publish_move)
+		var edit = "remove" if remove else "add"
+		var detail = " [%s %s, before queued=%s waiting=%s dirty=%s, after queued=%s waiting=%s dirty=%s]" % [
+			Tool.find_key(b._tool), edit, queued_before, waiting_before, dirty_before,
+			queued_after, b._detail.waiting, b._dirty,
+		]
+		check(b._pass.visible and grid.z > 0 and b._mat.get_shader_parameter("bp_grid") == grid, "distant edit dropped detail" + detail)
+		check(not queued_after, "distant edit queued local redraw" + detail)
 
 func obstacle_removal(c):
 	var b = c.build_mask
