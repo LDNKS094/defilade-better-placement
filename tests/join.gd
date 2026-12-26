@@ -718,9 +718,33 @@ func probe() -> String:
 	next_join = join_preview_midway(network, f, owner, network.current(owner).roads)
 	if next_join.is_empty() or not network.apply(f, next_join.candidate):
 		return "Could not rejoin after native replanning for the owner loss check"
+	var old_owner_id := owner.get_instance_id()
+	var site := Vector3(owner.global_position.x, 0.0, owner.global_position.z)
 	net.on_fob_lost(owner, false)
 	if net.fobs.has(owner) or not join_detached(network, net, f, joined_upstream, empty):
 		return "Destroying the owner did not detach its surviving branch"
+
+	await wait_frames(3)
+	var survivor := join_snapshot(network, net, f)
+	net.credit(f.team, 5000.0)
+	var rebuilt := join_build(bp, net, site)
+	if rebuilt == null or rebuilt.get_instance_id() == old_owner_id or not rebuilt.built:
+		return "Could not rebuild the destroyed owner at its original site"
+	await wait_frames(3)
+	var rebuilt_at := Vector2(rebuilt.global_position.x, rebuilt.global_position.z)
+	var route: Dictionary = network.current(rebuilt)
+	if (rebuilt_at.distance_to(Vector2(site.x, site.z)) > JOIN_TEST_EPSILON
+			or network._edits.has(old_owner_id) or route.is_empty() or route.get("join_owner") != null
+			or route.get("points") != empty or not route.shared_indices.is_empty()
+			or not net.is_live(rebuilt) or not net.is_live(f) or join_snapshot(network, net, f) != survivor):
+		return "Rebuilding the owner restored old route state or changed the surviving branch"
+	var edit := join_point_preview(network, rebuilt, route.roads.slice(0, route.editable_count), empty, 0)
+	if (edit.is_empty() or not network.apply(rebuilt, edit)
+			or network.current(rebuilt).get("points") != edit.points or not edit.shared_indices.is_empty()
+			or net.haul_path(rebuilt) != edit.path or not net.is_live(f)
+			or join_snapshot(network, net, f) != survivor):
+		return "Editing the rebuilt base failed or touched the surviving branch"
+	print("PROBE join rebuilt owner accepts independent edits")
 
 	print("PROBE join fixed junction, two-sided edits, shared users and FOB release passed")
 	return ""
