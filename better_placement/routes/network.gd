@@ -19,6 +19,23 @@ func _init(solver, constraints_script: GDScript, records_script: GDScript) -> vo
 	_records = records_script.new(solver, _constraints)
 
 
+func obstacle_state(net: SupplyNet) -> Array:
+	var arena: Arena = net.game.arena
+	if not is_instance_valid(arena) or arena.plan == null:
+		return []
+	# Use native world counters and only sample obstacles outside the box registry.
+	var state: Array = [arena.boxes.size(), arena.shape_changes, arena.plan.roads.size(), net._cross_sig]
+	for base: Fob in net.fobs:
+		if is_instance_valid(base):
+			state.append([base.get_instance_id(), base.global_transform, base.delivery_point(),
+				base.team, base.built, base.hp > 0, base.hesco != null, base.house != null])
+	for facility: Facility in net.facilities:
+		if is_instance_valid(facility):
+			state.append([facility.get_instance_id(), facility.global_transform,
+				facility.kind, facility.team, facility.built, facility.hp > 0])
+	return state
+
+
 func point_state(f: Fob) -> Dictionary:
 	var net: SupplyNet = _constraints.supply_for(f)
 	if net == null:
@@ -118,11 +135,11 @@ func can_join(f: Fob, owner: Fob) -> bool:
 
 
 func preview_join(f: Fob, points: PackedVector2Array, index: int, owner: Fob,
-		at: Vector2) -> Dictionary:
-	if not is_instance_valid(owner) or index < 0 or index >= points.size():
+		at: Vector2, segment: int = -1) -> Dictionary:
+	if not is_instance_valid(owner) or index < 0 or index >= points.size() or segment < -1:
 		return {}
 	return _preview(f, {"kind": "join", "points": points.slice(0, index + 1),
-		"owner": owner.get_instance_id(), "at": at})
+		"owner": owner.get_instance_id(), "at": at, "segment": segment})
 
 
 func _preview(f: Fob, request: Dictionary) -> Dictionary:
@@ -314,7 +331,7 @@ func _build_route(net: SupplyNet, tx: Dictionary, id: int, seen: Dictionary,
 	if tx.dirty.has(id):
 		var target := {}
 		if owner != 0:
-			target = _constraints.join_target(net, f, owner, edit.points[-1], tx)
+			target = _constraints.join_target(net, f, owner, edit.join, edit.points[-1], tx)
 			if target.is_empty():
 				_solver.fail_route(f, _solver.xz(f.delivery_point()), edit.points[-1], "shared anchor or host path unavailable")
 				return false
@@ -335,6 +352,10 @@ func _build_route(net: SupplyNet, tx: Dictionary, id: int, seen: Dictionary,
 		if route.is_empty() and losing_fob and ending.is_empty() and not keep_first:
 			route = _solver.retain_branch(net, f, link, installed, target, tx.links)
 		if route.is_empty():
+			return false
+		var ends: PackedInt32Array = _solver.waypoint_ends(route.roads, edit.points, route.editable_count)
+		if ends.size() != edit.points.size():
+			_solver.fail_route(f, _solver.xz(f.delivery_point()), route.end, "ambiguous waypoint endpoints")
 			return false
 		var source: Dictionary = _constraints.link_ref(link)
 		source["wet"] = bool(link.get("wet", false))

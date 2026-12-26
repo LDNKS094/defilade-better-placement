@@ -32,6 +32,7 @@ var _targets: Array[Dictionary] = []
 var _hovered := {}
 var _hover_target := {}
 var _hover_route_state := []
+var _obstacle_state := []
 
 func _init(layer: CommandLayer, network, view: Control) -> void:
 	command = layer
@@ -75,6 +76,7 @@ func cancel() -> bool:
 	_hovered = {}
 	_hover_target = {}
 	_hover_route_state = []
+	_obstacle_state = []
 	_candidate = {}
 	return true
 
@@ -125,7 +127,9 @@ func take_unhandled(event: InputEvent) -> bool:
 		var segment := int(hit.x)
 		var start: Vector2 = roads[segment].a
 		origin = start.lerp(roads[segment].b, hit.y)
-		point = _insertion_index(segment, hit.y, editable_count)
+		point = _insertion_index(segment, hit.y)
+		if point < 0:
+			return false
 		snap = segment < int(_current.local_count) and (shared_from < 0 or segment < shared_from)
 	else:
 		origin = _current.points[point]
@@ -133,7 +137,7 @@ func take_unhandled(event: InputEvent) -> bool:
 		snap = point < int(_current.local_size) and not shared_indices.has(point)
 		if snap and shared_from >= 0 and shared_from < editable_count:
 			# Ordinary waypoints on the host can also lie on the shared stretch.
-			snap = point < _insertion_index(shared_from, 0.0, editable_count)
+			snap = point < _insertion_index(shared_from, 0.0)
 	var ground := _ground()
 	if not ground.is_finite():
 		return false
@@ -196,7 +200,11 @@ func _sync_selection() -> void:
 		_current = shared.current(_fob)
 
 func _selected_fob() -> Fob:
-	if not is_instance_valid(command) or not command.is_inside_tree() or not command.can_process():
+	if not is_instance_valid(command) or not command.is_inside_tree():
+		return null
+	# The mod can refresh previews during tactical pause even when the native layer is paused.
+	if not command.can_process() and (not command.get_tree().paused
+			or command.process_mode == Node.PROCESS_MODE_DISABLED):
 		return null
 	if not command.call(&"_bf_local_input") or command.build_mode or command.placing_order():
 		return null
@@ -273,6 +281,13 @@ func _upstream_at(cursor: Vector2, options: Array[Dictionary]) -> Dictionary:
 			best = distance
 	return nearest
 
+func _obstacles_changed() -> bool:
+	var state: Array = _network.obstacle_state(command.game.supply)
+	var changed := state != _obstacle_state
+	_obstacle_state = state
+	return changed
+
+
 func _update_upstream(cursor: Vector2, recheck: bool = false) -> void:
 	var options: Array[Dictionary] = _network.upstream_options(_fob)
 	_targets = []
@@ -287,7 +302,9 @@ func _update_upstream(cursor: Vector2, recheck: bool = false) -> void:
 		_candidate = {}
 		return
 	var route := _read_route_state(target.to)
-	if not recheck and target == _hover_target and _same_route(route, _hover_route_state):
+	var obstacles_changed := _obstacles_changed()
+	if (not recheck and not obstacles_changed and target == _hover_target
+			and _same_route(route, _hover_route_state)):
 		return
 	_hover_target = target
 	_hover_route_state = route
@@ -335,37 +352,29 @@ func _road_at(camera: Camera3D, cursor: Vector2, editable_count: int) -> Vector2
 			best = hit.y
 	return nearest
 
-# Compare positions along the routed polyline rather than distances to the FOB.
-func _insertion_index(segment: int, fraction_along_road: float, editable_count: int) -> int:
-	var roads: Array = _current.roads
-	var points: PackedVector2Array = _current.points
+# Follow the displayed tail back to the route that owns the hit segment.
+func _insertion_index(segment: int, fraction_along_road: float) -> int:
+	var view := _current
+	var offset := 0
+	while view.has("_host") and segment >= int(view.local_count):
+		var host: Dictionary = view._host
+		var host_start: int = view._host_start
+		var host_ends: PackedInt32Array = host._waypoint_ends
+		segment += host_ends[host_start - 1] + 1 - int(view.local_count)
+		offset += int(view.local_size) - host_start
+		view = host
+
+	var ends: PackedInt32Array = view._waypoint_ends
+	var count: int = view.local_size
+	if ends.size() != count:
+		return -1
+	if is_instance_valid(view.get("join_owner")):
+		count = maxi(0, count - 1)
 	var station := float(segment) + fraction_along_road
-	var first := 0
-	var end := points.size()
-	if is_instance_valid(_current.get("join_owner")):
-		var local_size: int = _current.local_size
-		if segment < int(_current.local_count):
-			end = maxi(0, local_size - 1)
-		else:
-			first = local_size
-	var previous := float(_current.local_count) if first > 0 else 0.0
-	for i in range(first, end):
-		var best := INF
-		var next := previous
-		for j in range(floori(previous), editable_count):
-			var a: Vector2 = roads[j].a
-			var b: Vector2 = roads[j].b
-			var fraction := maxf(_segment_fraction(points[i], a, b), previous - j)
-			var distance := a.lerp(b, fraction).distance_squared_to(points[i])
-			if distance < best:
-				best = distance
-				next = float(j) + fraction
-			if is_zero_approx(distance):
-				break
-		if station < next:
-			return i
-		previous = next
-	return end
+	for i in count:
+		if station < float(ends[i] + 1):
+			return offset + i
+	return offset + count
 
 func _segment_fraction(point: Vector2, a: Vector2, b: Vector2) -> float:
 	var span := b - a
@@ -395,7 +404,10 @@ func _join_snap_targets(camera: Camera3D, cursor: Vector2) -> Array[Dictionary]:
 		if is_instance_valid(point_state.get("join_owner")):
 			join_at = link.get("spur", Vector2.INF)
 		var points: PackedVector2Array = point_state.get("points", PackedVector2Array())
-		for at in points:
+		var editable_count := clampi(int(point_state.get("editable_count", roads.size())), 0, roads.size())
+		var ends := PackedInt32Array()
+		for i in points.size():
+			var at := points[i]
 			if join_at.is_finite() and at.is_equal_approx(join_at):
 				continue
 			var world := _road_world(at)
@@ -403,9 +415,12 @@ func _join_snap_targets(camera: Camera3D, cursor: Vector2) -> Array[Dictionary]:
 				continue
 			var distance := camera.unproject_position(world).distance_squared_to(cursor)
 			if distance <= radius_squared:
-				nearby.append({"owner": owner, "at": at, "distance": distance, "point": true,
-					"order": nearby.size()})
-		var editable_count := clampi(int(point_state.get("editable_count", roads.size())), 0, roads.size())
+				if ends.is_empty():
+					ends = _network.waypoint_ends(roads, points, editable_count)
+					if ends.size() != points.size():
+						break
+				nearby.append({"owner": owner, "at": at, "segment": ends[i], "distance": distance,
+					"point": true, "order": nearby.size()})
 		for i in editable_count:
 			var road = roads[i]
 			var a: Vector2 = road.a
@@ -416,8 +431,8 @@ func _join_snap_targets(camera: Camera3D, cursor: Vector2) -> Array[Dictionary]:
 			var at := a.lerp(b, hit.x)
 			if (join_at.is_finite() and at.is_equal_approx(join_at)) or _overlaps_current(a, b, at):
 				continue
-			nearby.append({"owner": owner, "at": at, "distance": hit.y, "point": false,
-				"order": nearby.size()})
+			nearby.append({"owner": owner, "at": at, "segment": i, "distance": hit.y,
+				"point": false, "order": nearby.size()})
 	nearby.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		if a.point != b.point:
 			return a.point
@@ -471,13 +486,15 @@ func _preview_join(camera: Camera3D, cursor: Vector2, points: PackedVector2Array
 		if not eligible[owner]:
 			continue
 		var at: Vector2 = projection.at
+		var segment: int = projection.segment
 		var tried: Array = attempted.get(owner, [])
-		if tried.any(func(point: Vector2) -> bool: return point.is_equal_approx(at)):
+		if tried.any(func(hit: Dictionary) -> bool:
+				return hit.segment == segment and at.is_equal_approx(hit.at)):
 			continue
-		tried.append(at)
+		tried.append(projection)
 		attempted[owner] = tried
 		points[_drag_index] = at
-		var candidate: Dictionary = _network.preview_join(_fob, points, _drag_index, owner, at)
+		var candidate: Dictionary = _network.preview_join(_fob, points, _drag_index, owner, at, segment)
 		if not candidate.is_empty():
 			return shared.decorate(_fob, candidate)
 	return {}
@@ -519,7 +536,8 @@ func _update_candidate(cursor: Vector2, recheck: bool = false) -> void:
 	if is_instance_valid(camera):
 		view = [camera, camera.get_camera_transform(), camera.get_camera_projection(),
 			viewport.get_visible_rect().size]
-	if not recheck and cursor == _last_cursor and view == _last_view:
+	var obstacles_changed := _obstacles_changed()
+	if not recheck and not obstacles_changed and cursor == _last_cursor and view == _last_view:
 		var owner = _candidate.get("join_owner")
 		var route := _read_route_state(owner) if is_instance_valid(owner) else []
 		if _same_route(route, _hover_route_state):

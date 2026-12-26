@@ -107,6 +107,98 @@ func routes_drag(editor, start: Vector2, finish: Vector2) -> bool:
 	routes_pointer(finish, MOUSE_BUTTON_NONE, false, MOUSE_BUTTON_MASK_LEFT)
 	return true
 
+func routes_stationary_obstacle(editor, f: Fob, sites: Array[Vector2], fresh: Callable) -> String:
+	var net: SupplyNet = f.net
+	var before: Dictionary = editor._candidate
+	var baseline := routes_snapshot(f)
+	var cursor: Vector2 = g.command.pointer()
+	var camera: Camera3D = g.command.get_viewport().get_camera_3d()
+	var view := camera.get_camera_transform()
+	var pad := Facility.new()
+	net.add_child(pad)
+	pad.game = g
+	pad.net = net
+	pad.kind = Facility.Kind.MEDIC_TENT
+	pad.team = f.team
+	pad.hp = 100
+	if not net.facilities.has(pad):
+		net.facilities.append(pad)
+	var problem := "No obstacle site changed the fresh candidate"
+	for at in sites:
+		var shift: Vector2 = at - pad.footprint_rect().get_center()
+		pad.global_position += Vector3(shift.x, 0.0, shift.y)
+		var expected: Dictionary = fresh.call()
+		if expected.get("path") == before.path:
+			continue
+		await wait_frames(3)
+		if editor._candidate.get("path") != expected.get("path"):
+			problem = "Stationary pointer kept a stale obstacle preview"
+		else:
+			problem = ""
+		break
+	net.facilities.erase(pad)
+	pad.queue_free()
+	await wait_frames(3)
+	if (not g.command.pointer().is_equal_approx(cursor) or not camera.get_camera_transform().is_equal_approx(view)
+			or routes_snapshot(f) != baseline):
+		return "Cursor, camera, or live route changed during the stationary preview"
+	if problem.is_empty() and editor._candidate.get("path") != before.path:
+		return "Removing the obstacle did not restore the stationary preview"
+	return problem
+
+
+func routes_stationary_move(editor, f: Fob, side: Vector2) -> String:
+	var viewport: Viewport = g.command.get_viewport()
+	var camera := viewport.get_camera_3d()
+	var point: Vector2 = editor._current.points[0]
+	var start := camera.unproject_position(editor._road_world(point))
+	g.command.stage_pointer = start
+	var ground_start: Vector2 = editor._ground()
+	if not ground_start.is_finite():
+		return "Could not pick the existing waypoint"
+	for distance: float in [8.0, -8.0, 14.0, -14.0]:
+		var finish := camera.unproject_position(editor._road_world(point + side * distance))
+		if start.distance_to(finish) < 5.0 or not viewport.get_visible_rect().grow(-24.0).has_point(finish):
+			continue
+		g.command.stage_pointer = finish
+		var moved: Vector2 = editor._ground() + (point - ground_start)
+		if editor.shared.preview_move(f, editor._current, 0, moved).is_empty():
+			continue
+		if not routes_check_playfield(viewport, start, finish).is_empty():
+			continue
+		var started := routes_drag(editor, start, finish)
+		await wait_frames(2)
+		var problem := "Could not drag the existing waypoint"
+		if started and not editor._insert and not editor._candidate.is_empty() and editor._candidate.get("join_owner") == null:
+			var sites: Array[Vector2] = [moved]
+			problem = await routes_stationary_obstacle(editor, f, sites, func():
+				return editor.shared.preview_move(f, editor._current, 0, moved))
+		editor.cancel()
+		routes_pointer(finish, MOUSE_BUTTON_LEFT)
+		return problem
+	return "No valid drag target for the existing waypoint"
+
+
+func routes_stationary_upstream(editor, f: Fob, network) -> String:
+	var camera: Camera3D = g.command.get_viewport().get_camera_3d()
+	var entry: Vector3 = f.net.gates[f.team]
+	editor.choose_upstream()
+	g.look_at_ground(entry)
+	g._apply_camera()
+	camera.force_update_transform()
+	routes_pointer(camera.unproject_position(entry))
+	await wait_frames(2)
+	var problem := "Could not hover the supply entry for the stationary preview"
+	if editor._hovered.has("to") and editor._hovered.to == null and not editor._candidate.is_empty():
+		var sites: Array[Vector2] = []
+		for road: TownPlan.Road in editor._candidate.roads:
+			if road.a.distance_to(road.b) >= 8.0:
+				sites.append(road.a.lerp(road.b, 0.5))
+		problem = await routes_stationary_obstacle(editor, f, sites, func(): return network.preview_upstream(f, null))
+	editor.cancel()
+	return problem
+
+
 func routes_input(f: Fob, editor, network) -> String:
 	await wait_frames(2)
 	var viewport: Viewport = g.command.get_viewport()
@@ -259,6 +351,10 @@ func routes_input(f: Fob, editor, network) -> String:
 	if committed.get("points") != candidate.points or g.supply.haul_path(f) != candidate.path:
 		return "Injected left release did not commit the displayed candidate"
 
+	var move_refresh := await routes_stationary_move(editor, f, (target - anchor).normalized())
+	if not move_refresh.is_empty():
+		return "Drag obstacle refresh: " + move_refresh
+
 	var cleared: Dictionary = editor._network.preview(f, PackedVector2Array())
 	if cleared.is_empty():
 		return "Could not preview a route without the committed waypoint"
@@ -273,6 +369,10 @@ func routes_input(f: Fob, editor, network) -> String:
 			or after_delete[0] != baseline[0] or after_delete[2] != cleared.path
 			or after_delete[1] != routes_road_shape(cleared.roads)):
 		return "Injected right click did not publish the recalculated route without the waypoint"
+	var upstream_refresh := await routes_stationary_upstream(editor, f, network)
+	if not upstream_refresh.is_empty():
+		return "Upstream obstacle refresh: " + upstream_refresh
+	print("PROBE routes stationary drag and upstream obstacle refresh passed")
 	print("PROBE routes input candidate draw, cancel, commit and delete passed")
 	return ""
 

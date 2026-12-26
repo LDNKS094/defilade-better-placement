@@ -177,7 +177,7 @@ func request_join(net: SupplyNet, f: Fob, tx: Dictionary, edit: Dictionary,
 	var at: Vector2 = request.at
 	if not at.is_finite() or not can_join(net, f, owner, {}, {}):
 		return false
-	var site := _join_site(net, tx.state, owner.get_instance_id(), at)
+	var site := _join_site(net, tx.state, owner.get_instance_id(), at, request.get("segment", -1))
 	if site.is_empty() or site.owner == f.get_instance_id():
 		return false
 	var points: PackedVector2Array = request.points.duplicate()
@@ -191,7 +191,7 @@ func request_join(net: SupplyNet, f: Fob, tx: Dictionary, edit: Dictionary,
 		return false
 	if group == 0:
 		# Leaving an old anchor on this host can shift the insertion slot.
-		site = _join_site(net, tx.state, site.owner, site.at)
+		site = _join_site(net, tx.state, site.owner, site.at, site.segment)
 		if site.is_empty() or site.group != 0:
 			return false
 		points[-1] = site.at
@@ -222,45 +222,63 @@ func request_join(net: SupplyNet, f: Fob, tx: Dictionary, edit: Dictionary,
 	return true
 
 
-func _join_site(net: SupplyNet, state: Dictionary, id: int, at: Vector2) -> Dictionary:
+func _join_site(net: SupplyNet, state: Dictionary, id: int, at: Vector2, segment: int) -> Dictionary:
 	var link: Dictionary = _solver.link_at(net, id, {})
 	var roads: Array = link.get("roads", [])
 	var edit: Dictionary = state.get(id, {})
 	var count: int = _solver.editable_count(link, roads, edit)
 	if count <= 0 or count > roads.size():
 		return {}
+	var group: int = edit.get("join", 0)
+	var host := group_owner(state, group)
+	var limit := roads.size() if host != 0 else count
+	if segment == -1:
+		segment = _solver.unique_join_segment(roads, limit, at)
+	if segment < 0 or segment >= limit:
+		return {}
+	var road: TownPlan.Road = roads[segment]
+	var projection := Geometry2D.get_closest_point_to_segment(at, road.a, road.b)
+	if projection.distance_to(at) > _join_epsilon:
+		return {}
+	if segment >= count:
+		# The copied tail begins immediately after this branch's anchor on its host.
+		var host_edit: Dictionary = state[host]
+		var anchor: int = host_edit.markers.find(group)
+		var host_link: Dictionary = _solver.link_at(net, host, {})
+		var host_roads: Array = host_link.get("roads", [])
+		var host_count: int = _solver.editable_count(host_link, host_roads, host_edit)
+		var host_ends: PackedInt32Array = _solver.waypoint_ends(host_roads, host_edit.points, host_count)
+		if anchor < 0 or anchor >= host_ends.size():
+			return {}
+		return _join_site(net, state, host, at, host_ends[anchor] + 1 + segment - count)
+
 	var points: PackedVector2Array = edit.get("points", PackedVector2Array())
 	var markers: PackedInt32Array = edit.get("markers", PackedInt32Array())
 	var ends: PackedInt32Array = _solver.waypoint_ends(roads, points, count)
 	if ends.size() != points.size():
 		return {}
-	var existing := {}
-	for slot in points.size():
-		if points[slot].distance_to(at) <= _join_epsilon:
-			if not existing.is_empty():
-				return {}
-			var group := markers[slot]
-			existing = {"owner": id if group == 0 else group_owner(state, group),
-				"at": points[slot], "group": group, "slot": slot, "existing": true,
-				"segment": ends[slot]}
-	if not existing.is_empty():
-		return existing
+	var at_end := at.distance_to(road.b) <= _join_epsilon
+	var at_start := at.distance_to(road.a) <= _join_epsilon
+	var endpoint := segment if at_end else -1
+	if not at_end and at_start and segment > 0 and at.distance_to(roads[segment - 1].b) <= _join_epsilon:
+		endpoint = segment - 1
+	var existing := ends.find(endpoint)
+	if existing >= 0:
+		group = markers[existing]
+		return {"owner": id if group == 0 else group_owner(state, group),
+			"at": points[existing], "group": group, "slot": existing, "existing": true,
+			"segment": endpoint}
+	if (segment == 0 and at_start) or (segment == count - 1 and at_end):
+		return {}
+	if at_end:
+		projection = road.b
+	elif at_start:
+		projection = road.a
 	var slot := 0
-	for i in count:
-		var road: TownPlan.Road = roads[i]
-		var at_point := slot < ends.size() and ends[slot] == i
-		var projection := Geometry2D.get_closest_point_to_segment(at, road.a, road.b)
-		if (projection.distance_to(at) <= _join_epsilon
-				and (not at_point or at.distance_to(road.b) > _join_epsilon)):
-			if ((i == 0 and at.distance_to(road.a) <= _join_epsilon)
-					or (i == count - 1 and at.distance_to(road.b) <= _join_epsilon)):
-				return {}
-			return {"owner": id, "at": projection, "group": 0, "slot": slot,
-				"existing": false, "segment": i}
-		if at_point:
-			slot += 1
-	var host := group_owner(state, edit.get("join", 0))
-	return _join_site(net, state, host, at) if host != 0 else {}
+	while slot < ends.size() and ends[slot] < segment:
+		slot += 1
+	return {"owner": id, "at": projection, "group": 0, "slot": slot,
+		"existing": false, "segment": segment}
 
 
 func supply_for(f: Fob) -> SupplyNet:
@@ -332,18 +350,15 @@ func _dependency_refusal(net: SupplyNet, f: Fob, upstream: Fob,
 	return ""
 
 
-func join_target(net: SupplyNet, f: Fob, owner_id: int, at: Vector2, tx: Dictionary) -> Dictionary:
+func join_target(net: SupplyNet, f: Fob, owner_id: int, group: int, at: Vector2,
+		tx: Dictionary) -> Dictionary:
 	var owner := fob_from_id(owner_id)
 	if not can_join(net, f, owner, tx.links, tx.owners):
 		return {}
-	var points: PackedVector2Array = tx.state[owner_id].points
-	var slot := -1
-	for i in points.size():
-		if points[i].distance_to(at) <= _join_epsilon:
-			if slot >= 0:
-				return {}
-			slot = i
-	if slot < 0:
+	var edit: Dictionary = tx.state[owner_id]
+	var points: PackedVector2Array = edit.points
+	var slot: int = edit.markers.find(group)
+	if slot < 0 or points[slot].distance_to(at) > _join_epsilon:
 		return {}
 	var link: Dictionary = _solver.link_at(net, owner_id, tx.links)
 	var roads: Array = link.roads

@@ -565,6 +565,40 @@ func join_split_clearance(network, net: SupplyNet, host: Fob, peer: Fob) -> Stri
 	return problem
 
 
+func join_waypoint_matches(network, net: SupplyNet) -> String:
+	var crossing := Vector2.ZERO
+	var north_west := Vector2(-4, 4)
+	var line := PackedVector2Array([
+		Vector2(-4, -4), crossing, Vector2(4, 4), north_west, crossing, Vector2(4, -4),
+	])
+	var roads: Array[TownPlan.Road] = []
+	for i in range(1, line.size()):
+		roads.append(TownPlan.Road.new(line[i - 1], line[i], SupplyNet.ROAD_W))
+
+	var ordered := PackedVector2Array([crossing, north_west, crossing])
+	var ends: PackedInt32Array = network.waypoint_ends(roads, ordered, roads.size())
+	if ends != PackedInt32Array([0, 2, 3]):
+		return "Self-crossing waypoints did not match their ordered road ends"
+	var ambiguous: PackedInt32Array = network.waypoint_ends(
+		roads, PackedVector2Array([crossing]), roads.size())
+	if not ambiguous.is_empty():
+		return "Ambiguous self-crossing waypoint was accepted"
+
+	var fixture_id := -1
+	var state := {fixture_id: {"points": ordered, "markers": PackedInt32Array([0, 0, 0])}}
+	net.links[fixture_id] = {"roads": roads}
+	var constraints = network._constraints
+	var unspecified: Dictionary = constraints._join_site(net, state, fixture_id, crossing, -1)
+	var first: Dictionary = constraints._join_site(net, state, fixture_id, crossing, 0)
+	var second: Dictionary = constraints._join_site(net, state, fixture_id, crossing, 3)
+	net.links.erase(fixture_id)
+	if not unspecified.is_empty():
+		return "Coordinate-only join accepted an ambiguous self-crossing"
+	if first.get("slot") != 0 or second.get("slot") != 2:
+		return "Explicit join segments did not select distinct self-crossing waypoints"
+	return ""
+
+
 func probe() -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null:
@@ -577,6 +611,10 @@ func probe() -> String:
 			return "Join probe needs network.%s" % method
 
 	var net: SupplyNet = g.supply
+	var match_problem := join_waypoint_matches(network, net)
+	if not match_problem.is_empty():
+		return match_problem
+
 	var f := join_build(bp, net, Vector3(-300, 0, 0))
 	if f == null or not f.built or f.house != null or net.haul_path(f).size() < 2:
 		return "Need the completed SOVIET CITY field FOB at (-300, 0, 0) with a native route"
