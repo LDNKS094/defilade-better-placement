@@ -77,10 +77,11 @@ func _upstream_targets(f: Fob, include_refusals: bool) -> Array[Dictionary]:
 		result.append({"at": gate, "to": null})
 	elif not include_refusals:
 		return result
+	var owners := _state_owners(_state(net))
 	for to: Fob in net.fobs:
 		if not is_instance_valid(to) or to.team != f.team or not to.built or to.hp <= 0:
 			continue
-		var target := _upstream_target(net, f, to)
+		var target := _upstream_target(net, f, to, owners)
 		if not target.has("refusal") or include_refusals:
 			result.append(target)
 	return result
@@ -129,7 +130,7 @@ func _preview(f: Fob, request: Dictionary) -> Dictionary:
 		return {}
 	var candidate := {"_source": {"network": get_instance_id(), "fob": f.get_instance_id(),
 		"revision": _revision, "request": request, "plans": tx.plans,
-		"state": tx.state, "owners": tx.owners}}
+		"state": tx.state, "owners": tx.owners, "detach": tx.get("detach", 0)}}
 	var result := preview_for(f, candidate)
 	result["_source"] = candidate._source
 	return result
@@ -161,10 +162,12 @@ func apply(f: Fob, candidate: Dictionary) -> bool:
 	var source = candidate.get("_source")
 	if (not source is Dictionary or source.get("network") != get_instance_id()
 			or source.get("fob") != id or source.get("revision") != _revision
-			or not source.get("request") is Dictionary or not source.get("plans") is Dictionary):
+			or not source.get("request") is Dictionary or not source.get("plans") is Dictionary
+			or not source.get("state") is Dictionary or not source.get("owners") is Dictionary):
 		return false
 	var tx := _plan(net, f, source.request)
-	if tx.is_empty() or tx.plans.size() != source.plans.size():
+	if (tx.is_empty() or tx.plans.size() != source.plans.size()
+			or tx.get("detach", 0) != source.get("detach", 0)):
 		return false
 	var route: Dictionary = tx.plans[id].route
 	var expected := _point_result(tx.state[id], route.editable_count, tx.owners[id])
@@ -177,6 +180,11 @@ func apply(f: Fob, candidate: Dictionary) -> bool:
 	for changed: int in tx.plans:
 		var before: Dictionary = source.plans.get(changed, {})
 		var after: Dictionary = tx.plans[changed]
+		if (source.request.get("kind") == "upstream"
+				and (tx.state[changed] != source.state.get(changed)
+					or tx.owners[changed] != source.owners.get(changed)
+					or after.route.editable_count != before.get("route", {}).get("editable_count"))):
+			return false
 		if (before.is_empty() or not _same_link(after.source, before.source)
 				or after.source.wet != before.source.wet or after.target.get("to") != before.target.get("to")
 				or after.target.get("owner") != before.target.get("owner")
@@ -203,8 +211,15 @@ func _plan(net: SupplyNet, f: Fob, request: Dictionary) -> Dictionary:
 			edit.markers = markers
 		"upstream":
 			var to = request.get("to")
-			if not _target_at(net, f, to).is_finite():
+			var target := _upstream_target(net, f, to, _state_owners(tx.state))
+			if target.has("refusal"):
 				return {}
+			var detach: int = target.get("detach", 0)
+			if detach != 0:
+				_draft(tx, detach)
+				_leave(tx, detach)
+				tx.ends[detach] = {"to": _link_at(net, detach, {}).get("to")}
+				tx["detach"] = detach
 			_leave(tx, id)
 			_keep_anchors(edit)
 			edit.manual = true
@@ -307,6 +322,13 @@ func _group_owner(state: Dictionary, group: int) -> int:
 			if state[id].anchors.has(group):
 				return id
 	return 0
+
+
+func _state_owners(state: Dictionary) -> Dictionary:
+	var owners := {}
+	for id: int in state:
+		owners[id] = _group_owner(state, state[id].get("join", 0))
+	return owners
 
 
 func _match_markers(edit: Dictionary, points: PackedVector2Array) -> Variant:
@@ -670,8 +692,9 @@ func _dependency_open(net: SupplyNet, f: Fob, upstream: Fob,
 
 
 func _dependency_refusal(net: SupplyNet, f: Fob, upstream: Fob,
-		links: Dictionary, owners: Dictionary) -> String:
-	var seen: Dictionary = {f.get_instance_id(): true}
+		links: Dictionary, owners: Dictionary, selection: Dictionary = {}) -> String:
+	var root := f.get_instance_id()
+	var seen: Dictionary = {root: true}
 	var walk = upstream
 	while typeof(walk) != TYPE_NIL:
 		if not is_instance_valid(walk) or _network(walk) != net:
@@ -684,6 +707,10 @@ func _dependency_refusal(net: SupplyNet, f: Fob, upstream: Fob,
 		if link.get("roads", []).is_empty() or bool(link.get("wet", false)):
 			return UPSTREAM_CLOSED
 		var owner: int = owners[id] if owners.has(id) else _edit(walk, link).get("owner", 0)
+		# Only an upstream selection may release the final shared edge into its root.
+		if owner == root and not selection.is_empty() and not selection.has("detach"):
+			selection["detach"] = id
+			owner = 0
 		if owner != 0:
 			walk = _fob_from_id(owner)
 			if walk == null:
@@ -884,31 +911,30 @@ func _gate_at(net: SupplyNet, f: Fob) -> Vector3:
 	return net.gates[f.team]
 
 
-func _target_at(net: SupplyNet, f: Fob, to: Fob) -> Vector3:
-	return _upstream_target(net, f, to).at
-
-
-func _upstream_target(net: SupplyNet, f: Fob, to: Fob) -> Dictionary:
+func _upstream_target(net: SupplyNet, f: Fob, to: Fob, owners: Dictionary) -> Dictionary:
 	var gate := _gate_at(net, f)
 	if typeof(to) == TYPE_NIL and gate.is_finite():
 		return {"at": gate, "to": null}
-	var refusal := _upstream_refusal(net, f, to) if gate.is_finite() else "INVALID ROUTE"
+	var target := {"at": Vector3.INF, "to": to}
+	var refusal := _upstream_refusal(net, f, to, owners, target) if gate.is_finite() else "INVALID ROUTE"
 	if refusal.is_empty():
 		var at := to.delivery_point()
 		if at.is_finite():
-			return {"at": at, "to": to}
+			target.at = at
+			return target
 		refusal = "INVALID ROUTE"
 	return {"at": Vector3.INF, "to": to, "refusal": refusal}
 
 
-func _upstream_refusal(net: SupplyNet, f: Fob, to: Fob) -> String:
+func _upstream_refusal(net: SupplyNet, f: Fob, to: Fob, owners: Dictionary,
+		selection: Dictionary) -> String:
 	if (not is_instance_valid(to) or to.team != f.team or not to.built or to.hp <= 0):
 		return "INVALID ROUTE"
 	if to == f:
 		return SUPPLY_LOOP
 	if not net.is_live(to):
 		return UPSTREAM_CLOSED
-	var refusal := _dependency_refusal(net, f, to, {}, {})
+	var refusal := _dependency_refusal(net, f, to, {}, owners, selection)
 	if not refusal.is_empty():
 		return refusal
 

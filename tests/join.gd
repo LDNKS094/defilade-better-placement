@@ -246,6 +246,170 @@ func join_edit_blue_tail(shared, network, net: SupplyNet, branch: Fob, host: Fob
 	return ""
 
 
+func join_matrix_source(bp, network, net: SupplyNet, c: Fob, fobs: Array[Fob]) -> Fob:
+	for base: Fob in net.fobs:
+		if (not fobs.has(base) and base.team == c.team and base.built
+				and net.links.get(base.get_instance_id(), {}).get("to") == null
+				and not network.preview_upstream(c, base).is_empty()):
+			return base
+	net.credit(c.team, 5000.0)
+	var center: Vector3 = fobs[-1].global_position
+	for offset: Vector2 in [Vector2(180, 0), Vector2(0, 180), Vector2(-180, 0),
+			Vector2(0, -180), Vector2(220, 120), Vector2(-220, 120), Vector2(120, 260)]:
+		var site := center + Vector3(offset.x, 0.0, offset.y)
+		if not net.can_place(site, c.team):
+			continue
+		var base := join_build(bp, net, site)
+		if base == null:
+			continue
+		var direct: Dictionary = network.preview_upstream(base, null)
+		if not direct.is_empty() and network.apply(base, direct) and not network.preview_upstream(c, base).is_empty():
+			return base
+		net.on_fob_lost(base, true)
+	return null
+
+
+func join_dependency_state(network, net: SupplyNet, fobs: Array[Fob]) -> Array:
+	return [join_world(network, net, fobs), network._revision, join_road_shape(net.game.arena.plan.roads)]
+
+
+func join_reselect(network, net: SupplyNet, f: Fob, source, fobs: Array[Fob]) -> bool:
+	var before := join_dependency_state(network, net, fobs)
+	var candidate: Dictionary = network.preview_upstream(f, source)
+	return (not candidate.is_empty() and before == join_dependency_state(network, net, fobs)
+			and network.apply(f, candidate) and net.links[f.get_instance_id()].get("to") == source
+			and net.haul_path(f) == candidate.path)
+
+
+func join_matrix_rollback(network, net: SupplyNet, c: Fob, source: Fob, point: Vector2,
+		fobs: Array[Fob]) -> String:
+	var before := join_dependency_state(network, net, fobs)
+	var candidate: Dictionary = network.preview_upstream(c, source)
+	if candidate.is_empty() or before != join_dependency_state(network, net, fobs):
+		return "Mixed dependency preview failed or changed the live network"
+	var pad := Facility.new()
+	net.add_child(pad)
+	pad.game = net.game
+	pad.net = net
+	pad.kind = Facility.Kind.MEDIC_TENT
+	pad.team = c.team
+	pad.hp = 100
+	pad.global_position = Vector3(point.x, 0.0, point.y)
+	var center: Vector2 = pad.footprint_rect().get_center()
+	pad.global_position += Vector3(point.x - center.x, 0.0, point.y - center.y)
+	if not net.facilities.has(pad):
+		net.facilities.append(pad)
+	var edge: float = net.game.arena.half + 1024.0
+	var outside := Vector2.ONE * edge
+	var blocked: bool = SupplyNet._in_any(point, net._obstacles(outside, outside))
+	var obstructed := join_dependency_state(network, net, fobs)
+	var refused: bool = network.preview_upstream(c, source).is_empty()
+	var applied: bool = network.apply(c, candidate)
+	var unchanged := obstructed == join_dependency_state(network, net, fobs)
+	net.facilities.erase(pad)
+	pad.queue_free()
+	if not blocked or not refused or applied or not unchanged:
+		return "An invalid dependent branch preview or commit did not roll back the whole reselection"
+	return ""
+
+
+func join_dependency_matrix(bp, network, net: SupplyNet, b: Fob, c: Fob, d: Fob) -> String:
+	var fobs: Array[Fob] = [c, b, d]
+	var original_fobs := net.fobs.duplicate()
+	var a := join_matrix_source(bp, network, net, c, fobs)
+	if a == null:
+		return "Dependency matrix needs a fourth FOB with a direct route to the entry"
+	fobs.append(a)
+	var d_source = net.links[d.get_instance_id()].get("to")
+	var empty := PackedVector2Array()
+	if (not join_reselect(network, net, c, a, fobs) or not join_reselect(network, net, b, c, fobs)
+			or not join_reselect(network, net, d, b, fobs)):
+		return "Could not establish D → B → C → A"
+	var before := join_dependency_state(network, net, fobs)
+	if (not network.preview_upstream(c, d).is_empty() or not network.preview_upstream(c, b).is_empty()
+			or before != join_dependency_state(network, net, fobs)):
+		return "True transport cycle was allowed or changed the live routes"
+
+	var local: Dictionary = network.current(b)
+	var waypoint := join_point_preview(network, b, local.roads.slice(0, local.editable_count), empty, 0)
+	if waypoint.is_empty() or not network.apply(b, waypoint):
+		return "Dependency matrix needs a branch-exclusive waypoint"
+	var prefix: PackedVector2Array = waypoint.points
+	before = join_dependency_state(network, net, fobs)
+	var first := join_preview_midway(network, b, c, network.current(c).roads, prefix)
+	if (first.is_empty() or before != join_dependency_state(network, net, fobs) or not network.apply(b, first.candidate)
+			or not join_matches(network, net, b, c, first.at, prefix)
+			or net.links[b.get_instance_id()].get("to") != a):
+		return "B did not join C → A while retaining its exclusive waypoint"
+
+	var rollback := join_matrix_rollback(network, net, c, d, prefix[0], fobs)
+	if not rollback.is_empty():
+		return rollback
+	if (not join_reselect(network, net, c, d, fobs) or not join_detached(network, net, b, a, prefix)
+			or not join_detached(network, net, d, b, empty) or not join_detached(network, net, c, d, empty)):
+		return "Mixed D → B join chain did not release only B and retain transport dependencies"
+	if (not join_reselect(network, net, c, a, fobs) or not join_reselect(network, net, d, a, fobs)
+			or not join_reselect(network, net, b, c, fobs)):
+		return "Could not restore independent sources for the nested shared chain"
+
+	before = join_dependency_state(network, net, fobs)
+	var mixed := join_preview_midway(network, b, c, network.current(c).roads, prefix)
+	if (mixed.is_empty() or before != join_dependency_state(network, net, fobs)
+			or not network.apply(b, mixed.candidate)):
+		return "Could not restore B's join for the nested shared chain"
+	local = network.current(b)
+	before = join_dependency_state(network, net, fobs)
+	var nested := join_preview_midway(network, d, b, local.roads.slice(0, local.editable_count))
+	if (nested.is_empty() or before != join_dependency_state(network, net, fobs)
+			or not network.apply(d, nested.candidate)):
+		return "D could not join B's exclusive branch"
+	var joined: Dictionary = network.current(d)
+	if (joined.get("join_owner") != b or not join_shared_route(joined, nested.at, empty)
+			or not join_tail_matches(joined, network.current(b).roads, nested.at)
+			or net.links[d.get_instance_id()].get("to") != a):
+		return "D did not share B's exclusive branch and effective source"
+	if not join_reselect(network, net, c, d, fobs):
+		return "C could not select D in the nested shared chain"
+	var detached: Dictionary = network.current(b)
+	if (detached.get("join_owner") != null or net.links[b.get_instance_id()].get("to") != a
+			or not join_shared_route(detached, nested.at, prefix)
+			or not join_matches(network, net, d, b, nested.at, empty)
+			or not join_detached(network, net, c, d, empty)):
+		return "Nested reselection did not retain D's join and B's exclusive waypoint"
+	if (not join_reselect(network, net, c, a, fobs) or not join_reselect(network, net, d, a, fobs)
+			or not join_reselect(network, net, b, c, fobs)):
+		return "Could not reset the nested shared chain for the same-point case"
+
+	before = join_dependency_state(network, net, fobs)
+	var pair := join_preview_midway(network, b, c, network.current(c).roads, prefix, d)
+	if pair.is_empty() or before != join_dependency_state(network, net, fobs) or not network.apply(b, pair.candidate):
+		return "Could not join B to C before the shared-point reselection"
+	var at: Vector2 = pair.at
+	before = join_dependency_state(network, net, fobs)
+	var peer: Dictionary = network.preview_join(d, PackedVector2Array([at]), 0, c, at)
+	if (peer.is_empty() or before != join_dependency_state(network, net, fobs) or not network.apply(d, peer)
+			or not join_matches(network, net, d, c, at, empty)):
+		return "Could not join D to the same anchor as B"
+	if (not join_reselect(network, net, c, b, fobs) or not join_detached(network, net, b, a, prefix)
+			or not join_shared_route(network.current(c), at, empty)
+			or not join_matches(network, net, d, c, at, empty)
+			or net.links[d.get_instance_id()].get("to") != b
+			or not join_path_contains(net.haul_path(b), prefix[0])):
+		return "C → B did not retain B's exclusive waypoint and D's shared anchor"
+	before = join_dependency_state(network, net, fobs)
+	if not network.preview_upstream(b, c).is_empty() or before != join_dependency_state(network, net, fobs):
+		return "Reselecting C from B after the split was not rejected as a true transport cycle"
+
+	if (not join_reselect(network, net, d, null, fobs) or not join_reselect(network, net, c, null, fobs)
+			or not join_reselect(network, net, b, c, fobs)
+			or not join_reselect(network, net, d, d_source, fobs)):
+		return "Could not restore the original join fixture after the dependency matrix"
+	if not original_fobs.has(a):
+		net.on_fob_lost(a, true)
+	print("PROBE join dependency matrix passed")
+	return ""
+
+
 func probe() -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null:
@@ -282,6 +446,10 @@ func probe() -> String:
 		return "Could not build the second branch FOB at (-420, 0, -220)"
 	if not network.can_join(peer, owner):
 		return "The second branch FOB at (-420, 0, -220) cannot join the target route"
+
+	var dependency_error := join_dependency_matrix(bp, network, net, f, owner, peer)
+	if not dependency_error.is_empty():
+		return dependency_error
 
 	var fobs: Array[Fob] = [owner, f, peer]
 	var empty := PackedVector2Array()
