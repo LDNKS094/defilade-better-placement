@@ -40,24 +40,6 @@ func waypoint_ends(roads: Array, points: PackedVector2Array, count: int) -> Pack
 	return ends
 
 
-# A coordinate-only caller can join only if all hits identify one road position.
-func unique_join_segment(roads: Array, count: int, at: Vector2) -> int:
-	var found := -1
-	for i in count:
-		var road: TownPlan.Road = roads[i]
-		var projection := Geometry2D.get_closest_point_to_segment(at, road.a, road.b)
-		if projection.distance_to(at) > JOIN_EPSILON:
-			continue
-		var segment := i
-		if (i > 0 and at.distance_to(road.a) <= JOIN_EPSILON
-				and at.distance_to(roads[i - 1].b) <= JOIN_EPSILON):
-			segment -= 1
-		if found >= 0 and found != segment:
-			return -1
-		found = segment
-	return found
-
-
 func retain_branch(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
 		target: Dictionary,
 		links: Dictionary) -> Dictionary:

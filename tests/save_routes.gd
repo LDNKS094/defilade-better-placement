@@ -24,13 +24,14 @@ func route_save_join(network, branch: Fob, host: Fob) -> Dictionary:
 		if local.a.distance_to(local.b) < 2.0:
 			continue
 		var point: Vector2 = local.a.lerp(local.b, 0.5)
-		for road: TownPlan.Road in host_route.roads:
+		for segment in host_route.roads.size():
+			var road: TownPlan.Road = host_route.roads[segment]
 			if road.a.distance_to(road.b) < 2.0:
 				continue
 			for weight: float in [0.5, 0.25, 0.75]:
 				var at: Vector2 = road.a.lerp(road.b, weight)
 				var points := PackedVector2Array([point, at])
-				var candidate: Dictionary = network.preview_join(branch, points, 1, host, at)
+				var candidate: Dictionary = network.preview_join(branch, points, 1, host, at, segment)
 				if not candidate.is_empty():
 					return candidate
 	return {}

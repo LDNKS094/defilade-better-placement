@@ -177,7 +177,7 @@ func request_join(net: SupplyNet, f: Fob, tx: Dictionary, edit: Dictionary,
 	var at: Vector2 = request.at
 	if not at.is_finite() or not can_join(net, f, owner, {}, {}):
 		return false
-	var site := _join_site(net, tx.state, owner.get_instance_id(), at, request.get("segment", -1))
+	var site := _join_site(net, tx.state, owner.get_instance_id(), at, request.segment)
 	if site.is_empty() or site.owner == f.get_instance_id():
 		return false
 	var points: PackedVector2Array = request.points.duplicate()
@@ -232,8 +232,6 @@ func _join_site(net: SupplyNet, state: Dictionary, id: int, at: Vector2, segment
 	var group: int = edit.get("join", 0)
 	var host := group_owner(state, group)
 	var limit := roads.size() if host != 0 else count
-	if segment == -1:
-		segment = _solver.unique_join_segment(roads, limit, at)
 	if segment < 0 or segment >= limit:
 		return {}
 	var road: TownPlan.Road = roads[segment]

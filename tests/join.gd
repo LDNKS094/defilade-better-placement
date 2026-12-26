@@ -87,17 +87,19 @@ func join_check_clearance(samples: PackedVector2Array, route: Dictionary, stage:
 
 func join_preview_midway(network, f: Fob, owner: Fob, roads: Array,
 		prefix: PackedVector2Array = PackedVector2Array(), peer: Fob = null) -> Dictionary:
-	for road: TownPlan.Road in roads:
+	for segment in roads.size():
+		var road: TownPlan.Road = roads[segment]
 		if road.a.distance_to(road.b) < 2.0:
 			continue
 		for weight: float in [0.5, 0.25, 0.75]:
 			var at: Vector2 = road.a.lerp(road.b, weight)
 			var points := prefix.duplicate()
 			points.append(at)
-			var candidate: Dictionary = network.preview_join(f, points, prefix.size(), owner, at)
+			var candidate: Dictionary = network.preview_join(f, points, prefix.size(), owner, at, segment)
 			if candidate.is_empty():
 				continue
-			if peer != null and network.preview_join(peer, PackedVector2Array([at]), 0, owner, at).is_empty():
+			if peer != null and network.preview_join(peer, PackedVector2Array([at]), 0,
+					owner, at, segment).is_empty():
 				continue
 			return {"at": at, "candidate": candidate, "side": (road.b - road.a).normalized().orthogonal()}
 	return {}
@@ -112,6 +114,11 @@ func join_shared_index(route: Dictionary, at: Vector2) -> int:
 	if index < 0 or index >= points.size():
 		return -1
 	return index if points[index].distance_to(at) <= JOIN_TEST_EPSILON else -1
+
+
+func join_waypoint_segment(network, route: Dictionary, index: int) -> int:
+	var ends: PackedInt32Array = network.waypoint_ends(route.roads, route.points, route.editable_count)
+	return ends[index] if index >= 0 and index < ends.size() else -1
 
 
 func join_shared_route(route: Dictionary, at: Vector2, ordinary: PackedVector2Array) -> bool:
@@ -401,7 +408,11 @@ func join_dependency_matrix(bp, network, net: SupplyNet, b: Fob, c: Fob, d: Fob)
 		return "Could not join B to C before the shared-point reselection"
 	var at: Vector2 = pair.at
 	before = join_dependency_state(network, net, fobs)
-	var peer: Dictionary = network.preview_join(d, PackedVector2Array([at]), 0, c, at)
+	var host_route: Dictionary = network.current(c)
+	var segment := join_waypoint_segment(network, host_route, join_shared_index(host_route, at))
+	if segment < 0:
+		return "Could not locate the shared junction on the host road"
+	var peer: Dictionary = network.preview_join(d, PackedVector2Array([at]), 0, c, at, segment)
 	if (peer.is_empty() or before != join_dependency_state(network, net, fobs) or not network.apply(d, peer)
 			or not join_matches(network, net, d, c, at, empty)):
 		return "Could not join D to the same anchor as B"
@@ -522,7 +533,8 @@ func join_split_clearance(network, net: SupplyNet, host: Fob, peer: Fob) -> Stri
 	if not join_reselect(network, net, host, null, fobs):
 		return "Could not prepare the direct route for the road split"
 	var way: WayField = net.game.arena.way
-	var roads: Array = network.current(host).roads.duplicate()
+	var host_roads: Array = network.current(host).roads
+	var roads := host_roads.duplicate()
 	roads.sort_custom(func(a: TownPlan.Road, b: TownPlan.Road) -> bool:
 		return a.a.distance_squared_to(a.b) > b.a.distance_squared_to(b.b))
 	var problem := "Could not find a covered road to split"
@@ -534,7 +546,8 @@ func join_split_clearance(network, net: SupplyNet, host: Fob, peer: Fob) -> Stri
 		var second: Vector2 = road.a.lerp(road.b, 0.75)
 		if not way.covers(first, 0.0) or not way.covers(second, 0.0):
 			continue
-		var candidate: Dictionary = network.preview_join(peer, PackedVector2Array([mid]), 0, host, mid)
+		var segment := host_roads.find(road)
+		var candidate: Dictionary = network.preview_join(peer, PackedVector2Array([mid]), 0, host, mid, segment)
 		if candidate.is_empty():
 			continue
 		if not network.apply(peer, candidate) or not join_matches(network, net, peer, host, mid, PackedVector2Array()):
@@ -588,12 +601,9 @@ func join_waypoint_matches(network, net: SupplyNet) -> String:
 	var state := {fixture_id: {"points": ordered, "markers": PackedInt32Array([0, 0, 0])}}
 	net.links[fixture_id] = {"roads": roads}
 	var constraints = network._constraints
-	var unspecified: Dictionary = constraints._join_site(net, state, fixture_id, crossing, -1)
 	var first: Dictionary = constraints._join_site(net, state, fixture_id, crossing, 0)
 	var second: Dictionary = constraints._join_site(net, state, fixture_id, crossing, 3)
 	net.links.erase(fixture_id)
-	if not unspecified.is_empty():
-		return "Coordinate-only join accepted an ambiguous self-crossing"
 	if first.get("slot") != 0 or second.get("slot") != 2:
 		return "Explicit join segments did not select distinct self-crossing waypoints"
 	return ""
@@ -691,7 +701,7 @@ func probe() -> String:
 	var reverse_road: TownPlan.Road = joined.roads[0]
 	var reverse_at: Vector2 = reverse_road.a.lerp(reverse_road.b, 0.5)
 	if (network.can_join(owner, f)
-			or not network.preview_join(owner, PackedVector2Array([reverse_at]), 0, f, reverse_at).is_empty()):
+			or not network.preview_join(owner, PackedVector2Array([reverse_at]), 0, f, reverse_at, 0).is_empty()):
 		return "Reverse road join was allowed to create a dependency cycle"
 	var branch_edit := join_point_preview(network, f, joined.roads.slice(0, joined.editable_count), joined.points, 0)
 	if before != join_world(network, net, fobs):
@@ -773,7 +783,11 @@ func probe() -> String:
 		if index < 0:
 			return "The first branch did not publish its committed junction"
 		at = first_join.points[index]
-		var second: Dictionary = network.preview_join(peer, PackedVector2Array([at]), 0, owner, at)
+		var host_route: Dictionary = network.current(owner)
+		var segment := join_waypoint_segment(network, host_route, join_shared_index(host_route, at))
+		if segment < 0:
+			return "Could not locate the shared junction on the host road"
+		var second: Dictionary = network.preview_join(peer, PackedVector2Array([at]), 0, owner, at, segment)
 		if (second.is_empty() or not network.apply(peer, second)
 				or not join_shared_route(network.current(owner), at, ordinary)
 				or not join_matches(network, net, f, owner, at, prefix)
@@ -813,7 +827,11 @@ func probe() -> String:
 		return "Quiet removal changed the independent branch link or its haul path endpoints"
 
 	at = ordinary[0]
-	var existing: Dictionary = network.preview_join(f, PackedVector2Array([at]), 0, owner, at)
+	var ordinary_route: Dictionary = network.current(owner)
+	var ordinary_segment := join_waypoint_segment(network, ordinary_route, 0)
+	if ordinary_segment < 0:
+		return "Could not locate the ordinary waypoint on the host road"
+	var existing: Dictionary = network.preview_join(f, PackedVector2Array([at]), 0, owner, at, ordinary_segment)
 	if (existing.is_empty() or not network.apply(f, existing)
 			or not join_shared_route(network.current(owner), at, empty)
 			or not join_matches(network, net, f, owner, at, empty)):

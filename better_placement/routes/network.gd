@@ -135,8 +135,8 @@ func can_join(f: Fob, owner: Fob) -> bool:
 
 
 func preview_join(f: Fob, points: PackedVector2Array, index: int, owner: Fob,
-		at: Vector2, segment: int = -1) -> Dictionary:
-	if not is_instance_valid(owner) or index < 0 or index >= points.size() or segment < -1:
+		at: Vector2, segment: int) -> Dictionary:
+	if not is_instance_valid(owner) or index < 0 or index >= points.size() or segment < 0:
 		return {}
 	return _preview(f, {"kind": "join", "points": points.slice(0, index + 1),
 		"owner": owner.get_instance_id(), "at": at, "segment": segment})
