@@ -2,7 +2,7 @@ extends RefCounted
 
 const TARGET_RADIUS := 18.0
 const POINT_RADIUS := 10.0
-const JOIN_POINT_RADIUS := 13.0
+const SHARED_POINT_RADIUS := 13.0
 const JOIN_SNAP_RADIUS := 14.0
 const ROAD_OVERLAP_EPSILON := 0.01
 const ROAD_RADIUS := 8.0
@@ -14,6 +14,7 @@ var menu
 var _network
 var _fob: Fob
 var _route_state := []
+var _point_state := {}
 var _current := {}
 var _candidate := {}
 var _captured := 0
@@ -106,9 +107,13 @@ func take_unhandled(event: InputEvent) -> bool:
 		if point < 0:
 			return false
 		_capture(event.button_index)
-		var points: PackedVector2Array = _current.points.duplicate()
-		points.remove_at(point)
-		_apply(_network.preview(_fob, points))
+		var shared_indices: PackedInt32Array = _current.get("shared_indices", PackedInt32Array())
+		if shared_indices.has(point):
+			_apply(_network.preview_delete(_fob, point))
+		else:
+			var points: PackedVector2Array = _current.points.duplicate()
+			points.remove_at(point)
+			_apply(_network.preview(_fob, points))
 		return true
 
 	var origin: Vector2
@@ -171,13 +176,18 @@ func _sync_selection() -> void:
 		cancel()
 		_fob = null
 		_route_state = []
+		_point_state = {}
 		_current = {}
 		return
 	var state := _read_route_state(selected)
-	if not is_instance_valid(_fob) or selected != _fob or not _same_route(state, _route_state):
+	var point_state: Dictionary = _network.point_state(selected)
+	# A point can become shared while its native roads stay in place.
+	if (not is_instance_valid(_fob) or selected != _fob or not _same_route(state, _route_state)
+			or point_state != _point_state):
 		cancel()
 		_fob = selected
 		_route_state = state
+		_point_state = point_state
 		_current = _network.current(_fob)
 
 func _selected_fob() -> Fob:
@@ -293,14 +303,16 @@ func _point_at(camera: Camera3D, cursor: Vector2) -> int:
 	var points: PackedVector2Array = _current.points
 	var index := -1
 	var best := INF
-	var join_index := points.size() - 1 if is_instance_valid(_current.get("join_owner")) else -1
+	var shared_indices: PackedInt32Array = _current.get("shared_indices", PackedInt32Array())
 	for i in points.size():
 		var at := _road_world(points[i])
 		if camera.is_position_behind(at):
 			continue
 		var distance := camera.unproject_position(at).distance_squared_to(cursor)
-		var radius := JOIN_POINT_RADIUS if i == join_index else POINT_RADIUS
-		if distance <= radius * radius and (distance < best or (i == join_index and distance == best)):
+		var shared := shared_indices.has(i)
+		var radius := SHARED_POINT_RADIUS if shared else POINT_RADIUS
+		if distance <= radius * radius and (distance < best or (shared and distance == best
+				and not shared_indices.has(index))):
 			index = i
 			best = distance
 	return index
@@ -348,7 +360,7 @@ func _segment_fraction(point: Vector2, a: Vector2, b: Vector2) -> float:
 		return 0.0
 	return clampf((point - a).dot(span) / length_squared, 0.0, 1.0)
 
-func _join_projections(camera: Camera3D, cursor: Vector2) -> Array[Dictionary]:
+func _join_snap_targets(camera: Camera3D, cursor: Vector2) -> Array[Dictionary]:
 	var net: SupplyNet = command.game.supply
 	var nearby: Array[Dictionary] = []
 	var radius_squared := JOIN_SNAP_RADIUS * JOIN_SNAP_RADIUS
@@ -358,17 +370,43 @@ func _join_projections(camera: Camera3D, cursor: Vector2) -> Array[Dictionary]:
 		if not is_instance_valid(owner) or owner == _fob or owner.team != _fob.team:
 			continue
 		var link: Dictionary = net.links.get(owner.get_instance_id(), {})
-		for road in link.get("roads", []):
+		var roads: Array = link.get("roads", [])
+		if roads.is_empty():
+			continue
+		var point_state: Dictionary = _network.point_state(owner)
+		if point_state.is_empty():
+			continue
+		# The branch shows its join point too. Only the owner can accept a new join there.
+		var join_at := Vector2.INF
+		if is_instance_valid(point_state.get("join_owner")):
+			join_at = link.get("spur", Vector2.INF)
+		var points: PackedVector2Array = point_state.get("points", PackedVector2Array())
+		for at in points:
+			if join_at.is_finite() and at.is_equal_approx(join_at):
+				continue
+			var world := _road_world(at)
+			if depth.distance_to(world) < camera.near:
+				continue
+			var distance := camera.unproject_position(world).distance_squared_to(cursor)
+			if distance <= radius_squared:
+				nearby.append({"owner": owner, "at": at, "distance": distance, "point": true,
+					"order": nearby.size()})
+		var editable_count := clampi(int(point_state.get("editable_count", roads.size())), 0, roads.size())
+		for i in editable_count:
+			var road = roads[i]
 			var a: Vector2 = road.a
 			var b: Vector2 = road.b
 			var hit := _road_hit(camera, depth, cursor, road)
 			if hit.y > radius_squared:
 				continue
 			var at := a.lerp(b, hit.x)
-			if _overlaps_current(a, b, at):
+			if (join_at.is_finite() and at.is_equal_approx(join_at)) or _overlaps_current(a, b, at):
 				continue
-			nearby.append({"owner": owner, "at": at, "distance": hit.y, "order": nearby.size()})
+			nearby.append({"owner": owner, "at": at, "distance": hit.y, "point": false,
+				"order": nearby.size()})
 	nearby.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if a.point != b.point:
+			return a.point
 		if a.distance == b.distance:
 			return a.order < b.order
 		return a.distance < b.distance)
@@ -412,7 +450,7 @@ func _road_hit(camera: Camera3D, depth: Plane, cursor: Vector2, road) -> Vector2
 func _preview_join(camera: Camera3D, cursor: Vector2, points: PackedVector2Array) -> Dictionary:
 	var eligible := {}
 	var attempted := {}
-	for projection in _join_projections(camera, cursor):
+	for projection in _join_snap_targets(camera, cursor):
 		var owner: Fob = projection.owner
 		if not eligible.has(owner):
 			eligible[owner] = _network.can_join(_fob, owner)
@@ -475,6 +513,11 @@ func _update_candidate(cursor: Vector2, recheck: bool = false) -> void:
 	_last_cursor = cursor
 	_last_view = view
 	var target := _ground() + _offset
+	var shared_indices: PackedInt32Array = _current.get("shared_indices", PackedInt32Array())
+	if not _insert and shared_indices.has(_drag_index):
+		_candidate = _network.preview_move(_fob, _drag_index, target) if target.is_finite() else {}
+		_hover_route_state = []
+		return
 	var points: PackedVector2Array = _current.points.duplicate()
 	if _insert:
 		points.insert(_drag_index, target)
@@ -493,4 +536,5 @@ func _apply(candidate: Dictionary) -> bool:
 
 func _refresh_route() -> void:
 	_route_state = _read_route_state(_fob)
+	_point_state = _network.point_state(_fob)
 	_current = _network.current(_fob)

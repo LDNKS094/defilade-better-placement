@@ -7,7 +7,6 @@ const FAINT_INK := Color(Color("#6febab"), 0.60)
 const ARC_INK := Color(Color("#eef2ef"), 0.30)
 const TARGET_INK := Color(Color("#6bff7a"), 0.60)
 const REFUSAL_INK := Color("#ff644d")
-const WARNING_INK := Color(1.0, 0.58, 0.43)
 const ROUTE_WIDTH := 2.0
 const ARC_WIDTH := 2.5
 const ENTRANCE_RADIUS := 18.0
@@ -138,25 +137,6 @@ func _draw() -> void:
 			readout.draw(self, net, _fob, _candidate, card_anchor, refusal)
 		else:
 			readout.clear()
-	var disconnect_count := int(_candidate.get("disconnect_count", 0))
-	if _dragging and disconnect_count > 0:
-		_draw_disconnect_warning(disconnect_count)
-
-func _draw_disconnect_warning(count: int) -> void:
-	var message := "%d downstream routes may disconnect" % count
-	if count == 1:
-		message = "1 downstream route may disconnect"
-	var font := get_theme_default_font()
-	var font_size := get_theme_default_font_size()
-	var label_size := font.get_string_size(message, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
-	var padding := Vector2(8.0, 4.0)
-	var box_size := label_size + padding * 2.0
-	var bounds := get_viewport_rect()
-	var at := _cursor - Vector2(box_size.x * 0.5, box_size.y + 18.0)
-	at = at.clamp(bounds.position, (bounds.end - box_size).max(bounds.position))
-	draw_rect(Rect2(at, box_size), Color(0.13, 0.065, 0.04, 0.96))
-	draw_string(font, at + padding + Vector2.DOWN * font.get_ascent(font_size), message,
-		HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, WARNING_INK)
 
 func _draw_upstream(cam: Camera3D, near_plane: Plane, previewing: bool, refused: bool) -> Rect2:
 	var from := _fob.global_position + Vector3.UP * ROAD_LIFT
@@ -381,18 +361,18 @@ func _diamond(center: Vector2, radius: float) -> PackedVector2Array:
 func _draw_route_points(net: SupplyNet, cam: Camera3D, near_plane: Plane, ground: Dictionary,
 		route: Dictionary, ink: Color, tail_ink: Color, exclude: PackedVector2Array = PackedVector2Array()) -> void:
 	var points: PackedVector2Array = route.get("points", PackedVector2Array())
-	var join_index := points.size() - 1 if is_instance_valid(route.get("join_owner")) else -1
+	var shared_indices: PackedInt32Array = route.get("shared_indices", PackedInt32Array())
 	for i in points.size():
 		var point := points[i]
 		if not exclude.has(point):
-			var joined := i == join_index
-			_draw_point(cam, near_plane, _on_ground(net.game, ground, point), tail_ink if joined else ink, joined)
+			var shared := shared_indices.has(i)
+			_draw_point(cam, near_plane, _on_ground(net.game, ground, point), tail_ink if shared else ink, shared)
 
-func _draw_point(cam: Camera3D, near_plane: Plane, world: Vector3, ink: Color, joined: bool) -> void:
+func _draw_point(cam: Camera3D, near_plane: Plane, world: Vector3, ink: Color, shared: bool) -> void:
 	if near_plane.distance_to(world) < 0.0:
 		return
 	var screen := cam.unproject_position(world)
-	if joined:
+	if shared:
 		draw_circle(screen, 8.0, Color(0.07, 0.13, 0.10, ink.a * 0.92), true, -1.0, true)
 		draw_arc(screen, 8.0, 0.0, TAU, 24, ink, 2.0, true)
 		draw_circle(screen, 2.4, ink, true, -1.0, true)

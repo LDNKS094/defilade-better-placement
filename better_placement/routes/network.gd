@@ -5,22 +5,52 @@ const SPUR_GAP := 1.05
 const SUPPLY_LOOP := "WOULD CREATE A SUPPLY LOOP"
 const UPSTREAM_CLOSED := "UPSTREAM HAS NO OPEN SUPPLY ROUTE"
 
+# Each edit pairs its points with group IDs (zero for ordinary points).
+# The host records whether each anchor was an ordinary point before joining.
 var _edits: Dictionary = {}
+var _next_group := 1
+var _revision := 0
 
 
-func current(f: Fob) -> Dictionary:
+func point_state(f: Fob) -> Dictionary:
 	var net := _network(f)
 	if net == null:
 		return {}
-	var link: Dictionary = net.links.get(f.get_instance_id(), {})
+	var id := f.get_instance_id()
+	var link := _link_at(net, id, {})
 	var roads: Array = link.get("roads", [])
-	var path := net.haul_path(f)
-	if roads.is_empty() or path.is_empty():
+	if roads.is_empty():
 		return {}
 	var edit := _edit(f, link)
-	var result := {"roads": _copy_roads(roads), "points": edit.get("points", PackedVector2Array()),
-			"path": path, "editable_count": maxi(0, _editable_count(link, roads, edit))}
-	var owner := _fob_from_id(edit.get("owner", 0))
+	var count := maxi(0, _editable_count(link, roads, edit))
+	if edit.is_empty():
+		return _point_result({}, count, 0)
+	edit = _visible_edit(net, edit)
+	return _point_result(edit, count, edit.owner)
+
+
+func current(f: Fob) -> Dictionary:
+	var result := point_state(f)
+	if result.is_empty():
+		return {}
+	var net := _network(f)
+	var route := net.haul_path(f)
+	if route.is_empty():
+		return {}
+	result["path"] = route
+	result["roads"] = _copy_roads(net.links[f.get_instance_id()].roads)
+	return result
+
+
+func _point_result(edit: Dictionary, count: int, owner_id: int) -> Dictionary:
+	var points: PackedVector2Array = edit.get("points", PackedVector2Array())
+	var markers: PackedInt32Array = edit.get("markers", PackedInt32Array())
+	var indices := PackedInt32Array()
+	for i in markers.size():
+		if markers[i] != 0:
+			indices.append(i)
+	var result := {"points": points.duplicate(), "shared_indices": indices, "editable_count": count}
+	var owner := _fob_from_id(owner_id)
 	if owner != null:
 		result["join_owner"] = owner
 	return result
@@ -54,31 +84,24 @@ func _upstream_targets(f: Fob, include_refusals: bool) -> Array[Dictionary]:
 
 
 func preview_upstream(f: Fob, to: Fob) -> Dictionary:
-	var net := _network(f)
-	if net == null:
-		return {}
-	var at := _target_at(net, f, to)
-	if not at.is_finite():
-		return {}
-	var link: Dictionary = net.links.get(f.get_instance_id(), {})
-	var edit := _edit(f, link)
-	return _preview(net, f, link, edit, PackedVector2Array(), {"upstream": to})
+	return _preview(f, {"kind": "upstream", "to": to})
 
 
 func is_manual(f: Fob) -> bool:
 	var net := _network(f)
-	if net == null:
-		return false
-	var link: Dictionary = net.links.get(f.get_instance_id(), {})
-	return bool(_edit(f, link).get("manual", false))
+	return net != null and bool(_edit(f, _link_at(net, f.get_instance_id(), {})).get("manual", false))
 
 
 func preview(f: Fob, points: PackedVector2Array) -> Dictionary:
-	var net := _network(f)
-	if net == null:
-		return {}
-	var link: Dictionary = net.links.get(f.get_instance_id(), {})
-	return _preview(net, f, link, _edit(f, link), points)
+	return _preview(f, {"kind": "points", "points": points.duplicate()})
+
+
+func preview_move(f: Fob, index: int, at: Vector2) -> Dictionary:
+	return _preview(f, {"kind": "move", "index": index, "at": at})
+
+
+func preview_delete(f: Fob, index: int) -> Dictionary:
+	return _preview(f, {"kind": "delete", "index": index})
 
 
 func can_join(f: Fob, owner: Fob) -> bool:
@@ -88,39 +111,26 @@ func can_join(f: Fob, owner: Fob) -> bool:
 
 func preview_join(f: Fob, points: PackedVector2Array, index: int, owner: Fob,
 		at: Vector2) -> Dictionary:
+	if not is_instance_valid(owner) or index < 0 or index >= points.size():
+		return {}
+	return _preview(f, {"kind": "join", "points": points.slice(0, index + 1),
+		"owner": owner.get_instance_id(), "at": at})
+
+
+func _preview(f: Fob, request: Dictionary) -> Dictionary:
 	var net := _network(f)
-	if net == null or not is_instance_valid(owner) or not at.is_finite():
+	if net == null:
 		return {}
-	if index < 0 or index >= points.size():
+	var tx := _plan(net, f, request)
+	if tx.is_empty():
 		return {}
-	var link: Dictionary = net.links.get(f.get_instance_id(), {})
-	var kept := points.slice(0, index + 1)
-	kept[index] = at
-	return _preview(net, f, link, _edit(f, link), kept, {"joining": owner.get_instance_id()})
-
-
-func _preview(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
-		points: PackedVector2Array, request: Dictionary = {}) -> Dictionary:
-	var target := _edit_target(net, f, link, edit, points, request)
-	if target.has("invalid"):
-		return {}
-	var route := _prepare(net, f, link, edit, points, target)
-	if route.is_empty():
-		return {}
-	var source := _link_ref(link)
-	source["network"] = get_instance_id()
-	source["fob"] = f.get_instance_id()
-	source["manual"] = bool(edit.get("manual", false))
-	source["owner"] = edit.get("owner", 0)
-	source["request"] = request
-	source["wet"] = bool(link.get("wet", false))
-	source["points"] = edit.get("points", PackedVector2Array())
-	var result := {"roads": route.roads, "points": points, "path": route.path,
-			"editable_count": route.editable_count, "_source": source, "disconnect_count": 0}
-	if target.has("owner"):
-		result["join_owner"] = _fob_from_id(target.owner)
-	if _route_changed(link, edit, route, target):
-		result.disconnect_count = _preview_followers(net, f, route, target, link)
+	var id := f.get_instance_id()
+	var route: Dictionary = tx.plans[id].route
+	var result := _point_result(tx.state[id], route.editable_count, tx.owners[id])
+	result["roads"] = route.roads
+	result["path"] = route.path
+	result["_source"] = {"network": get_instance_id(), "fob": id, "revision": _revision,
+		"request": request, "plans": tx.plans}
 	return result
 
 
@@ -129,51 +139,430 @@ func apply(f: Fob, candidate: Dictionary) -> bool:
 	if net == null or Net.puppet():
 		return false
 	var id := f.get_instance_id()
-	var link: Dictionary = net.links.get(id, {})
-	var edit := _edit(f, link)
 	var source = candidate.get("_source")
-	if not source is Dictionary or source.get("network") != get_instance_id() or source.get("fob") != id:
+	if (not source is Dictionary or source.get("network") != get_instance_id()
+			or source.get("fob") != id or source.get("revision") != _revision
+			or not source.get("request") is Dictionary or not source.get("plans") is Dictionary):
 		return false
-	if (not _same_link(link, source) or bool(link.get("wet", false)) != source.get("wet")
-			or edit.get("points", PackedVector2Array()) != source.get("points")
-			or bool(edit.get("manual", false)) != source.get("manual")
-			or edit.get("owner", 0) != source.get("owner")):
+	var tx := _plan(net, f, source.request)
+	if tx.is_empty() or tx.plans.size() != source.plans.size():
 		return false
-	if (not candidate.get("points") is PackedVector2Array or not candidate.get("roads") is Array
-			or not source.get("request") is Dictionary):
-		return false
-	var points: PackedVector2Array = candidate.points
-	var request: Dictionary = source.request
-	if request.has("upstream") and not points.is_empty():
-		return false
-	var target := _edit_target(net, f, link, edit, points, request)
-	if target.has("invalid"):
-		return false
-	var route := _prepare(net, f, link, edit, points, target)
-	if (route.is_empty() or candidate.get("path") != route.path
-			or candidate.get("editable_count") != route.editable_count
+	var route: Dictionary = tx.plans[id].route
+	var expected := _point_result(tx.state[id], route.editable_count, tx.owners[id])
+	for key in ["points", "shared_indices", "join_owner", "editable_count"]:
+		if candidate.get(key) != expected.get(key):
+			return false
+	if (candidate.get("path") != route.path or not candidate.get("roads") is Array
 			or not _same_roads(candidate.roads, route.roads)):
 		return false
-
-	if _route_changed(link, edit, route, target):
-		var followers := _followers(net, f)
-		_install(net, f, link, route, target)
-		_save_edit(net, f, edit, route, target, points)
-		_update_followers(net, followers)
-		net._haul_len.clear()
-		net._recompute_live()
-		_rebake(net)
-	else:
-		_save_edit(net, f, edit, route, target, points)
+	for changed: int in tx.plans:
+		var before: Dictionary = source.plans.get(changed, {})
+		var after: Dictionary = tx.plans[changed]
+		if (before.is_empty() or not _same_link(after.source, before.source)
+				or after.source.wet != before.source.wet or after.target.get("to") != before.target.get("to")
+				or after.target.get("owner") != before.target.get("owner")
+				or after.target.get("at") != before.target.get("at") or after.route.path != before.route.path
+				or not _same_roads(after.route.roads, before.route.roads)):
+			return false
+	_commit(net, tx)
 	return true
 
 
-func _route_changed(link: Dictionary, edit: Dictionary, route: Dictionary,
-		target: Dictionary) -> bool:
-	return (bool(link.get("wet", false)) or not _same_roads(link.get("roads", []), route.roads)
-			or (not target.is_empty() and (target.to != link.get("to")
-			or target.get("owner", 0) != edit.get("owner", 0)
-			or (target.at if target.has("owner") else null) != link.get("spur"))))
+func _plan(net: SupplyNet, f: Fob, request: Dictionary) -> Dictionary:
+	var tx := _transaction(net)
+	var id := f.get_instance_id()
+	var edit := _draft(tx, id)
+	var points: PackedVector2Array
+	var markers: Variant
+	match request.get("kind"):
+		"points":
+			points = request.points
+			markers = _match_markers(edit, points)
+			if markers == null or not _keeps_join(edit, markers):
+				return {}
+			edit.points = points
+			edit.markers = markers
+		"upstream":
+			var to = request.get("to")
+			if not _target_at(net, f, to).is_finite():
+				return {}
+			_leave(tx, id)
+			_keep_anchors(edit)
+			edit.manual = true
+			tx.ends[id] = {"to": to}
+		"move", "delete":
+			var index: int = request.index
+			markers = edit.markers
+			if index < 0 or index >= markers.size() or markers[index] == 0:
+				return {}
+			var group: int = markers[index]
+			if request.kind == "delete":
+				for member: int in tx.state.keys():
+					if tx.state[member].markers.has(group):
+						_drop_marker(net, tx, member, group, true)
+			else:
+				var at: Vector2 = request.at
+				if not at.is_finite():
+					return {}
+				for member: int in tx.state.keys():
+					var slot: int = tx.state[member].markers.find(group)
+					if slot >= 0:
+						var draft := _draft(tx, member)
+						points = draft.points.duplicate()
+						points[slot] = at
+						draft.points = points
+		"join":
+			if not _request_join(net, f, tx, edit, request):
+				return {}
+		_:
+			return {}
+	return tx if _build_transaction(net, tx) else {}
+
+
+func _transaction(net: SupplyNet, normalize: bool = true) -> Dictionary:
+	return {"state": _state(net, normalize), "dirty": {}, "ends": {}, "plans": {}, "links": {},
+		"owners": {}, "pins": {}, "next_group": _next_group}
+
+
+func _state(net: SupplyNet, normalize: bool = true) -> Dictionary:
+	var state := {}
+	var users := {}
+	for f: Fob in net.fobs:
+		if _network(f) != net:
+			continue
+		var id := f.get_instance_id()
+		var edit := _edit(f, _link_at(net, id, {}))
+		if not edit.is_empty():
+			state[id] = edit.duplicate()
+			if edit.join != 0:
+				users[edit.join] = true
+	if not normalize:
+		return state
+	# Native replacements invalidate the recorded constraints. Expose only points
+	# still backed by a live host; release_fob reads the raw records for loss events.
+	for id: int in state:
+		var edit: Dictionary = state[id]
+		if edit.join != 0 and _group_owner(state, edit.join) == 0:
+			_remove_marker(edit, edit.join, false)
+			edit.join = 0
+		for group: int in edit.anchors.keys():
+			if not users.has(group):
+				_remove_anchor(edit, group, false)
+	return state
+
+
+func _visible_edit(net: SupplyNet, record: Dictionary) -> Dictionary:
+	var edit := record.duplicate()
+	var owner: int = edit.owner
+	if owner != 0:
+		var host := _fob_from_id(owner)
+		if _network(host) != net or not _edit(host, _link_at(net, owner, {})).get("anchors", {}).has(edit.join):
+			_remove_marker(edit, edit.join, false)
+			edit.join = 0
+			edit.owner = 0
+	if edit.anchors.is_empty():
+		return edit
+	var users := {}
+	for f: Fob in net.fobs:
+		if _network(f) == net:
+			var branch := _edit(f, _link_at(net, f.get_instance_id(), {}))
+			if not branch.is_empty():
+				users[branch.join] = true
+	for group: int in edit.anchors.keys():
+		if not users.has(group):
+			_remove_anchor(edit, group, false)
+	return edit
+
+
+func _draft(tx: Dictionary, id: int) -> Dictionary:
+	if not tx.state.has(id):
+		tx.state[id] = {"points": PackedVector2Array(), "markers": PackedInt32Array(),
+			"anchors": {}, "join": 0, "manual": false}
+	tx.dirty[id] = true
+	return tx.state[id]
+
+
+func _group_owner(state: Dictionary, group: int) -> int:
+	if group != 0:
+		for id: int in state:
+			if state[id].anchors.has(group):
+				return id
+	return 0
+
+
+func _match_markers(edit: Dictionary, points: PackedVector2Array) -> Variant:
+	var current_points: PackedVector2Array = edit.points
+	var current_markers: PackedInt32Array = edit.markers
+	var markers := PackedInt32Array()
+	markers.resize(points.size())
+	var start := 0
+	for i in current_markers.size():
+		if current_markers[i] == 0:
+			continue
+		var index := points.find(current_points[i], start)
+		if index < 0:
+			return null
+		markers[index] = current_markers[i]
+		start = index + 1
+	return markers
+
+
+func _keeps_join(edit: Dictionary, markers: PackedInt32Array) -> bool:
+	return edit.join == 0 or (not markers.is_empty() and markers[-1] == edit.join)
+
+
+func _keep_anchors(edit: Dictionary) -> void:
+	var points := PackedVector2Array()
+	var markers := PackedInt32Array()
+	for i in edit.markers.size():
+		if edit.anchors.has(edit.markers[i]):
+			points.append(edit.points[i])
+			markers.append(edit.markers[i])
+	edit.points = points
+	edit.markers = markers
+
+
+func _remove_marker(edit: Dictionary, group: int, keep_point: bool) -> void:
+	var points: PackedVector2Array = edit.points.duplicate()
+	var markers: PackedInt32Array = edit.markers.duplicate()
+	var slot := markers.find(group)
+	if slot < 0:
+		return
+	if keep_point:
+		markers[slot] = 0
+	else:
+		markers.remove_at(slot)
+		points.remove_at(slot)
+	edit.points = points
+	edit.markers = markers
+
+
+func _remove_anchor(edit: Dictionary, group: int, delete_point: bool) -> void:
+	var anchors: Dictionary = edit.anchors.duplicate()
+	_remove_marker(edit, group, not delete_point and bool(anchors[group]))
+	anchors.erase(group)
+	edit.anchors = anchors
+
+
+func _drop_marker(net: SupplyNet, tx: Dictionary, id: int, group: int, delete_point: bool) -> void:
+	var edit := _draft(tx, id)
+	if edit.join == group:
+		_remove_marker(edit, group, false)
+		edit.join = 0
+		tx.ends[id] = {"to": _link_at(net, id, {}).get("to")}
+	else:
+		_remove_anchor(edit, group, delete_point)
+
+
+func _leave(tx: Dictionary, id: int, except: int = 0) -> void:
+	var edit: Dictionary = tx.state[id]
+	var group: int = edit.join
+	if group == 0 or group == except:
+		return
+	_remove_marker(edit, group, false)
+	edit.join = 0
+	for member: Dictionary in tx.state.values():
+		if member.join == group:
+			return
+	var host := _group_owner(tx.state, group)
+	if host != 0:
+		_remove_anchor(_draft(tx, host), group, false)
+
+
+func _request_join(net: SupplyNet, f: Fob, tx: Dictionary, edit: Dictionary,
+		request: Dictionary) -> bool:
+	var owner := _fob_from_id(request.owner)
+	var at: Vector2 = request.at
+	if not at.is_finite() or not _can_join(net, f, owner, {}, {}):
+		return false
+	var site := _join_site(net, tx.state, owner.get_instance_id(), at)
+	if site.is_empty() or site.owner == f.get_instance_id():
+		return false
+	var points: PackedVector2Array = request.points.duplicate()
+	points[-1] = site.at
+	var group: int = site.group
+	_leave(tx, f.get_instance_id(), group)
+	var markers = _match_markers(edit, points)
+	if markers == null or not _keeps_join(edit, markers):
+		return false
+	if markers[-1] != 0 and markers[-1] != group:
+		return false
+	if group == 0:
+		# Leaving an old anchor on this host can shift the insertion slot.
+		site = _join_site(net, tx.state, site.owner, site.at)
+		if site.is_empty() or site.group != 0:
+			return false
+		points[-1] = site.at
+		group = tx.next_group
+		tx.next_group += 1
+		var dirty: Dictionary = tx.dirty
+		var preserve: bool = not dirty.has(site.owner)
+		var host := _draft(tx, site.owner)
+		var host_points: PackedVector2Array = host.points.duplicate()
+		var host_markers: PackedInt32Array = host.markers.duplicate()
+		var anchors: Dictionary = host.anchors.duplicate()
+		anchors[group] = site.existing
+		if site.existing:
+			host_markers[site.slot] = group
+		else:
+			host_points.insert(site.slot, site.at)
+			host_markers.insert(site.slot, group)
+		host.points = host_points
+		host.markers = host_markers
+		host.anchors = anchors
+		if preserve:
+			tx.pins[site.owner] = site
+	markers[-1] = group
+	edit.points = points
+	edit.markers = markers
+	edit.join = group
+	edit.manual = true
+	return true
+
+
+func _join_site(net: SupplyNet, state: Dictionary, id: int, at: Vector2) -> Dictionary:
+	var link := _link_at(net, id, {})
+	var roads: Array = link.get("roads", [])
+	var edit: Dictionary = state.get(id, {})
+	var count := _editable_count(link, roads, edit)
+	if count <= 0:
+		return {}
+	var points: PackedVector2Array = edit.get("points", PackedVector2Array())
+	var markers: PackedInt32Array = edit.get("markers", PackedInt32Array())
+	var slot := 0
+	for i in count:
+		var road: TownPlan.Road = roads[i]
+		var at_point: bool = slot < points.size() and points[slot].distance_to(road.b) <= JOIN_EPSILON
+		if at_point and points[slot].distance_to(at) <= JOIN_EPSILON:
+			var group := markers[slot]
+			return {"owner": id if group == 0 else _group_owner(state, group),
+				"at": points[slot], "group": group, "slot": slot, "existing": true, "segment": i}
+		var projection := Geometry2D.get_closest_point_to_segment(at, road.a, road.b)
+		if (projection.distance_to(at) <= JOIN_EPSILON
+				and (not at_point or at.distance_to(road.b) > JOIN_EPSILON)):
+			if ((i == 0 and at.distance_to(road.a) <= JOIN_EPSILON)
+					or (i == count - 1 and at.distance_to(road.b) <= JOIN_EPSILON)):
+				return {}
+			return {"owner": id, "at": projection, "group": 0, "slot": slot,
+				"existing": false, "segment": i}
+		if at_point:
+			slot += 1
+	var host := _group_owner(state, edit.get("join", 0))
+	return _join_site(net, state, host, at) if host != 0 else {}
+
+
+func _build_transaction(net: SupplyNet, tx: Dictionary, losing_fob: bool = false) -> bool:
+	# Include joined descendants, including those reached through a plain upstream link.
+	var affected: Dictionary = tx.dirty.duplicate()
+	if losing_fob:
+		tx["loss_edits"] = affected.duplicate()
+	var progress := true
+	while progress:
+		progress = false
+		for f: Fob in net.fobs:
+			if _network(f) != net:
+				continue
+			var id := f.get_instance_id()
+			if affected.has(id):
+				continue
+			var edit: Dictionary = tx.state.get(id, {})
+			var owner := _group_owner(tx.state, edit.get("join", 0))
+			var upstream = _link_at(net, id, {}).get("to")
+			if affected.has(owner) or (is_instance_valid(upstream) and affected.has(upstream.get_instance_id())):
+				affected[id] = true
+				progress = true
+				if owner != 0:
+					tx.dirty[id] = true
+	var seen := {}
+	for id: int in tx.dirty:
+		if not _build_route(net, tx, id, seen, losing_fob) and not losing_fob:
+			return false
+	return true
+
+
+func _build_route(net: SupplyNet, tx: Dictionary, id: int, seen: Dictionary,
+		losing_fob: bool) -> bool:
+	if seen.has(id):
+		return seen[id]
+	seen[id] = false
+	var f := _fob_from_id(id)
+	if _network(f) != net:
+		return false
+	var link := _link_at(net, id, {})
+	var edit: Dictionary = tx.state.get(id, {})
+	var owner := _group_owner(tx.state, edit.get("join", 0))
+	var ending: Dictionary = tx.ends.get(id, {})
+	var upstream = ending.get("to") if not ending.is_empty() else link.get("to")
+	if owner != 0:
+		if not _build_route(net, tx, owner, seen, losing_fob):
+			return false
+	elif typeof(upstream) != TYPE_NIL:
+		if (not is_instance_valid(upstream)
+				or not _build_route(net, tx, upstream.get_instance_id(), seen, losing_fob)):
+			return false
+	if tx.dirty.has(id):
+		var target := {}
+		if owner != 0:
+			target = _join_target(net, f, owner, edit.points[-1], tx)
+			if target.is_empty():
+				return false
+		elif not ending.is_empty():
+			var at: Vector3 = _gate_at(net, f) if upstream == null else upstream.delivery_point()
+			if not at.is_finite():
+				return false
+			target = {"at": at, "to": upstream}
+		var route := {}
+		var keep_first: bool = losing_fob and not tx.loss_edits.has(id)
+		if keep_first:
+			route = _retain_branch(net, f, link, target, tx.links)
+		if tx.pins.has(id):
+			route = _pin_route(net, f, link, target, tx.links, tx.pins[id])
+		if route.is_empty():
+			route = _prepare(net, f, link, _edit(f, link), edit.points, target, tx.links)
+		if route.is_empty() and losing_fob and ending.is_empty() and not keep_first:
+			route = _retain_branch(net, f, link, target, tx.links)
+		if route.is_empty():
+			return false
+		var source := _link_ref(link)
+		source["wet"] = bool(link.get("wet", false))
+		tx.plans[id] = {"source": source, "target": target, "route": route}
+		tx.links[id] = _route_link(link, route, target)
+		tx.owners[id] = owner
+	seen[id] = true
+	return true
+
+
+func _commit(net: SupplyNet, tx: Dictionary) -> void:
+	var changed: Array[int] = []
+	for id: int in tx.plans:
+		var link := _link_at(net, id, {})
+		var plan: Dictionary = tx.plans[id]
+		var edit: Dictionary = tx.state[id]
+		var updated: Dictionary = tx.links[id]
+		if (bool(link.get("wet", false)) or updated.get("to") != link.get("to")
+				or updated.get("spur") != link.get("spur")
+				or not _same_roads(link.get("roads", []), plan.route.roads)):
+			updated["cross"] = net._crossings_of(plan.route.roads)
+			net.links[id] = updated
+			net._road_owed.erase(id)
+			changed.append(id)
+		edit.applied = _link_ref(net.links[id])
+		edit.editable_count = plan.route.editable_count
+		edit.owner = tx.owners[id]
+		if edit.points.is_empty() and not edit.manual:
+			_edits.erase(id)
+		else:
+			var points: PackedVector2Array = edit.points
+			edit.points = points.duplicate()
+			_edits[id] = edit
+	_next_group = tx.next_group
+	_revision += 1
+	if not changed.is_empty():
+		for id in changed:
+			_grade_route(net, _fob_from_id(id), tx.plans[id].route, net.links[id].has("spur"))
+		net._haul_len.clear()
+		net._recompute_live()
+		_rebake(net)
 
 
 func _route_link(link: Dictionary, route: Dictionary, target: Dictionary) -> Dictionary:
@@ -185,35 +574,13 @@ func _route_link(link: Dictionary, route: Dictionary, target: Dictionary) -> Dic
 	return updated
 
 
-func _install(net: SupplyNet, f: Fob, link: Dictionary, route: Dictionary,
-		target: Dictionary) -> void:
-	var id := f.get_instance_id()
-	var updated := _route_link(link, route, target)
-	updated["cross"] = net._crossings_of(route.roads)
-	net.links[id] = updated
-	net._road_owed.erase(id)
+func _grade_route(net: SupplyNet, f: Fob, route: Dictionary, spur: bool) -> void:
 	if not route.fresh.is_empty():
 		var keep := Fob.PAD * 0.5 + 2.0
 		net._grade(route.fresh, [
 			{"at": _xz(f.global_position), "r": keep},
-			{"at": route.end, "r": SupplyNet.ROAD_W if updated.has("spur") else keep},
+			{"at": route.end, "r": SupplyNet.ROAD_W if spur else keep},
 		])
-
-
-func _save_edit(net: SupplyNet, f: Fob, edit: Dictionary,
-		route: Dictionary, target: Dictionary, points: PackedVector2Array) -> void:
-	var id := f.get_instance_id()
-	var manual := not target.is_empty() or bool(edit.get("manual", false))
-	if points.is_empty() and not manual:
-		_edits.erase(id)
-		return
-	_edits[id] = {
-		"applied": _link_ref(net.links[id]),
-		"points": points.duplicate(),
-		"editable_count": route.editable_count,
-		"manual": manual,
-		"owner": target.get("owner", 0),
-	}
 
 
 func _rebake(net: SupplyNet) -> void:
@@ -244,32 +611,6 @@ func _edit(f: Fob, link: Dictionary) -> Dictionary:
 
 func _fob_from_id(id: int) -> Fob:
 	return instance_from_id(id) as Fob if is_instance_id_valid(id) else null
-
-
-func _edit_target(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
-		points: PackedVector2Array, request: Dictionary) -> Dictionary:
-	if request.has("upstream"):
-		var to = request.upstream
-		if (typeof(to) != TYPE_NIL and (typeof(to) != TYPE_OBJECT
-				or not is_instance_valid(to) or not to is Fob)):
-			return {"invalid": true}
-		var at := _target_at(net, f, to)
-		return {"at": at, "to": to} if at.is_finite() else {"invalid": true}
-	var owner_id: int = request.get("joining", edit.get("owner", 0))
-	if owner_id == 0:
-		return {}
-	var old_points: PackedVector2Array = edit.get("points", PackedVector2Array())
-	if request.has("joining") or (not points.is_empty() and points[-1] == old_points[-1]):
-		if points.is_empty() or not points[-1].is_finite():
-			return {"invalid": true}
-		var target := _join_target(net, f, owner_id, points[-1], {}, {}, false)
-		return target if not target.is_empty() else {"invalid": true}
-	# Removing the junction keeps the selected upstream, but restores its delivery point as the end.
-	var to = link.get("to")
-	if typeof(to) != TYPE_NIL and not is_instance_valid(to):
-		return {"invalid": true}
-	var at := _target_at(net, f, to)
-	return {"at": at, "to": to} if at.is_finite() else {"invalid": true}
 
 
 func _can_join(net: SupplyNet, f: Fob, owner: Fob, links: Dictionary, owners: Dictionary) -> bool:
@@ -315,124 +656,148 @@ func _dependency_refusal(net: SupplyNet, f: Fob, upstream: Fob,
 	return ""
 
 
-func _join_target(net: SupplyNet, f: Fob, owner_id: int, at: Vector2, links: Dictionary,
-		owners: Dictionary, follow: bool) -> Dictionary:
+func _join_target(net: SupplyNet, f: Fob, owner_id: int, at: Vector2, tx: Dictionary) -> Dictionary:
 	var owner := _fob_from_id(owner_id)
-	if not _can_join(net, f, owner, links, owners):
+	if not _can_join(net, f, owner, tx.links, tx.owners):
 		return {}
-	var link := _link_at(net, owner_id, links)
+	var points: PackedVector2Array = tx.state[owner_id].points
+	var slot := points.find(at)
+	if slot < 0 or (slot + 1 < points.size() and points.find(at, slot + 1) >= 0):
+		return {}
+	var link := _link_at(net, owner_id, tx.links)
 	var roads: Array = link.roads
-	var nearest := INF
-	var point := Vector2.INF
-	var index := -1
-	for i in roads.size():
+	var plan: Dictionary = tx.plans.get(owner_id, {})
+	var count: int = (_editable_count(link, roads, _edit(owner, link))
+		if plan.is_empty() else plan.route.editable_count)
+	var endpoint := -1
+	for i in count:
 		var road: TownPlan.Road = roads[i]
-		var projection := Geometry2D.get_closest_point_to_segment(at, road.a, road.b)
-		var distance := at.distance_squared_to(projection)
-		if distance < nearest:
-			nearest = distance
-			point = projection
-			index = i
-	if index < 0 or (not follow and nearest > JOIN_EPSILON * JOIN_EPSILON):
+		if road.b != at:
+			continue
+		# A shared point must identify a single position along the editable branch.
+		if endpoint >= 0:
+			return {}
+		endpoint = i
+	if endpoint < 0:
 		return {}
-	# The editor already supplies a projection. Preserve it through preview and release.
-	if not follow:
-		point = at
-	var first: TownPlan.Road = roads[index]
-	var tail := _copy_roads(roads.slice(index + 1))
-	if point != first.b:
-		tail.push_front(_copy_road(first, point))
-	return {"at": point, "to": link.get("to"), "owner": owner_id, "tail": tail}
+	return {"at": at, "to": link.get("to"), "owner": owner_id,
+		"tail": _copy_roads(roads.slice(endpoint + 1))}
 
 
-func _followers(net: SupplyNet, f: Fob) -> Array[Dictionary]:
-	var result: Array[Dictionary] = []
-	var by_parent: Dictionary = {}
-	for base: Fob in net.fobs:
-		if _network(base) != net:
-			continue
-		var id := base.get_instance_id()
-		var link: Dictionary = net.links.get(id, {})
-		var edit := _edit(base, link)
-		var owner: int = edit.get("owner", 0)
-		var upstream = link.get("to")
-		var parent := owner
-		if parent == 0 and is_instance_valid(upstream):
-			parent = upstream.get_instance_id()
-		if parent == 0:
-			continue
-		if not by_parent.has(parent):
-			by_parent[parent] = []
-		by_parent[parent].append({"fob": base, "link": link, "edit": edit, "owner": owner})
+func _retain_branch(net: SupplyNet, f: Fob, link: Dictionary, target: Dictionary,
+		links: Dictionary) -> Dictionary:
+	# During loss handling, removing a constraint can leave a perfectly usable
+	# installed branch even when the remaining waypoints cannot be replanned.
+	if bool(link.get("wet", false)):
+		return {}
+	var roads: Array = link.get("roads", [])
+	var count := _editable_count(link, roads, _edit(f, link))
+	if count <= 0:
+		return {}
+	var branch := roads.slice(0, count)
+	var tail := roads.slice(count)
+	var path_link := link
+	if not target.is_empty():
+		if target.at != link.get("spur"):
+			return {}
+		tail = target.tail
+		path_link = {"to": target.to, "spur": target.at}
+	return _candidate(net, f, path_link, branch + tail, [], tail, branch.back().b, links)
 
-	# Ordinary upstream links relay changes to joins farther down the chain.
-	var queue: Array[int] = [f.get_instance_id()]
-	var seen := {f.get_instance_id(): true}
-	var head := 0
-	while head < queue.size():
-		for child: Dictionary in by_parent.get(queue[head], []):
-			var id: int = child.fob.get_instance_id()
-			if seen.has(id):
+
+func _pin_route(net: SupplyNet, f: Fob, link: Dictionary, target: Dictionary,
+		links: Dictionary, site: Dictionary) -> Dictionary:
+	var roads: Array = link.get("roads", [])
+	var count := _editable_count(link, roads, _edit(f, link))
+	var branch := roads.slice(0, count)
+	var tail: Array = roads.slice(count) if target.is_empty() else target.tail
+	var at: Vector2 = site.at
+	var half: float = net.game.arena.half
+	var outside := Vector2.ONE * (half + 1024.0)
+	if (bool(link.get("wet", false)) or not _inside(at, half)
+			or SupplyNet._in_any(at, net._obstacles(outside, outside))):
+		return {}
+	var road: TownPlan.Road = branch[site.segment]
+	if not site.existing and road.a != at and road.b != at:
+		if road.link == RiverRoads.DECK_LINK:
+			return {}
+		branch[site.segment] = _copy_road(road, road.a, at)
+		branch.insert(site.segment + 1, _copy_road(road, at))
+	var combined := branch + tail
+	var path_link := link if target.is_empty() else {"to": target.to, "spur": target.at}
+	return _candidate(net, f, path_link, combined, [], tail, branch.back().b, links)
+
+
+func release_fob(f: Fob) -> void:
+	# The native loss handler has already removed f from its lists. Its old
+	# route may be gone, and the links it replaced take precedence.
+	if not is_instance_valid(f):
+		return
+	var net := f.net as SupplyNet
+	if not is_instance_valid(net) or not is_instance_valid(net.game):
+		return
+	var id := f.get_instance_id()
+	var lost: Dictionary = _edits.get(id, {})
+	_edits.erase(id)
+	var tx := _transaction(net, false)
+	tx.state.erase(id)
+	var abandoned := {}
+	if not lost.is_empty() and lost.join != 0:
+		abandoned[lost.join] = true
+	var missing: Array[int] = [id]
+	var cursor := 0
+	while cursor < missing.size():
+		var owner := missing[cursor]
+		cursor += 1
+		for member: int in _edits.keys():
+			var recorded: Dictionary = _edits[member]
+			if recorded.owner != owner:
 				continue
-			seen[id] = true
-			queue.append(id)
-			if child.owner != 0:
-				result.append(child)
-		head += 1
-	return result
-
-
-func _preview_followers(net: SupplyNet, f: Fob, route: Dictionary, target: Dictionary,
-		link: Dictionary) -> int:
-	var followers := _followers(net, f)
-	if followers.is_empty():
-		return 0
-	var links := {f.get_instance_id(): _route_link(link, route, target)}
-	var owners := {f.get_instance_id(): target.get("owner", 0)}
-	for child: Dictionary in followers:
-		links[child.fob.get_instance_id()] = {}
-	var lost := 0
-	for child: Dictionary in followers:
-		var plan := _follow(net, child, links, owners)
-		if plan.is_empty():
-			lost += 1
-		else:
-			var id: int = child.fob.get_instance_id()
-			links[id] = _route_link({}, plan.route, plan.target)
-			owners[id] = child.owner
-	return lost
-
-
-func _follow(net: SupplyNet, child: Dictionary, links: Dictionary, owners: Dictionary) -> Dictionary:
-	var f: Fob = child.fob
-	if _network(f) != net:
-		return {}
-	var points: PackedVector2Array = child.edit.points.duplicate()
-	var target := _join_target(net, f, child.owner, points[-1], links, owners, true)
-	if target.is_empty():
-		return {}
-	points[-1] = target.at
-	var route := _prepare(net, f, child.link, child.edit, points, target, links)
-	return {} if route.is_empty() else {"target": target, "route": route, "points": points}
-
-
-func _update_followers(net: SupplyNet, followers: Array[Dictionary]) -> void:
-	# A native relink must not select an unresolved descendant from the old live set.
-	for child: Dictionary in followers:
-		var id: int = child.fob.get_instance_id()
-		net.links.erase(id)
-		net._road_owed.erase(id)
-		_edits.erase(id)
-	for child: Dictionary in followers:
-		var f: Fob = child.fob
-		if _network(f) != net:
+			if tx.state.has(member):
+				_drop_marker(net, tx, member, recorded.join, false)
+			else:
+				# Native relinking has already replaced this branch. Its old
+				# shared constraints cannot serve any remaining descendants.
+				_edits.erase(member)
+				missing.append(member)
+	for group: int in abandoned:
+		var host := _group_owner(tx.state, group)
+		if host == 0:
 			continue
-		var plan := _follow(net, child, {}, {})
-		if plan.is_empty():
-			_recover(net, f)
+		var used := false
+		for edit: Dictionary in tx.state.values():
+			if edit.join == group:
+				used = true
+				break
+		if not used:
+			_remove_anchor(_draft(tx, host), group, false)
+	if tx.dirty.is_empty():
+		if not lost.is_empty() or missing.size() > 1:
+			_revision += 1
+		return
+
+	_build_transaction(net, tx, true)
+	var recover: Array[Fob] = []
+	for member: int in tx.dirty:
+		if tx.plans.has(member):
+			continue
+		var base := _fob_from_id(member)
+		if tx.ends.has(member) or tx.state[member].join != 0:
+			_edits.erase(member)
+			net.links.erase(member)
+			net._road_owed.erase(member)
+			recover.append(base)
 		else:
-			_install(net, f, {}, plan.route, plan.target)
-			_save_edit(net, f, child.edit, plan.route, plan.target, plan.points)
+			# The installed host route can still be used if removing an unused
+			# constraint cannot be replanned on the current terrain.
+			_edits[member] = tx.state[member]
+	_commit(net, tx)
+	for base in recover:
+		_recover(net, base)
+	if not recover.is_empty():
+		net._haul_len.clear()
+		net._recompute_live()
+		_rebake(net)
 
 
 func _recover(net: SupplyNet, f: Fob) -> void:
@@ -695,8 +1060,9 @@ func _copy_roads(roads: Array) -> Array:
 	return copy
 
 
-func _copy_road(road: TownPlan.Road, start: Vector2) -> TownPlan.Road:
-	var segment := TownPlan.Road.new(start, road.b, road.width, road.highway, road.link, road.kind)
+func _copy_road(road: TownPlan.Road, start: Vector2, end := Vector2.INF) -> TownPlan.Road:
+	var finish: Vector2 = end if end.is_finite() else road.b
+	var segment := TownPlan.Road.new(start, finish, road.width, road.highway, road.link, road.kind)
 	segment.reach = road.reach
 	segment.drawn = road.drawn
 	segment.mapped = road.mapped

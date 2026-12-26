@@ -1,12 +1,12 @@
 const JOIN_TEST_EPSILON := 0.05
 
 
-func join_build(bp, net: SupplyNet) -> Fob:
+func join_build(bp, net: SupplyNet, at: Vector3) -> Fob:
 	var tool: int = bp._tool
 	bp._tool = CommandLayer.Tool.FOB
 	var attach: Callable = bp._on_added.bind(net, Basis(Vector3.UP, PI / 4.0).z)
 	get_tree().node_added.connect(attach)
-	var f: Fob = net.build_fob(Vector3(-300, 0, 0), g.command.team)
+	var f: Fob = net.build_fob(at, g.command.team)
 	get_tree().node_added.disconnect(attach)
 	bp._tool = tool
 	if f != null:
@@ -24,7 +24,7 @@ func join_road_shape(roads: Array) -> Array:
 func join_snapshot(network, net: SupplyNet, f: Fob) -> Array:
 	var link: Dictionary = net.links.get(f.get_instance_id(), {}).duplicate(true)
 	link["roads"] = join_road_shape(link.get("roads", []))
-	var current: Dictionary = network.current(f)
+	var current: Dictionary = network.current(f).duplicate()
 	current["roads"] = join_road_shape(current.get("roads", []))
 	return [link, current, network.is_manual(f), net.haul_path(f)]
 
@@ -53,60 +53,119 @@ func join_tail_matches(route: Dictionary, owner_roads: Array, at: Vector2) -> bo
 	for i in range(count, roads.size()):
 		var road: TownPlan.Road = roads[i]
 		var source: TownPlan.Road = owner_roads[first + i - count]
-		var start := Geometry2D.get_closest_point_to_segment(at, source.a, source.b) if i == count else source.a
+		var start: Vector2 = Geometry2D.get_closest_point_to_segment(at, source.a, source.b) if i == count else source.a
 		if road.a.distance_to(start) >= JOIN_TEST_EPSILON or road.b.distance_to(source.b) >= JOIN_TEST_EPSILON:
 			return false
 	return true
 
 
-func join_preview_midway(network, f: Fob, owner: Fob, roads: Array) -> Dictionary:
+func join_preview_midway(network, f: Fob, owner: Fob, roads: Array,
+		prefix: PackedVector2Array = PackedVector2Array(), peer: Fob = null) -> Dictionary:
 	for road: TownPlan.Road in roads:
 		if road.a.distance_to(road.b) < 2.0:
 			continue
 		for weight: float in [0.5, 0.25, 0.75]:
-			var at := road.a.lerp(road.b, weight)
-			var candidate: Dictionary = network.preview_join(f, PackedVector2Array([at]), 0, owner, at)
-			if not candidate.is_empty():
-				return {"at": at, "candidate": candidate, "side": (road.b - road.a).normalized().orthogonal()}
+			var at: Vector2 = road.a.lerp(road.b, weight)
+			var points := prefix.duplicate()
+			points.append(at)
+			var candidate: Dictionary = network.preview_join(f, points, prefix.size(), owner, at)
+			if candidate.is_empty():
+				continue
+			if peer != null and network.preview_join(peer, PackedVector2Array([at]), 0, owner, at).is_empty():
+				continue
+			return {"at": at, "candidate": candidate, "side": (road.b - road.a).normalized().orthogonal()}
 	return {}
 
 
-func join_nearest(roads: Array, at: Vector2) -> Vector2:
-	var best := Vector2.INF
-	var distance := INF
+func join_shared_index(route: Dictionary, at: Vector2) -> int:
+	var indices = route.get("shared_indices")
+	if not indices is PackedInt32Array or indices.size() != 1:
+		return -1
+	var points: PackedVector2Array = route.points
+	var index: int = indices[0]
+	if index < 0 or index >= points.size():
+		return -1
+	return index if points[index].distance_to(at) <= JOIN_TEST_EPSILON else -1
+
+
+func join_shared_route(route: Dictionary, at: Vector2, ordinary: PackedVector2Array) -> bool:
+	var index := join_shared_index(route, at)
+	if index < 0:
+		return false
+	var points: PackedVector2Array = route.points.duplicate()
+	var junction: Vector2 = points[index]
+	points.remove_at(index)
+	return points == ordinary and join_path_contains(route.path, junction)
+
+
+func join_detached(network, net: SupplyNet, f: Fob, to, points: PackedVector2Array) -> bool:
+	var route: Dictionary = network.current(f)
+	var link: Dictionary = net.links.get(f.get_instance_id(), {})
+	return (route.get("join_owner") == null and route.get("points") == points
+			and route.get("shared_indices") == PackedInt32Array()
+			and link.get("to") == to and not link.has("spur") and network.is_manual(f)
+			and net.haul_path(f).size() >= 2 and net.haul_path(f) == route.get("path"))
+
+
+func join_world(network, net: SupplyNet, fobs: Array[Fob]) -> Array:
+	var state := []
+	for f in fobs:
+		state.append(join_snapshot(network, net, f))
+	return state
+
+
+func join_point_preview(network, f: Fob, roads: Array, points: PackedVector2Array,
+		index: int) -> Dictionary:
 	for road: TownPlan.Road in roads:
-		var projected := Geometry2D.get_closest_point_to_segment(at, road.a, road.b)
-		var score := at.distance_squared_to(projected)
-		if score < distance:
-			best = projected
-			distance = score
-	return best
-
-
-func join_reroute(network, owner: Fob, at: Vector2, side: Vector2) -> Dictionary:
-	for offset: float in [16.0, -16.0, 28.0, -28.0, 40.0, -40.0]:
-		var candidate: Dictionary = network.preview(owner, PackedVector2Array([at + side * offset]))
-		if candidate.is_empty():
+		if road.a.distance_to(road.b) < 2.0:
 			continue
-		var projected := join_nearest(candidate.roads, at)
-		if projected.is_finite() and projected.distance_to(at) > 1.0:
+		var at: Vector2 = road.a.lerp(road.b, 0.5)
+		var edited := points.duplicate()
+		edited.insert(index, at)
+		var candidate: Dictionary = network.preview(f, edited)
+		if not candidate.is_empty():
 			return candidate
 	return {}
+
+
+func join_move_preview(network, source: Fob, index: int, at: Vector2, side: Vector2) -> Dictionary:
+	for offset: float in [8.0, -8.0, 16.0, -16.0, 24.0, -24.0]:
+		var moved := at + side * offset
+		var candidate: Dictionary = network.preview_move(source, index, moved)
+		if not candidate.is_empty():
+			return {"at": moved, "candidate": candidate}
+	return {}
+
+
+func join_matches(network, net: SupplyNet, f: Fob, owner: Fob, at: Vector2,
+		ordinary: PackedVector2Array) -> bool:
+	var route: Dictionary = network.current(f)
+	var owner_route: Dictionary = network.current(owner)
+	var branch_index := join_shared_index(route, at)
+	var owner_index := join_shared_index(owner_route, at)
+	if branch_index < 0 or owner_index < 0:
+		return false
+	var junction: Vector2 = route.points[branch_index]
+	var link: Dictionary = net.links[f.get_instance_id()]
+	return (junction == owner_route.points[owner_index] and link.get("spur") == junction
+			and route.get("join_owner") == owner and join_shared_route(route, at, ordinary)
+			and net.haul_path(f) == route.path and join_tail_matches(route, owner_route.roads, junction)
+			and link.get("to") == net.links[owner.get_instance_id()].get("to"))
 
 
 func probe() -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null:
 		return "Better Placement is missing from the join fixture"
-	var script: GDScript = bp._api.load_script("routes/network.gd")
-	if script == null:
-		return "Missing Better Placement route network"
-	var network = script.new()
-	if not network.has_method("preview_join") or not network.has_method("can_join"):
-		return "Join probe needs network.preview_join and network.can_join"
+	var network = bp.get("_route_network")
+	if network == null:
+		return "Missing active Better Placement route network"
+	for method: StringName in [&"preview_join", &"can_join", &"preview_move", &"preview_delete", &"release_fob"]:
+		if not network.has_method(method):
+			return "Join probe needs network.%s" % method
 
 	var net: SupplyNet = g.supply
-	var f := join_build(bp, net)
+	var f := join_build(bp, net, Vector3(-300, 0, 0))
 	if f == null or not f.built or f.house != null or net.haul_path(f).size() < 2:
 		return "Need the completed SOVIET CITY field FOB at (-300, 0, 0) with a native route"
 
@@ -124,122 +183,174 @@ func probe() -> String:
 	var via_owner: Dictionary = network.preview_upstream(f, owner)
 	if via_owner.is_empty() or not network.apply(f, via_owner):
 		return "Could not set the branch upstream to the target FOB"
+	net.credit(f.team, 5000.0)
+	var peer := join_build(bp, net, Vector3(-420, 0, -220))
+	if peer == null:
+		return "Could not build the second branch FOB at (-420, 0, -220)"
+	if not network.can_join(peer, owner):
+		return "The second branch FOB at (-420, 0, -220) cannot join the target route"
 
-	var owner_before := join_snapshot(network, net, owner)
-	var branch_before := join_snapshot(network, net, f)
+	var fobs: Array[Fob] = [owner, f, peer]
+	var empty := PackedVector2Array()
 	var owner_roads: Array = network.current(owner).roads
+	var owner_edit := join_point_preview(network, owner, owner_roads, empty, 0)
+	if owner_edit.is_empty() or not network.apply(owner, owner_edit):
+		return "Could not commit an ordinary owner waypoint"
+	var ordinary: PackedVector2Array = owner_edit.points
+	var before := join_world(network, net, fobs)
 	if not network.can_join(f, owner):
 		return "A live friendly route to the entry must allow a midway road join"
-	var midway := join_preview_midway(network, f, owner, owner_roads)
-	if owner_before != join_snapshot(network, net, owner) or branch_before != join_snapshot(network, net, f):
+	var midway := join_preview_midway(network, f, owner, network.current(owner).roads)
+	if before != join_world(network, net, fobs):
 		return "Join eligibility or preview changed a live route"
 	if midway.is_empty():
 		return "Could not preview a join in the interior of a target road"
 	var at: Vector2 = midway.at
 	var candidate: Dictionary = midway.candidate
-	var points := PackedVector2Array([at])
-	if (candidate.get("join_owner") != owner or candidate.get("points") != points
-			or not join_tail_matches(candidate, owner_roads, at)):
-		return "Join preview did not expose the branch and the shared target tail"
-	if not network.apply(f, candidate):
-		return "Could not commit the midway join"
-	var joined: Dictionary = network.current(f)
-	var joined_path := net.haul_path(f)
-	if (joined.get("join_owner") != owner or joined.get("points") != points
-			or not join_tail_matches(joined, owner_roads, at)
-			or net.links[f.get_instance_id()].get("to") != net.links[owner.get_instance_id()].get("to")
-			or joined_path != candidate.path or joined_path == via_owner.path
-			or not join_path_contains(joined_path, at)):
-		return "Committed join did not publish the target upstream and actual haul path through the junction"
+	if (candidate.get("join_owner") != owner or not join_shared_route(candidate, at, empty)
+			or candidate.editable_count >= candidate.roads.size()):
+		return "Join preview did not expose the fixed junction and target tail"
+	if (not network.apply(f, candidate) or not join_matches(network, net, f, owner, at, empty)
+			or net.haul_path(f) != candidate.path or net.haul_path(f) == via_owner.path
+			or not join_shared_route(network.current(owner), at, ordinary)):
+		return "Committed join did not publish the same junction on both routes"
 
-	branch_before = join_snapshot(network, net, f)
-	var reverse_a: Vector2 = joined.roads[0].a
-	var reverse_b: Vector2 = joined.roads[0].b
-	var reverse_at := reverse_a.lerp(reverse_b, 0.5)
-	var retained: Dictionary = network.preview(f, points)
-	if (retained.is_empty() or retained.get("join_owner") != owner
-			or retained.get("points") != points or not join_tail_matches(retained, owner_roads, at)
-			or not join_path_contains(retained.path, at)):
-		return "Preview with the same final point lost the join"
+	before = join_world(network, net, fobs)
+	var joined: Dictionary = network.current(f)
+	var reverse_road: TownPlan.Road = joined.roads[0]
+	var reverse_at: Vector2 = reverse_road.a.lerp(reverse_road.b, 0.5)
 	if (network.can_join(owner, f)
 			or not network.preview_join(owner, PackedVector2Array([reverse_at]), 0, f, reverse_at).is_empty()):
 		return "Reverse road join was allowed to create a dependency cycle"
+	var branch_edit := join_point_preview(network, f, joined.roads.slice(0, joined.editable_count), joined.points, 0)
+	if before != join_world(network, net, fobs):
+		return "Cycle rejection or ordinary waypoint preview changed a live route"
+	if branch_edit.is_empty() or not network.apply(f, branch_edit):
+		return "Could not add an ordinary branch waypoint before the shared point"
+	var prefix := PackedVector2Array([branch_edit.points[0]])
+	if not join_matches(network, net, f, owner, at, prefix):
+		return "Adding an ordinary branch waypoint lost the shared point"
 
-	var rerouted := join_reroute(network, owner, at, midway.side)
-	if owner_before != join_snapshot(network, net, owner) or branch_before != join_snapshot(network, net, f):
-		return "Retain, cycle rejection or upstream reroute preview changed a live route"
-	if rerouted.is_empty():
-		return "Could not preview an upstream edit that moves the expected junction"
-	if rerouted.get("disconnect_count") != 0:
-		return "Upstream preview did not report zero disconnections for a reachable branch"
-	if not network.apply(owner, rerouted) or net.haul_path(owner) != rerouted.path:
-		return "Could not publish the upstream reroute"
-	owner_roads = network.current(owner).roads
-	var expected := join_nearest(owner_roads, at)
-	var followed: Dictionary = network.current(f)
-	var followed_points: PackedVector2Array = followed.get("points", PackedVector2Array())
-	var followed_path := net.haul_path(f)
-	if (followed.get("join_owner") != owner or followed_points.size() != 1
-			or followed_points[0].distance_to(expected) >= JOIN_TEST_EPSILON
-			or not join_tail_matches(followed, owner_roads, expected)
-			or followed_path == joined_path or followed_path != followed.path
-			or not join_path_contains(followed_path, expected)):
-		return "The branch haul path did not follow the upstream edit to the closest point on the new road"
+	for source: Fob in [owner, f]:
+		before = join_world(network, net, fobs)
+		var index := join_shared_index(network.current(source), at)
+		var move := join_move_preview(network, source, index, at, midway.side)
+		if before != join_world(network, net, fobs):
+			return "Shared move preview changed a live route"
+		var source_points := ordinary if source == owner else prefix
+		if move.is_empty() or not join_shared_route(move.candidate, move.at, source_points):
+			return "Could not preview the shared move from %s" % source.name
+		if not network.apply(source, move.candidate):
+			return "Could not commit the shared move from %s" % source.name
+		at = move.at
+		if (not join_shared_route(network.current(owner), at, ordinary)
+				or not join_matches(network, net, f, owner, at, prefix)):
+			return "Shared move from %s did not update both routes" % source.name
 
-	# Insert a waypoint before the junction so deletion has another constraint to keep.
-	var prefix := Vector2.INF
-	for road: TownPlan.Road in followed.roads.slice(0, followed.editable_count):
-		var middle := road.a.lerp(road.b, 0.5)
-		if middle.distance_to(expected) < 5.0:
-			continue
-		var with_prefix := PackedVector2Array([middle, expected])
-		var longer: Dictionary = network.preview_join(f, with_prefix, 1, owner, expected)
-		if not longer.is_empty() and network.apply(f, longer):
-			prefix = middle
-			break
-	if not prefix.is_finite():
-		return "Could not commit a waypoint before the junction"
+	before = join_world(network, net, fobs)
+	var owner_index := join_shared_index(network.current(owner), at)
+	var branch_index := join_shared_index(network.current(f), at)
+	var outside: Vector2 = Vector2.ONE * (g.arena.half + 1024.0)
+	# Moving the junction here would make it coincide with the branch's preceding waypoint.
+	if (not network.preview_move(owner, owner_index, prefix[0]).is_empty()
+			or not network.preview_move(f, branch_index, outside).is_empty()
+			or not network.preview_delete(f, -1).is_empty()):
+		return "A conflicting or out-of-range shared edit was accepted"
+	if before != join_world(network, net, fobs):
+		return "An invalid shared edit changed a live route"
 
-	var id := f.get_instance_id()
-	var joined_upstream = net.links[id].get("to")
-	if joined_upstream == owner:
-		return "Need a join whose effective upstream differs from the original manual FOB"
-	owner_before = join_snapshot(network, net, owner)
-	branch_before = join_snapshot(network, net, f)
-	var kept := PackedVector2Array([prefix])
-	var cleared: Dictionary = network.preview(f, kept)
-	if owner_before != join_snapshot(network, net, owner) or branch_before != join_snapshot(network, net, f):
-		return "Deleting the join point in preview changed a live route"
-	if cleared.is_empty() or cleared.get("join_owner") != null or cleared.get("points") != kept:
-		return "Deleting just the junction did not preserve the preceding waypoint"
-	if not network.apply(f, cleared):
-		return "Could not commit deletion of the join point"
-	var detached: Dictionary = network.current(f)
-	var detached_path := net.haul_path(f)
-	if (detached.is_empty() or detached.get("join_owner") != null
-			or detached.get("points") != kept or not network.is_manual(f)
-			or net.links[id].get("to") != joined_upstream or net.links[id].has("spur")
-			or detached_path.size() < 2 or detached_path != cleared.path
-			or not join_path_contains(detached_path, prefix)
-			or owner_before != join_snapshot(network, net, owner)):
-		return "Deleting the junction did not keep the effective upstream and preceding waypoint"
+	var on_owner: Dictionary = network.current(owner)
+	var editable: PackedVector2Array = on_owner.points.duplicate()
+	editable.remove_at(editable.find(ordinary[0]))
+	var trimmed: Dictionary = network.preview(owner, editable)
+	if before != join_world(network, net, fobs):
+		return "Ordinary owner waypoint deletion preview changed a live route"
+	if (trimmed.is_empty() or not join_shared_route(trimmed, at, empty)
+			or not network.apply(owner, trimmed)
+			or not join_matches(network, net, f, owner, at, prefix)):
+		return "Deleting an ordinary owner waypoint did not keep the fixed junction"
+	owner_edit = network.preview(owner, on_owner.points)
+	if owner_edit.is_empty() or not network.apply(owner, owner_edit):
+		return "Could not restore the ordinary owner waypoint"
 
-	var rejoined: Dictionary = network.preview_join(f, PackedVector2Array([prefix, expected]), 1, owner, expected)
-	if rejoined.is_empty() or not network.apply(f, rejoined):
-		return "Could not rejoin before testing a new upstream selection"
-	branch_before = join_snapshot(network, net, f)
+	before = join_world(network, net, fobs)
+	var joined_upstream = net.links[f.get_instance_id()].get("to")
+	var deleted: Dictionary = network.preview_delete(f, branch_index)
+	if before != join_world(network, net, fobs):
+		return "Branch-side shared deletion preview changed a live route"
+	if (deleted.get("points") != prefix or not network.apply(f, deleted)
+			or not join_detached(network, net, f, joined_upstream, prefix)
+			or not join_detached(network, net, owner, joined_upstream, ordinary)
+			or not join_path_contains(net.haul_path(f), prefix[0])):
+		return "Branch-side shared deletion lost a waypoint or changed the effective upstream"
+
+	for delete_group: bool in [true, false]:
+		var pair := join_preview_midway(network, f, owner, network.current(owner).roads, prefix, peer)
+		if pair.is_empty() or not network.apply(f, pair.candidate):
+			return "Could not rejoin the first branch for the multi-user check"
+		var first_join: Dictionary = network.current(f)
+		var index := join_shared_index(first_join, pair.at)
+		if index < 0:
+			return "The first branch did not publish its committed junction"
+		at = first_join.points[index]
+		var second: Dictionary = network.preview_join(peer, PackedVector2Array([at]), 0, owner, at)
+		if (second.is_empty() or not network.apply(peer, second)
+				or not join_shared_route(network.current(owner), at, ordinary)
+				or not join_matches(network, net, f, owner, at, prefix)
+				or not join_matches(network, net, peer, owner, at, empty)):
+			return "Two branches could not use the same owner waypoint"
+		if delete_group:
+			before = join_world(network, net, fobs)
+			deleted = network.preview_delete(owner, join_shared_index(network.current(owner), at))
+			if before != join_world(network, net, fobs):
+				return "Owner-side shared deletion preview changed a live route"
+			if (deleted.get("points") != ordinary or not network.apply(owner, deleted)
+					or not join_detached(network, net, f, joined_upstream, prefix)
+					or not join_detached(network, net, peer, joined_upstream, empty)
+					or not join_detached(network, net, owner, joined_upstream, ordinary)):
+				return "Owner-side shared deletion did not detach both branches"
+
+	before = join_world(network, net, fobs)
 	var switched: Dictionary = network.preview_upstream(f, owner)
-	if switched.is_empty() or switched.get("join_owner") != null or not switched.points.is_empty():
-		return "Selecting a new upstream did not clear the join and both old waypoints"
-	if branch_before != join_snapshot(network, net, f) or owner_before != join_snapshot(network, net, owner):
+	if before != join_world(network, net, fobs):
 		return "Upstream reselection preview changed a live route"
-	if not network.apply(f, switched):
-		return "Could not commit the upstream reselection"
-	var selected: Dictionary = network.current(f)
-	if (selected.is_empty() or selected.get("join_owner") != null or not selected.points.is_empty()
-			or not network.is_manual(f) or net.links[id].get("to") != owner or net.links[id].has("spur")
-			or net.haul_path(f) != switched.path or owner_before != join_snapshot(network, net, owner)):
-		return "Upstream reselection did not publish the new constraints and haul path"
+	if (switched.get("points") != empty or not network.apply(f, switched)
+			or not join_detached(network, net, f, owner, empty)
+			or net.haul_path(f) != switched.path
+			or not join_shared_route(network.current(owner), at, ordinary)
+			or not join_matches(network, net, peer, owner, at, empty)):
+		return "Switching upstream did not release just the first branch"
+	var selected := join_snapshot(network, net, f)
+	var selected_path: PackedVector3Array = selected[3]
+	net.on_fob_lost(peer, true)
+	if net.fobs.has(peer) or not join_detached(network, net, owner, joined_upstream, ordinary):
+		return "Quiet removal of the last branch did not clean up the automatic waypoint"
+	var current_path: PackedVector3Array = net.haul_path(f)
+	if (selected[0] != join_snapshot(network, net, f)[0]
+			or not join_detached(network, net, f, owner, empty)
+			or current_path[0].distance_to(selected_path[0]) > JOIN_TEST_EPSILON
+			or current_path[-1].distance_to(selected_path[-1]) > JOIN_TEST_EPSILON):
+		return "Quiet removal changed the independent branch link or its haul path endpoints"
 
-	print("PROBE join midway, cycle rejection, follower reroute, junction deletion and upstream reselection passed")
+	at = ordinary[0]
+	var existing: Dictionary = network.preview_join(f, PackedVector2Array([at]), 0, owner, at)
+	if (existing.is_empty() or not network.apply(f, existing)
+			or not join_shared_route(network.current(owner), at, empty)
+			or not join_matches(network, net, f, owner, at, empty)):
+		return "Could not share the owner's existing ordinary waypoint"
+	network.release_fob(f)
+	if not join_detached(network, net, owner, joined_upstream, ordinary):
+		return "Releasing the last branch removed the owner's original waypoint"
+
+	var next_join := join_preview_midway(network, f, owner, network.current(owner).roads)
+	if (next_join.is_empty() or at.distance_to(next_join.at) <= JOIN_TEST_EPSILON
+			or not network.apply(f, next_join.candidate)
+			or not join_shared_route(network.current(owner), next_join.at, ordinary)
+			or not join_matches(network, net, f, owner, next_join.at, empty)):
+		return "Released branch could not rejoin at a new junction with a valid spur and haul path"
+	net.on_fob_lost(owner, false)
+	if net.fobs.has(owner) or not join_detached(network, net, f, joined_upstream, empty):
+		return "Destroying the owner did not detach its surviving branch"
+
+	print("PROBE join fixed junction, two-sided edits, shared users and FOB release passed")
 	return ""

@@ -200,8 +200,7 @@ func _attach_geometry(node: Node) -> bool:
 
 func _mod_unload() -> void:
 	_clear_route_editor()
-	_route_network = null
-	_route_supply = null
+	_clear_route_network()
 	stop_range_jobs.emit()
 	_set_diagnostics(false)
 	get_tree().node_added.disconnect(_on_layer_added)
@@ -409,7 +408,7 @@ func _sync_route_editor() -> void:
 	var supply = game.get("supply") if is_instance_valid(game) else null
 	if not is_instance_valid(supply) or not is_instance_valid(_route_supply) or supply != _route_supply:
 		_clear_route_editor()
-		_route_network = null
+		_clear_route_network()
 		_route_supply = supply if is_instance_valid(supply) else null
 	if (not is_instance_valid(command) or not command.is_inside_tree()
 			or not command.has_method("_bf_local_input") or command.get("_bf_placement") != self):
@@ -424,6 +423,8 @@ func _sync_route_editor() -> void:
 		return
 	if _route_network == null:
 		_route_network = _api.load_script("routes/network.gd").new()
+		if "_bf_route_network" in _route_supply:
+			_route_supply.set("_bf_route_network", _route_network)
 	var overlay: Control = _api.load_script("routes/overlay.gd").new()
 	overlay.set("readout", _api.load_script("routes/readout.gd").new())
 	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -432,6 +433,13 @@ func _sync_route_editor() -> void:
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_route_editor = _api.load_script("routes/editor.gd").new(command, _route_network, overlay)
 	_route_editor.menu = _api.load_script("routes/menu.gd").new()
+
+func _clear_route_network() -> void:
+	if is_instance_valid(_route_supply) and "_bf_route_network" in _route_supply:
+		_route_supply.set("_bf_route_network", null)
+	_route_network = null
+	_route_supply = null
+
 
 func _clear_route_editor() -> void:
 	if _route_editor == null:

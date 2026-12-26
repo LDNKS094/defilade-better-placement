@@ -7,6 +7,15 @@ var _bf_run
 var _bf_back_at := Vector3.INF
 
 var _bf_route_search: RefCounted
+var _bf_route_network: RefCounted
+
+
+func on_fob_lost(f: Fob, quiet := false) -> void:
+	var tracked := fobs.has(f)
+	super.on_fob_lost(f, quiet)
+	if (tracked and is_instance_valid(f) and not fobs.has(f) and f.is_queued_for_deletion()
+			and _bf_route_network != null):
+		_bf_route_network.call("release_fob", f)
 
 
 func _bf_route_view(fob_id: int, roads: Array, editable_count: int, reuse: bool):
