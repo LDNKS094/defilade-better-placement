@@ -43,6 +43,7 @@ function main(args) {
     : args.includes('--native-edge') ? 'native_edge.gd'
     : args.includes('--background') ? 'background.gd'
     : args.includes('--outpost') ? 'outpost.gd'
+    : args.includes('--road-planks') ? 'road_planks.gd'
     : args.includes('--crossings') ? 'crossings.gd'
     : args.includes('--inflight') ? 'inflight.gd'
     : args.includes('--join') ? 'join.gd'
@@ -92,7 +93,7 @@ function main(args) {
   }
   const profile = local('Godot/app_userdata/Defilade');
   fs.mkdirSync(profile,{recursive:true});
-  if (['routes.gd', 'upstream.gd', 'join.gd'].includes(probe) || inflight) {
+  if (['routes.gd', 'upstream.gd', 'join.gd', 'road_planks.gd'].includes(probe) || inflight) {
     write(path.join(profile, 'display.cfg'), '[reports]\nguide_seen=true\n');
     write(path.join(profile, 'help.cfg'), '[help]\nsupply_seen=true\n');
   }

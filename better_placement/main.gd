@@ -176,6 +176,8 @@ func _attach_world(node: Node) -> void:
 			_extensions.attach_script(node, "buildings/construction.gd")
 	elif node is TrenchNet:
 		var methods: String = _extensions.methods("world/crossing_ground.gd")
+		methods += "\n" + _extensions.methods("world/plank_ground.gd")
+		methods += "\n" + _extensions.methods("world/planks.gd")
 		methods += "\n" + _extensions.methods("world/crossings.gd")
 		if _restore.free_rotation():
 			methods += "\n" + _extensions.methods("world/trench.gd")
@@ -184,7 +186,9 @@ func _attach_world(node: Node) -> void:
 		if _restore.free_rotation():
 			_attach_geometry(node)
 	elif node is SupplyNet:
-		if _extensions.attach_script(node, "world/roads.gd") != null:
+		var methods: String = _extensions.methods("world/roads.gd")
+		methods += "\n" + _extensions.methods("world/road_changes.gd")
+		if _extensions.attach(node, methods) != null:
 			node.set("_bf_slice", _collision.solid_boxes)
 			var route_search: GDScript = _extensions.script_for("routes/pathfinding.gd")
 			if route_search != null:
