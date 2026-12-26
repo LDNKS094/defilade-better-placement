@@ -8,11 +8,13 @@ var _bf_road_change_active: Variant = null
 func _publish_roads(roads: Array, owe: RaiseOwed = null) -> void:
 	super._publish_roads(roads, owe)
 	_bf_sync_road_changes(null)
+	call(&"_bf_queue_route_reconcile")
 
 
 func _rebake_roads(changing_hands: Fob = null) -> void:
 	super._rebake_roads(changing_hands)
 	_bf_sync_road_changes(changing_hands)
+	call(&"_bf_queue_route_reconcile")
 
 
 func _bf_active_roads() -> Array:

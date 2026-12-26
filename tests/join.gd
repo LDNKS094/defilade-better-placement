@@ -410,6 +410,84 @@ func join_dependency_matrix(bp, network, net: SupplyNet, b: Fob, c: Fob, d: Fob)
 	return ""
 
 
+func join_native_host_replan(network, net: SupplyNet, branch: Fob, host: Fob,
+		host_points: PackedVector2Array) -> String:
+	var host_id := host.get_instance_id()
+	var branch_id := branch.get_instance_id()
+	var revision: int = network._revision
+	var replacement: Dictionary = net.links[host_id].duplicate()
+	var roads: Array = replacement.roads.duplicate()
+	replacement["roads"] = roads
+	var expected := replacement.duplicate()
+	var shape := join_road_shape(roads)
+	net.links[host_id] = replacement
+	net._rebake_roads()
+	await wait_frames(3)
+
+	var recorded: Dictionary = network._edits.get(branch_id, {})
+	var current: Dictionary = network.current(branch)
+	if (network._revision <= revision or network._edits.has(host_id) or recorded.get("owner", 0) != 0
+			or recorded.get("join", 0) != 0 or current.get("join_owner") != null
+			or current.get("shared_indices") != PackedInt32Array()):
+		return "Native host replanning retained stale ownership or join records"
+	var installed: Dictionary = net.links.get(host_id, {})
+	if (installed != expected or not is_same(installed.get("roads"), roads)
+			or join_road_shape(roads) != shape or not net.is_live(host) or not net.is_live(branch)):
+		return "Native host replanning rewrote the replacement link or broke a live route"
+
+	# Recreate the manual upstream as well as its waypoints for the next case.
+	if not network.apply(host, network.preview_upstream(host, installed.get("to"))):
+		return "Could not reselect the host supply source after native replanning"
+	var owner_edit: Dictionary = network.preview(host, host_points)
+	if owner_edit.is_empty() or not network.apply(host, owner_edit):
+		return "Could not restore host waypoints after native host replanning"
+	var joined := join_preview_midway(network, branch, host, network.current(host).roads)
+	if (joined.is_empty() or not network.apply(branch, joined.candidate)
+			or not join_shared_route(network.current(host), joined.at, host_points)
+			or not join_matches(network, net, branch, host, joined.at, PackedVector2Array())):
+		return "Could not restore the shared route after native host replanning"
+	print("PROBE join native host replan cleared stale records")
+	return ""
+
+
+func join_native_replan(network, net: SupplyNet, branch: Fob, host: Fob, native: Dictionary,
+		host_points: PackedVector2Array) -> String:
+	var id := branch.get_instance_id()
+	var host_id := host.get_instance_id()
+	var before_revision: int = network._revision
+	var stale: Dictionary = network.preview_upstream(branch, host)
+	var host_source = net.links[host_id].get("to")
+	var prior_host: Dictionary = network._edits.get(host_id, {})
+	if stale.is_empty() or not network._edits.has(id) or prior_host.get("anchors", {}).is_empty():
+		return "Need a live join and candidate before native replanning"
+	var replacement := native.duplicate()
+	replacement["roads"] = native.roads.duplicate()
+	net.links[id] = replacement
+	net._haul_len.clear()
+	net._recompute_live()
+	var path := net.haul_path(branch)
+	net._rebake_roads()
+	await wait_frames(3)
+	var host_edit: Dictionary = network._edits.get(host_id, {})
+	if (network._revision <= before_revision or network._edits.has(id)
+			or host_edit.is_empty() or not host_edit.anchors.is_empty()):
+		return "Native replanning did not retire stale branch and anchor records or advance revision"
+	var installed: Dictionary = net.links.get(id, {})
+	var restored_path := net.haul_path(branch)
+	if (installed.get("to") != native.get("to") or installed.get("spur") != native.get("spur")
+			or join_road_shape(installed.get("roads", [])) != join_road_shape(native.roads)
+			or not net.is_live(branch) or path.size() < 2 or restored_path.size() < 2
+			or not restored_path[0].is_equal_approx(path[0]) or not restored_path[-1].is_equal_approx(path[-1])
+			or not join_detached(network, net, host, host_source, host_points)):
+		return "Native replanning replaced the normal branch or lost the host's ordinary waypoint"
+	var fobs: Array[Fob] = [branch, host]
+	var current := join_dependency_state(network, net, fobs)
+	if network.apply(branch, stale) or current != join_dependency_state(network, net, fobs):
+		return "Native replanning did not invalidate the old candidate cleanly"
+	print("PROBE join native branch replan cleared stale records")
+	return ""
+
+
 func probe() -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null:
@@ -426,6 +504,7 @@ func probe() -> String:
 	if f == null or not f.built or f.house != null or net.haul_path(f).size() < 2:
 		return "Need the completed SOVIET CITY field FOB at (-300, 0, 0) with a native route"
 
+	var native_branch: Dictionary = net.links[f.get_instance_id()].duplicate()
 	var owner: Fob = null
 	for target: Dictionary in network.targets(f):
 		var other = target.get("to")
@@ -630,6 +709,15 @@ func probe() -> String:
 			or not join_shared_route(network.current(owner), next_join.at, ordinary)
 			or not join_matches(network, net, f, owner, next_join.at, empty)):
 		return "Released branch could not rejoin at a new junction with a valid spur and haul path"
+	var host_replan_error := await join_native_host_replan(network, net, f, owner, ordinary)
+	if not host_replan_error.is_empty():
+		return host_replan_error
+	var replan_error := await join_native_replan(network, net, f, owner, native_branch, ordinary)
+	if not replan_error.is_empty():
+		return replan_error
+	next_join = join_preview_midway(network, f, owner, network.current(owner).roads)
+	if next_join.is_empty() or not network.apply(f, next_join.candidate):
+		return "Could not rejoin after native replanning for the owner loss check"
 	net.on_fob_lost(owner, false)
 	if net.fobs.has(owner) or not join_detached(network, net, f, joined_upstream, empty):
 		return "Destroying the owner did not detach its surviving branch"

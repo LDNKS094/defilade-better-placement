@@ -38,8 +38,9 @@ function main(args) {
   const keep = args.includes('--keep');
   const factoryOnly = args.includes('--save-factory');
   const fourWay = args.includes('--save-four-way');
-  const save = factoryOnly || fourWay || args.includes('--save');
-  const probe = save ? 'save.gd' : args.includes('--angles') ? 'angles.gd'
+  const routeSave = args.includes('--save-routes');
+  const save = routeSave || factoryOnly || fourWay || args.includes('--save');
+  const probe = routeSave ? 'save_routes.gd' : save ? 'save.gd' : args.includes('--angles') ? 'angles.gd'
     : args.includes('--native-edge') ? 'native_edge.gd'
     : args.includes('--background') ? 'background.gd'
     : args.includes('--outpost') ? 'outpost.gd'
@@ -126,7 +127,8 @@ function main(args) {
     if (run.status !== 0 || errors.length || !rows.includes('EA_TEST PASS'))
       throw Error('exit=' + run.status + ', errors=' + errors.length + ', pass=' +
         rows.includes('EA_TEST PASS') + '\n' + errors.slice(0, 5).join('\n'));
-    if (save && !rows.some(line => line.startsWith('PROBE ' + phase + 'd factory ')))
+    const saveSubject = routeSave ? 'routes' : 'factory';
+    if (save && !rows.some(line => line.startsWith('PROBE ' + phase + 'd ' + saveSubject + ' ')))
       throw Error('Missing ' + phase + ' confirmation');
   }
   if (!keep) {

@@ -7,7 +7,25 @@ var _bf_run
 var _bf_back_at := Vector3.INF
 
 var _bf_route_search: RefCounted
-var _bf_route_network: RefCounted
+var _bf_route_network: RefCounted:
+	set(value):
+		if _bf_route_network != value:
+			_bf_pending_route_reconcile = false
+		_bf_route_network = value
+var _bf_pending_route_reconcile := false
+
+
+func _bf_queue_route_reconcile() -> void:
+	if _bf_route_network == null or _bf_pending_route_reconcile:
+		return
+	_bf_pending_route_reconcile = true
+	_bf_reconcile_routes.call_deferred()
+
+
+func _bf_reconcile_routes() -> void:
+	if _bf_pending_route_reconcile and _bf_route_network != null:
+		_bf_route_network.call(&"reconcile", self)
+	_bf_pending_route_reconcile = false
 
 
 func on_fob_lost(f: Fob, quiet := false) -> void:

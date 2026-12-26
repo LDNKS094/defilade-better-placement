@@ -426,8 +426,14 @@ func _sync_route_editor() -> void:
 	if not is_instance_valid(marks):
 		return
 	if _route_network == null:
-		_route_network = _api.load_script("routes/network.gd").new()
+		if (not SaveGame.pending.is_empty() or game.arena == null
+				or game.arena.plan == null or game.arena.field == null):
+			return
+		var solver = _api.load_script("routes/solver.gd").new()
+		_route_network = _api.load_script("routes/network.gd").new(
+				solver, _api.load_script("routes/constraints.gd"), _api.load_script("routes/records.gd"))
 		_route_network.grading = _api.load_script("routes/grading.gd").new()
+		_route_network.restore_records(supply)
 		if "_bf_route_network" in _route_supply:
 			_route_supply.set("_bf_route_network", _route_network)
 	var overlay: Control = _api.load_script("routes/overlay.gd").new()
