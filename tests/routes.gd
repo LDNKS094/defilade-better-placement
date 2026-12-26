@@ -276,6 +276,53 @@ func routes_input(f: Fob, editor, network) -> String:
 	print("PROBE routes input candidate draw, cancel, commit and delete passed")
 	return ""
 
+func routes_gate_footprint_clear(roads: Array, rect: Rect2) -> bool:
+	for road: TownPlan.Road in roads:
+		if SupplyNet._first_hit(road.a, road.b, [rect.grow(road.width * 0.5)]) != null:
+			return false
+	return true
+
+
+func routes_enclosed_gate(bp, f: Fob, points: PackedVector2Array) -> String:
+	var network = bp._route_network
+	var sh = bp._route_editor.shared
+	var net: SupplyNet = f.net
+	var seeded: Dictionary = network.preview(f, points.slice(0, 1))
+	if seeded.is_empty() or not network.apply(f, seeded):
+		return "Delivery gate: could not seed an editable waypoint"
+	var route: Dictionary = sh.current(f)
+	var gate := routes_xz(f.delivery_point())
+	var first: TownPlan.Road = route.roads[0]
+	var side: Vector2 = (first.b - first.a).normalized().orthogonal()
+	var pad := Facility.new()
+	net.add_child(pad)
+	pad.game = g
+	pad.net = net
+	pad.kind = Facility.Kind.MEDIC_TENT
+	pad.team = f.team
+	pad.hp = 100
+	var problem := "Delivery gate: no side placement covered the gate without crossing the old road"
+	for direction: Vector2 in [side, -side, side.rotated(PI / 8.0), (-side).rotated(-PI / 8.0)]:
+		var rect: Rect2 = pad.footprint_rect()
+		var radius := 0.5 * minf(rect.size.x / maxf(absf(direction.x), 0.001), rect.size.y / maxf(absf(direction.y), 0.001))
+		var shift := gate + direction * (radius + SupplyNet.BASE_CLEAR * 0.9) - rect.get_center()
+		pad.global_position += Vector3(shift.x, 0.0, shift.y)
+		if not routes_gate_footprint_clear(route.roads, pad.footprint_rect()):
+			continue
+		net.facilities.append(pad)
+		if not SupplyNet._in_any(gate, net._obstacles(gate, Vector2.ZERO)):
+			net.facilities.erase(pad)
+			continue
+		var to = net.links[f.get_instance_id()].get("to")
+		var moved := (route.points[0] as Vector2) - direction * 8.0
+		problem = "" if (not sh.preview_delete(f, route, 0).is_empty() and not sh.preview_move(f, route, 0, moved).is_empty()
+				and not network.preview_upstream(f, to).is_empty()) else "Enclosed delivery gate refused delete, move, or upstream preview"
+		break
+	net.facilities.erase(pad)
+	pad.queue_free()
+	return problem
+
+
 func routes_clearance_cycles(network, f: Fob, points: PackedVector2Array, witness: Vector3,
 		edited_count: int) -> String:
 	var way = g.arena.way
@@ -460,6 +507,8 @@ func probe() -> String:
 	var old_pointer: Vector2 = g.command.stage_pointer
 	g.command.selected_fob = f
 	var input_problem: String = await routes_input(f, editor, network)
+	if input_problem.is_empty():
+		input_problem = routes_enclosed_gate(bp, f, points)
 	editor.focus_lost()
 	g.command.stage_pointer = old_pointer
 	g.command.selected_fob = null

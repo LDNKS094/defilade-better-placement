@@ -8,7 +8,6 @@ const ARC_INK := Color(Color("#eef2ef"), 0.30)
 const TARGET_INK := Color(Color("#6bff7a"), 0.60)
 const REFUSAL_INK := Color("#ff644d")
 const ROUTE_WIDTH := 2.0
-const ARC_WIDTH := 2.5
 const ENTRANCE_RADIUS := 18.0
 const CHAIN_LINE := preload("res://scripts/ui/chain_line.gd")
 const ROAD_LIFT := CHAIN_LINE.LIFT
@@ -130,7 +129,7 @@ func _draw() -> void:
 		_draw_route_points(net, cam, near_plane, ground, _candidate, PREVIEW_INK, SHARED_INK)
 	var card_anchor := Rect2(_cursor, Vector2.ZERO)
 	if _choosing:
-		card_anchor = _draw_upstream(cam, near_plane, previewing, refused)
+		card_anchor = _draw_upstream(cam, near_plane, refused)
 	if is_instance_valid(readout):
 		if previewing or refused or _dragging:
 			var refusal: String = _hovered.get("refusal", "INVALID ROUTE") if refused else ""
@@ -138,7 +137,7 @@ func _draw() -> void:
 		else:
 			readout.clear()
 
-func _draw_upstream(cam: Camera3D, near_plane: Plane, previewing: bool, refused: bool) -> Rect2:
+func _draw_upstream(cam: Camera3D, near_plane: Plane, refused: bool) -> Rect2:
 	var from := _fob.global_position + Vector3.UP * ROAD_LIFT
 	var finish := _cursor
 	var center := Vector3.INF
@@ -156,8 +155,8 @@ func _draw_upstream(cam: Camera3D, near_plane: Plane, previewing: bool, refused:
 			var t := float(i) / 24.0
 			arc.append(start.lerp(finish, t) + Vector2.UP * (4.0 * t * (1.0 - t) * bend))
 		if not start.is_equal_approx(finish):
-			var arc_tint := target_ink if previewing or refused else ARC_INK
-			draw_polyline(arc, Color(arc_tint, ARC_INK.a), ARC_WIDTH, true)
+			var arc_ink := Color(REFUSAL_INK if refused else SHARED_INK, 0.60)
+			draw_polyline(arc, arc_ink, ROUTE_WIDTH, true)
 
 	for target in _targets:
 		if target.to == null and target != _hovered:
