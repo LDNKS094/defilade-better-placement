@@ -219,10 +219,17 @@ func _own_link(net: SupplyNet, f: Fob, team: int) -> Dictionary:
 func _add_route(branch: Dictionary, tail: Dictionary, route: Dictionary) -> void:
 	var roads: Array = route.get("roads", [])
 	var editable_count := clampi(int(route.get("editable_count", 0)), 0, roads.size())
-	var road_count := roads.size() if is_instance_valid(route.get("join_owner")) else editable_count
+	var road_count := editable_count
+	var shared_from := road_count
+	if route.has("shared_from"):
+		var boundary := int(route.shared_from)
+		if boundary >= 0:
+			shared_from = mini(boundary, road_count)
+	elif is_instance_valid(route.get("join_owner")):
+		road_count = roads.size()
 	for i in road_count:
 		var road = roads[i]
-		_add_road(branch if i < editable_count else tail, road.a, road.b, int(road.link))
+		_add_road(branch if i < shared_from else tail, road.a, road.b, int(road.link))
 
 func _add_connectors(net: SupplyNet, ends: Dictionary, f: Fob, roads: Array, to) -> void:
 	if roads.is_empty():

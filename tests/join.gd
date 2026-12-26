@@ -153,6 +153,73 @@ func join_matches(network, net: SupplyNet, f: Fob, owner: Fob, at: Vector2,
 			and link.get("to") == net.links[owner.get_instance_id()].get("to"))
 
 
+func join_blue_tail_matches(branch: Dictionary, host: Dictionary, at: Vector2) -> bool:
+	var branch_start: int = branch.get("shared_from", -1)
+	var host_start: int = host.get("shared_from", -1)
+	var branch_count: int = branch.get("editable_count", 0)
+	var host_count: int = host.get("editable_count", 0)
+	if (branch_start < 0 or branch_start >= branch_count or branch_count > branch.roads.size()
+			or host_start < 0 or host_start >= host_count or host_count > host.roads.size()
+			or branch_count - branch_start != host_count - host_start):
+		return false
+	var first: TownPlan.Road = branch.roads[branch_start]
+	if first.a.distance_to(at) > JOIN_TEST_EPSILON:
+		return false
+	for i in range(branch_count - branch_start):
+		var a: TownPlan.Road = branch.roads[branch_start + i]
+		var b: TownPlan.Road = host.roads[host_start + i]
+		if a.a.distance_to(b.a) > JOIN_TEST_EPSILON or a.b.distance_to(b.b) > JOIN_TEST_EPSILON:
+			return false
+	return true
+
+
+func join_edit_blue_tail(shared, network, net: SupplyNet, branch: Fob, host: Fob, at: Vector2) -> String:
+	var branch_route: Dictionary = shared.current(branch)
+	var host_route: Dictionary = shared.current(host)
+	if not join_blue_tail_matches(branch_route, host_route, at):
+		return "Branch and host must expose the same editable blue tail from the junction"
+	var branch_points: PackedVector2Array = network.current(branch).points
+	var host_points: PackedVector2Array = network.current(host).points
+	var branch_index := join_shared_index(branch_route, at) + 1
+	var host_index := join_shared_index(host_route, at) + 1
+	if branch_index == 0 or host_index == 0:
+		return "The blue tail must follow the shared junction waypoint"
+
+	var road: TownPlan.Road = branch_route.roads[branch_route.shared_from]
+	var inserted: Vector2 = road.a.lerp(road.b, 0.5)
+	var candidate: Dictionary = shared.preview_insert(branch, branch_route, branch_index, inserted)
+	if candidate.is_empty() or not shared.apply(branch, candidate):
+		return "Could not insert a regular waypoint on the blue tail from the branch"
+	var moved := inserted
+	var side: Vector2 = (road.b - road.a).normalized().orthogonal()
+	for action: String in ["insert", "move", "delete"]:
+		if action == "move":
+			for offset: float in [8.0, -8.0, 16.0, -16.0, 24.0, -24.0]:
+				moved = inserted + side * offset
+				candidate = shared.preview_move(branch, branch_route, branch_index, moved)
+				if not candidate.is_empty():
+					break
+		elif action == "delete":
+			candidate = shared.preview_delete(branch, branch_route, branch_index)
+		if action != "insert" and (candidate.is_empty() or not shared.apply(branch, candidate)):
+			return "Could not %s a regular blue-tail waypoint from the branch" % action
+		branch_route = shared.current(branch)
+		host_route = shared.current(host)
+		var expected := host_points.duplicate()
+		if action != "delete":
+			expected.insert(host_index, moved)
+		var displayed: PackedVector2Array = branch_points.duplicate()
+		displayed.append_array(expected.slice(host_index))
+		if (network.current(branch).points != branch_points or network.current(host).points != expected
+				or branch_route.get("points") != displayed or host_route.get("points") != expected
+				or not join_blue_tail_matches(branch_route, host_route, at)):
+			return "Blue-tail %s did not update both views from a single host waypoint list" % action
+		if (net.haul_path(branch) != branch_route.get("path") or net.haul_path(host) != host_route.get("path")
+				or candidate.get("path") != branch_route.get("path")):
+			return "Blue-tail %s preview or committed haul paths did not match the route views" % action
+	return ""
+
+
 func probe() -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null:
@@ -214,6 +281,13 @@ func probe() -> String:
 			or net.haul_path(f) != candidate.path or net.haul_path(f) == via_owner.path
 			or not join_shared_route(network.current(owner), at, ordinary)):
 		return "Committed join did not publish the same junction on both routes"
+
+	var editor = bp.get("_route_editor")
+	if editor == null or editor.shared == null:
+		return "Join probe needs the route editor's shared route interface"
+	var shared_error := join_edit_blue_tail(editor.shared, network, net, f, owner, at)
+	if not shared_error.is_empty():
+		return shared_error
 
 	before = join_world(network, net, fobs)
 	var joined: Dictionary = network.current(f)

@@ -137,6 +137,11 @@ func routes_input(f: Fob, editor, network) -> String:
 	var anchor := Vector2.INF
 	var target := Vector2.INF
 	var usable := false
+	var blocked := ""
+	var camera_offsets: Array[Vector3] = [
+		Vector3.ZERO, Vector3(30, 0, 0), Vector3(-30, 0, 0),
+		Vector3(0, 0, 30), Vector3(0, 0, -30),
+	]
 	for road in roads.slice(0, editable_count):
 		var a: Vector2 = road.a
 		var b: Vector2 = road.b
@@ -144,43 +149,59 @@ func routes_input(f: Fob, editor, network) -> String:
 			continue
 		anchor = a.lerp(b, 0.5)
 		var anchor_world: Vector3 = editor._road_world(anchor)
-		g.look_at_ground(anchor_world)
-		g._apply_camera()
-		camera.force_update_transform()
-		start = camera.unproject_position(anchor_world)
-		if camera.is_position_behind(anchor_world) or not playfield.has_point(start):
-			continue
 		var normal: Vector2 = (b - a).normalized().orthogonal()
-		for offset: float in [5.0, -5.0, 8.0, -8.0]:
-			target = anchor + normal * offset
-			var target_world: Vector3 = editor._road_world(target)
-			finish = camera.unproject_position(target_world)
-			if (camera.is_position_behind(target_world) or not playfield.has_point(finish)
-					or start.distance_to(finish) < 5.0):
+		for camera_offset in camera_offsets:
+			g.look_at_ground(anchor_world + camera_offset)
+			g._apply_camera()
+			camera.force_update_transform()
+			await wait_frames(2)
+			start = camera.unproject_position(anchor_world)
+			if camera.is_position_behind(anchor_world) or not playfield.has_point(start):
 				continue
-			var station: float = editor._road_at(camera, start, editable_count)
-			if station < 0.0:
+			var hit: Vector2 = editor._road_at(camera, start, editable_count)
+			if hit.x < 0.0:
 				continue
-			var index := mini(floori(station), editable_count - 1)
+			var index := int(hit.x)
 			var from: Vector2 = roads[index].a
-			var origin := from.lerp(roads[index].b, station - index)
+			var origin := from.lerp(roads[index].b, hit.y)
 			g.command.stage_pointer = start
 			var ground_start: Vector2 = editor._ground()
-			g.command.stage_pointer = finish
-			var ground_finish: Vector2 = editor._ground()
-			if not ground_start.is_finite() or not ground_finish.is_finite():
+			if not ground_start.is_finite():
 				continue
-			var point := ground_finish + (origin - ground_start)
-			var preview: Dictionary = network.preview(f, PackedVector2Array([point]))
-			if not preview.is_empty() and preview.path != baseline[2]:
-				usable = true
+			for offset: float in [5.0, -5.0, 8.0, -8.0]:
+				target = anchor + normal * offset
+				var target_world: Vector3 = editor._road_world(target)
+				finish = camera.unproject_position(target_world)
+				if (camera.is_position_behind(target_world) or not playfield.has_point(finish)
+						or start.distance_to(finish) < 5.0):
+					continue
+				g.command.stage_pointer = finish
+				var ground_finish: Vector2 = editor._ground()
+				if not ground_finish.is_finite():
+					continue
+				var point := ground_finish + (origin - ground_start)
+				var preview: Dictionary = network.preview(f, PackedVector2Array([point]))
+				if preview.is_empty() or preview.path == baseline[2]:
+					continue
+				blocked = routes_check_playfield(viewport, start, finish)
+				if not blocked.is_empty():
+					continue
+				var point_world: Vector3 = editor._road_world(point)
+				var delete_at := camera.unproject_position(point_world)
+				if camera.is_position_behind(point_world) or not playfield.has_point(delete_at):
+					continue
+				blocked = routes_check_playfield(viewport, start, delete_at)
+				if blocked.is_empty():
+					usable = true
+					break
+			if usable:
 				break
 		if usable:
 			break
 	var coordinates := "anchor=%s target=%s start=%s finish=%s viewport=%s" % [
 		anchor, target, start, finish, viewport.get_visible_rect()]
 	if not usable:
-		return "No visible route segment with a valid short drag: " + coordinates
+		return "No unobstructed route segment with a valid short drag: %s %s" % [blocked, coordinates]
 
 	var camera_before: Vector3 = camera.get_camera_transform().origin
 	await wait_frames(2)
@@ -190,7 +211,7 @@ func routes_input(f: Fob, editor, network) -> String:
 		return "Route input camera moved after aiming: camera=%s -> %s screen=%s -> %s intro_t=%s" % [
 			camera_before, camera_after, start, projected, g._intro_t]
 
-	var blocked: String = routes_check_playfield(viewport, start, finish)
+	blocked = routes_check_playfield(viewport, start, finish)
 	if not blocked.is_empty():
 		return blocked + " " + coordinates
 

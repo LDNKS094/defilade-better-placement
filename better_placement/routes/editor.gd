@@ -11,15 +11,17 @@ const DRAG_THRESHOLD := 4.0
 var command: CommandLayer
 var overlay: Control
 var menu
+var shared
 var _network
 var _fob: Fob
 var _route_state := []
-var _point_state := {}
+var _network_revision := -1
 var _current := {}
 var _candidate := {}
 var _captured := 0
 var _drag_index := -1
 var _insert := false
+var _snap := false
 var _dragging := false
 var _press := Vector2.ZERO
 var _offset := Vector2.ZERO
@@ -107,35 +109,38 @@ func take_unhandled(event: InputEvent) -> bool:
 		if point < 0:
 			return false
 		_capture(event.button_index)
-		var shared_indices: PackedInt32Array = _current.get("shared_indices", PackedInt32Array())
-		if shared_indices.has(point):
-			_apply(_network.preview_delete(_fob, point))
-		else:
-			var points: PackedVector2Array = _current.points.duplicate()
-			points.remove_at(point)
-			_apply(_network.preview(_fob, points))
+		_apply(shared.preview_delete(_fob, _current, point))
 		return true
 
+	var editable_count := clampi(int(_current.editable_count), 0, _current.roads.size())
+	var shared_from: int = _current.get("shared_from", -1)
 	var origin: Vector2
 	var insert := point < 0
+	var snap: bool
 	if insert:
 		var roads: Array = _current.roads
-		var editable_count := clampi(int(_current.get("editable_count", 0)), 0, roads.size())
-		var station := _road_at(camera, event.position, editable_count)
-		if station < 0.0:
+		var hit := _road_at(camera, event.position, editable_count)
+		if hit.x < 0.0:
 			return false
-		var segment := mini(floori(station), editable_count - 1)
+		var segment := int(hit.x)
 		var start: Vector2 = roads[segment].a
-		origin = start.lerp(roads[segment].b, station - segment)
-		point = _insertion_index(station, editable_count)
+		origin = start.lerp(roads[segment].b, hit.y)
+		point = _insertion_index(segment, hit.y, editable_count)
+		snap = segment < int(_current.local_count) and (shared_from < 0 or segment < shared_from)
 	else:
 		origin = _current.points[point]
+		var shared_indices: PackedInt32Array = _current.shared_indices
+		snap = point < int(_current.local_size) and not shared_indices.has(point)
+		if snap and shared_from >= 0 and shared_from < editable_count:
+			# Ordinary waypoints on the host can also lie on the shared stretch.
+			snap = point < _insertion_index(shared_from, 0.0, editable_count)
 	var ground := _ground()
 	if not ground.is_finite():
 		return false
 	_capture(event.button_index)
 	_drag_index = point
 	_insert = insert
+	_snap = snap
 	_press = event.position
 	_offset = origin - ground
 	_last_cursor = Vector2.INF
@@ -176,19 +181,19 @@ func _sync_selection() -> void:
 		cancel()
 		_fob = null
 		_route_state = []
-		_point_state = {}
+		_network_revision = -1
 		_current = {}
 		return
 	var state := _read_route_state(selected)
-	var point_state: Dictionary = _network.point_state(selected)
-	# A point can become shared while its native roads stay in place.
-	if (not is_instance_valid(_fob) or selected != _fob or not _same_route(state, _route_state)
-			or point_state != _point_state):
+	var revision: int = _network._revision
+	# A linked edit can change which roads and points are shared without changing the road geometry.
+	if (not is_instance_valid(_fob) or selected != _fob or revision != _network_revision
+			or not _same_route(state, _route_state)):
 		cancel()
 		_fob = selected
 		_route_state = state
-		_point_state = point_state
-		_current = _network.current(_fob)
+		_network_revision = revision
+		_current = shared.current(_fob)
 
 func _selected_fob() -> Fob:
 	if not is_instance_valid(command) or not command.is_inside_tree() or not command.can_process():
@@ -286,7 +291,7 @@ func _update_upstream(cursor: Vector2, recheck: bool = false) -> void:
 		return
 	_hover_target = target
 	_hover_route_state = route
-	_candidate = _network.preview_upstream(_fob, target.to)
+	_candidate = shared.decorate(_fob, _network.preview_upstream(_fob, target.to))
 	_hovered = target
 	if _candidate.is_empty():
 		_hovered = target.duplicate()
@@ -317,25 +322,34 @@ func _point_at(camera: Camera3D, cursor: Vector2) -> int:
 			best = distance
 	return index
 
-func _road_at(camera: Camera3D, cursor: Vector2, editable_count: int) -> float:
+func _road_at(camera: Camera3D, cursor: Vector2, editable_count: int) -> Vector2:
 	var roads: Array = _current.roads
 	var view := camera.get_camera_transform()
 	var depth := Plane(-view.basis.z, view.origin)
-	var station := -1.0
+	var nearest := Vector2(-1.0, 0.0)
 	var best := ROAD_RADIUS * ROAD_RADIUS
 	for i in editable_count:
 		var hit := _road_hit(camera, depth, cursor, roads[i])
 		if hit.y < best:
-			station = float(i) + hit.x
+			nearest = Vector2(i, hit.x)
 			best = hit.y
-	return station
+	return nearest
 
 # Compare positions along the routed polyline rather than distances to the FOB.
-func _insertion_index(station: float, editable_count: int) -> int:
+func _insertion_index(segment: int, fraction_along_road: float, editable_count: int) -> int:
 	var roads: Array = _current.roads
 	var points: PackedVector2Array = _current.points
-	var previous := 0.0
-	for i in points.size():
+	var station := float(segment) + fraction_along_road
+	var first := 0
+	var end := points.size()
+	if is_instance_valid(_current.get("join_owner")):
+		var local_size: int = _current.local_size
+		if segment < int(_current.local_count):
+			end = maxi(0, local_size - 1)
+		else:
+			first = local_size
+	var previous := float(_current.local_count) if first > 0 else 0.0
+	for i in range(first, end):
 		var best := INF
 		var next := previous
 		for j in range(floori(previous), editable_count):
@@ -351,7 +365,7 @@ func _insertion_index(station: float, editable_count: int) -> int:
 		if station < next:
 			return i
 		previous = next
-	return points.size() - 1 if is_instance_valid(_current.get("join_owner")) else points.size()
+	return end
 
 func _segment_fraction(point: Vector2, a: Vector2, b: Vector2) -> float:
 	var span := b - a
@@ -465,7 +479,7 @@ func _preview_join(camera: Camera3D, cursor: Vector2, points: PackedVector2Array
 		points[_drag_index] = at
 		var candidate: Dictionary = _network.preview_join(_fob, points, _drag_index, owner, at)
 		if not candidate.is_empty():
-			return candidate
+			return shared.decorate(_fob, candidate)
 	return {}
 
 func _overlaps_current(a: Vector2, b: Vector2, at: Vector2) -> bool:
@@ -476,7 +490,7 @@ func _overlaps_current(a: Vector2, b: Vector2, at: Vector2) -> bool:
 	var roads: Array = _current.roads
 	var road_count := roads.size()
 	if is_instance_valid(_current.get("join_owner")):
-		road_count = mini(int(_current.get("editable_count", 0)), road_count)
+		road_count = mini(int(_current.local_count), road_count)
 	for i in road_count:
 		var start: Vector2 = roads[i].a
 		var finish: Vector2 = roads[i].b
@@ -513,28 +527,25 @@ func _update_candidate(cursor: Vector2, recheck: bool = false) -> void:
 	_last_cursor = cursor
 	_last_view = view
 	var target := _ground() + _offset
-	var shared_indices: PackedInt32Array = _current.get("shared_indices", PackedInt32Array())
-	if not _insert and shared_indices.has(_drag_index):
-		_candidate = _network.preview_move(_fob, _drag_index, target) if target.is_finite() else {}
-		_hover_route_state = []
-		return
-	var points: PackedVector2Array = _current.points.duplicate()
-	if _insert:
-		points.insert(_drag_index, target)
-	_candidate = _preview_join(camera, cursor, points) if is_instance_valid(camera) else {}
+	_candidate = {}
+	if _snap and is_instance_valid(camera):
+		var current_points: PackedVector2Array = _current.points
+		var points := current_points.slice(0, int(_current.local_size))
+		if _insert:
+			points.insert(_drag_index, target)
+		else:
+			points[_drag_index] = target
+		_candidate = _preview_join(camera, cursor, points)
 	if _candidate.is_empty() and target.is_finite():
-		points[_drag_index] = target
-		_candidate = _network.preview(_fob, points)
+		if _insert:
+			_candidate = shared.preview_insert(_fob, _current, _drag_index, target)
+		else:
+			_candidate = shared.preview_move(_fob, _current, _drag_index, target)
 	var owner = _candidate.get("join_owner")
 	_hover_route_state = _read_route_state(owner) if is_instance_valid(owner) else []
 
 func _apply(candidate: Dictionary) -> bool:
-	if candidate.is_empty() or not _network.apply(_fob, candidate):
+	if candidate.is_empty() or not shared.apply(_fob, candidate):
 		return false
-	_refresh_route()
+	_sync_selection()
 	return true
-
-func _refresh_route() -> void:
-	_route_state = _read_route_state(_fob)
-	_point_state = _network.point_state(_fob)
-	_current = _network.current(_fob)

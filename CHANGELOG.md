@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Join supply routes at shared waypoints. Move or delete a junction from either route.
+- Join supply routes and edit shared sections and junctions from either FOB.
 - Choose an upstream FOB or connect directly to the supply entrance.
 - Drag a completed FOB’s supply route to add or move waypoints. Preview delivery estimates while dragging. Right-click a waypoint to remove it.
 - Player-drawn trenches can now cross roads. Planks appear as each crossing section is dug.

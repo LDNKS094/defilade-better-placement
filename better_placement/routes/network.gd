@@ -124,13 +124,29 @@ func _preview(f: Fob, request: Dictionary) -> Dictionary:
 	var tx := _plan(net, f, request)
 	if tx.is_empty():
 		return {}
+	var candidate := {"_source": {"network": get_instance_id(), "fob": f.get_instance_id(),
+		"revision": _revision, "request": request, "plans": tx.plans,
+		"state": tx.state, "owners": tx.owners}}
+	var result := preview_for(f, candidate)
+	result["_source"] = candidate._source
+	return result
+
+
+func preview_for(f: Fob, candidate: Dictionary) -> Dictionary:
+	if not is_instance_valid(f):
+		return {}
+	var source = candidate.get("_source")
+	if (not source is Dictionary or source.get("network") != get_instance_id()
+			or source.get("revision") != _revision or not source.get("plans") is Dictionary
+			or not source.get("state") is Dictionary or not source.get("owners") is Dictionary):
+		return current(f)
 	var id := f.get_instance_id()
-	var route: Dictionary = tx.plans[id].route
-	var result := _point_result(tx.state[id], route.editable_count, tx.owners[id])
-	result["roads"] = route.roads
+	if not source.plans.has(id):
+		return current(f)
+	var route: Dictionary = source.plans[id].route
+	var result := _point_result(source.state[id], route.editable_count, source.owners[id])
+	result["roads"] = _copy_roads(route.roads)
 	result["path"] = route.path
-	result["_source"] = {"network": get_instance_id(), "fob": id, "revision": _revision,
-		"request": request, "plans": tx.plans}
 	return result
 
 
@@ -425,18 +441,28 @@ func _join_site(net: SupplyNet, state: Dictionary, id: int, at: Vector2) -> Dict
 	var roads: Array = link.get("roads", [])
 	var edit: Dictionary = state.get(id, {})
 	var count := _editable_count(link, roads, edit)
-	if count <= 0:
+	if count <= 0 or count > roads.size():
 		return {}
 	var points: PackedVector2Array = edit.get("points", PackedVector2Array())
 	var markers: PackedInt32Array = edit.get("markers", PackedInt32Array())
+	var ends := waypoint_ends(roads, points, count)
+	if ends.size() != points.size():
+		return {}
+	var existing := {}
+	for slot in points.size():
+		if points[slot].distance_to(at) <= JOIN_EPSILON:
+			if not existing.is_empty():
+				return {}
+			var group := markers[slot]
+			existing = {"owner": id if group == 0 else _group_owner(state, group),
+				"at": points[slot], "group": group, "slot": slot, "existing": true,
+				"segment": ends[slot]}
+	if not existing.is_empty():
+		return existing
 	var slot := 0
 	for i in count:
 		var road: TownPlan.Road = roads[i]
-		var at_point: bool = slot < points.size() and points[slot].distance_to(road.b) <= JOIN_EPSILON
-		if at_point and points[slot].distance_to(at) <= JOIN_EPSILON:
-			var group := markers[slot]
-			return {"owner": id if group == 0 else _group_owner(state, group),
-				"at": points[slot], "group": group, "slot": slot, "existing": true, "segment": i}
+		var at_point := slot < ends.size() and ends[slot] == i
 		var projection := Geometry2D.get_closest_point_to_segment(at, road.a, road.b)
 		if (projection.distance_to(at) <= JOIN_EPSILON
 				and (not at_point or at.distance_to(road.b) > JOIN_EPSILON)):
@@ -661,27 +687,54 @@ func _join_target(net: SupplyNet, f: Fob, owner_id: int, at: Vector2, tx: Dictio
 	if not _can_join(net, f, owner, tx.links, tx.owners):
 		return {}
 	var points: PackedVector2Array = tx.state[owner_id].points
-	var slot := points.find(at)
-	if slot < 0 or (slot + 1 < points.size() and points.find(at, slot + 1) >= 0):
+	var slot := -1
+	for i in points.size():
+		if points[i].distance_to(at) <= JOIN_EPSILON:
+			if slot >= 0:
+				return {}
+			slot = i
+	if slot < 0:
 		return {}
 	var link := _link_at(net, owner_id, tx.links)
 	var roads: Array = link.roads
 	var plan: Dictionary = tx.plans.get(owner_id, {})
 	var count: int = (_editable_count(link, roads, _edit(owner, link))
 		if plan.is_empty() else plan.route.editable_count)
-	var endpoint := -1
-	for i in count:
-		var road: TownPlan.Road = roads[i]
-		if road.b != at:
-			continue
-		# A shared point must identify a single position along the editable branch.
-		if endpoint >= 0:
-			return {}
-		endpoint = i
-	if endpoint < 0:
+	var ends := waypoint_ends(roads, points, count)
+	if ends.is_empty():
 		return {}
 	return {"at": at, "to": link.get("to"), "owner": owner_id,
-		"tail": _copy_roads(roads.slice(endpoint + 1))}
+		"tail": _copy_roads(roads.slice(ends[slot] + 1))}
+
+
+func waypoint_ends(roads: Array, points: PackedVector2Array, count: int) -> PackedInt32Array:
+	var ends := PackedInt32Array()
+	if count < points.size() or count > roads.size():
+		return ends
+	var endpoint := 0
+	for point in points:
+		while endpoint < count:
+			var road: TownPlan.Road = roads[endpoint]
+			if road.b.distance_to(point) <= JOIN_EPSILON:
+				break
+			endpoint += 1
+		if endpoint == count:
+			return PackedInt32Array()
+		ends.append(endpoint)
+		endpoint += 1
+
+	# A different latest match means more than one ordered assignment exists.
+	endpoint = count - 1
+	for slot in range(points.size() - 1, -1, -1):
+		while endpoint >= 0:
+			var road: TownPlan.Road = roads[endpoint]
+			if road.b.distance_to(points[slot]) <= JOIN_EPSILON:
+				break
+			endpoint -= 1
+		if endpoint != ends[slot]:
+			return PackedInt32Array()
+		endpoint -= 1
+	return ends
 
 
 func _retain_branch(net: SupplyNet, f: Fob, link: Dictionary, target: Dictionary,
