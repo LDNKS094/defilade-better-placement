@@ -219,12 +219,19 @@ func probe() -> String:
 	if not problem.is_empty():
 		return problem
 
-	for attempt in 850:
+	var gate: Vector3 = net.gates[f.team]
+	if not gate.is_finite():
+		return "Return edit: no actual team supply entry"
+	var last_gate_distance := INF
+	for attempt in 1700:
 		if run.state == SupplyNet.Run.WAITING and run.get("truck") == null:
-			print("PROBE inflight same truck delivered and returned to gate")
-			return ""
+			if last_gate_distance <= 25.0:
+				print("PROBE inflight same truck delivered and returned to gate last_gate_m=", last_gate_distance)
+				return ""
+			break
 		if not is_instance_valid(truck) or truck.dead or run.get("truck") != truck:
 			break
-		await wait_frames(2)
+		last_gate_distance = inflight_distance(truck.global_position, gate)
+		await wait_frames(1)
 	inflight_trace("return incomplete", net, f, run, truck)
-	return "Return edit: the same truck did not return to the gate"
+	return "Return edit: the same truck did not return to the gate, last_gate_m=%s" % last_gate_distance

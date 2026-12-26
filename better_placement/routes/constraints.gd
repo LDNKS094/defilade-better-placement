@@ -81,9 +81,14 @@ func group_owner(state: Dictionary, group: int) -> int:
 
 
 func state_owners(state: Dictionary) -> Dictionary:
+	var hosts := {}
+	for id: int in state:
+		for group: int in state[id].anchors:
+			if group != 0 and not hosts.has(group):
+				hosts[group] = id
 	var owners := {}
 	for id: int in state:
-		owners[id] = group_owner(state, state[id].get("join", 0))
+		owners[id] = hosts.get(state[id].get("join", 0), 0)
 	return owners
 
 

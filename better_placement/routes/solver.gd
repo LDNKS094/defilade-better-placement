@@ -76,14 +76,18 @@ func pin_route(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
 			or SupplyNet._in_any(at, net._obstacles(outside, outside))):
 		return {}
 	var road: TownPlan.Road = branch[site.segment]
+	var fresh: Array = []
 	if not site.existing and road.a != at and road.b != at:
 		if road.link == RiverRoads.DECK_LINK:
 			return {}
-		branch[site.segment] = _copy_road(road, road.a, at)
-		branch.insert(site.segment + 1, _copy_road(road, at))
+		var first := _copy_road(road, road.a, at)
+		var second := _copy_road(road, at)
+		branch[site.segment] = first
+		branch.insert(site.segment + 1, second)
+		fresh = [first, second]
 	var combined := branch + tail
 	var path_link := link if target.is_empty() else {"to": target.to, "spur": target.at}
-	return _candidate(net, f, path_link, combined, [], tail, branch.back().b, links)
+	return _candidate(net, f, path_link, combined, fresh, tail, branch.back().b, links)
 
 
 func prepare(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,

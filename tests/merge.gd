@@ -36,7 +36,7 @@ func merge_covers(candidate: Dictionary, edge: TownPlan.Road) -> bool:
 	return true
 
 
-func merge_edit_graph(script: GDScript, network, net: SupplyNet, f: Fob) -> String:
+func merge_edit_graph(network, net: SupplyNet, f: Fob) -> String:
 	var id := f.get_instance_id()
 	var link: Dictionary = net.links[id]
 	var roads: Array = link.roads
@@ -80,7 +80,7 @@ func merge_edit_graph(script: GDScript, network, net: SupplyNet, f: Fob) -> Stri
 			# A second link claims the geometry without publishing a duplicate edge.
 			shared_roads.append(TownPlan.Road.new(edge.a, edge.b, edge.width))
 			net.links[other_id] = shared_link
-			var shared: Dictionary = script.new().preview(f, points)
+			var shared: Dictionary = network.preview(f, points)
 			net.links[other_id] = other_link
 			shared_roads.pop_back()
 			if shared.is_empty() or not merge_covers(shared, edge):
@@ -89,7 +89,7 @@ func merge_edit_graph(script: GDScript, network, net: SupplyNet, f: Fob) -> Stri
 			# Register the same object in the map prefix as well as the branch.
 			published.insert(base_count, edge)
 			net._base_roads = base_count + 1
-			var base: Dictionary = script.new().preview(f, points)
+			var base: Dictionary = network.preview(f, points)
 			published.remove_at(base_count)
 			net._base_roads = base_count
 			if base.is_empty() or not merge_covers(base, edge):
@@ -121,9 +121,6 @@ func probe() -> String:
 		return "Need the SOVIET CITY routes fixture at (-300, 0, 0)"
 	f._raise()
 
-	var script: GDScript = bp._api.load_script("routes/network.gd")
-	if script == null:
-		return "Missing Better Placement route network"
 	var network = bp._route_network
 	if network == null:
 		return "Missing Better Placement route network"
@@ -171,7 +168,7 @@ func probe() -> String:
 	if net.haul_path(f) != candidate.path:
 		return "Native haul path did not use the edited route"
 
-	var graph_problem := merge_edit_graph(script, network, net, f)
+	var graph_problem := merge_edit_graph(network, net, f)
 	if not graph_problem.is_empty():
 		return graph_problem
 

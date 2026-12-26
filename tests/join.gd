@@ -273,7 +273,20 @@ func join_dependency_state(network, net: SupplyNet, fobs: Array[Fob]) -> Array:
 	return [join_world(network, net, fobs), network._revision, join_road_shape(net.game.arena.plan.roads)]
 
 
+func join_menu_matches(network, f: Fob, source, refusal := "") -> bool:
+	for option: Dictionary in network.upstream_options(f):
+		if option.get("to") != source:
+			continue
+		if not refusal.is_empty():
+			return option.get("refusal") == refusal
+		var at: Vector3 = option.get("at", Vector3.INF)
+		return not option.has("refusal") and at.is_finite()
+	return false
+
+
 func join_reselect(network, net: SupplyNet, f: Fob, source, fobs: Array[Fob]) -> bool:
+	if not join_menu_matches(network, f, source):
+		return false
 	var before := join_dependency_state(network, net, fobs)
 	var candidate: Dictionary = network.preview_upstream(f, source)
 	return (not candidate.is_empty() and before == join_dependency_state(network, net, fobs)
@@ -326,7 +339,9 @@ func join_dependency_matrix(bp, network, net: SupplyNet, b: Fob, c: Fob, d: Fob)
 			or not join_reselect(network, net, d, b, fobs)):
 		return "Could not establish D → B → C → A"
 	var before := join_dependency_state(network, net, fobs)
-	if (not network.preview_upstream(c, d).is_empty() or not network.preview_upstream(c, b).is_empty()
+	if (not join_menu_matches(network, c, d, "WOULD CREATE A SUPPLY LOOP")
+			or not join_menu_matches(network, c, b, "WOULD CREATE A SUPPLY LOOP")
+			or not network.preview_upstream(c, d).is_empty() or not network.preview_upstream(c, b).is_empty()
 			or before != join_dependency_state(network, net, fobs)):
 		return "True transport cycle was allowed or changed the live routes"
 
@@ -397,7 +412,9 @@ func join_dependency_matrix(bp, network, net: SupplyNet, b: Fob, c: Fob, d: Fob)
 			or not join_path_contains(net.haul_path(b), prefix[0])):
 		return "C → B did not retain B's exclusive waypoint and D's shared anchor"
 	before = join_dependency_state(network, net, fobs)
-	if not network.preview_upstream(b, c).is_empty() or before != join_dependency_state(network, net, fobs):
+	if (not join_menu_matches(network, b, c, "WOULD CREATE A SUPPLY LOOP")
+			or not network.preview_upstream(b, c).is_empty()
+			or before != join_dependency_state(network, net, fobs)):
 		return "Reselecting C from B after the split was not rejected as a true transport cycle"
 
 	if (not join_reselect(network, net, d, null, fobs) or not join_reselect(network, net, c, null, fobs)
@@ -488,6 +505,66 @@ func join_native_replan(network, net: SupplyNet, branch: Fob, host: Fob, native:
 	return ""
 
 
+func join_drain_road_work() -> bool:
+	for tick in 120:
+		if not g.raise_owed.owed():
+			break
+		await wait_frames(1)
+	await wait_frames(2)
+	return not g.raise_owed.owed()
+
+
+func join_split_clearance(network, net: SupplyNet, host: Fob, peer: Fob) -> String:
+	var host_source = net.links[host.get_instance_id()].get("to")
+	var peer_source = net.links[peer.get_instance_id()].get("to")
+	var peer_manual: bool = network.is_manual(peer)
+	var fobs: Array[Fob] = [host, peer]
+	if not join_reselect(network, net, host, null, fobs):
+		return "Could not prepare the direct route for the road split"
+	var way: WayField = net.game.arena.way
+	var roads: Array = network.current(host).roads.duplicate()
+	roads.sort_custom(func(a: TownPlan.Road, b: TownPlan.Road) -> bool:
+		return a.a.distance_squared_to(a.b) > b.a.distance_squared_to(b.b))
+	var problem := "Could not find a covered road to split"
+	for road: TownPlan.Road in roads:
+		if road.a.distance_to(road.b) < 7.0:
+			continue
+		var first: Vector2 = road.a.lerp(road.b, 0.25)
+		var mid: Vector2 = road.a.lerp(road.b, 0.5)
+		var second: Vector2 = road.a.lerp(road.b, 0.75)
+		if not way.covers(first, 0.0) or not way.covers(second, 0.0):
+			continue
+		var candidate: Dictionary = network.preview_join(peer, PackedVector2Array([mid]), 0, host, mid)
+		if candidate.is_empty():
+			continue
+		if not network.apply(peer, candidate) or not join_matches(network, net, peer, host, mid, PackedVector2Array()):
+			problem = "Could not commit the midpoint road split"
+			break
+		var drained := await join_drain_road_work()
+		if not drained:
+			problem = "Road work queue did not drain after splitting the road"
+		elif not way.covers(first, 0.0) or not way.covers(second, 0.0):
+			problem = "Splitting the road lost old coverage on one side of the join"
+		else:
+			problem = ""
+		break
+
+	if (not join_reselect(network, net, peer, peer_source, fobs)
+			or not join_reselect(network, net, host, host_source, fobs)):
+		return "Could not restore the original sources after the road split"
+	if not peer_manual:
+		network.release_fob(peer)
+	var restored := await join_drain_road_work()
+	if not restored:
+		return "Road work queue did not drain after restoring the join fixture"
+	var peer_route: Dictionary = network.current(peer)
+	if (not join_detached(network, net, host, host_source, PackedVector2Array())
+			or net.links[peer.get_instance_id()].get("to") != peer_source or network.is_manual(peer) != peer_manual
+			or peer_route.is_empty() or peer_route.get("join_owner") != null or not peer_route.shared_indices.is_empty()):
+		return "Road split cleanup changed the original dependency state"
+	return problem
+
+
 func probe() -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null:
@@ -525,6 +602,10 @@ func probe() -> String:
 		return "Could not build the second branch FOB at (-420, 0, -220)"
 	if not network.can_join(peer, owner):
 		return "The second branch FOB at (-420, 0, -220) cannot join the target route"
+
+	var split_error := await join_split_clearance(network, net, f, peer)
+	if not split_error.is_empty():
+		return split_error
 
 	var dependency_error := join_dependency_matrix(bp, network, net, f, owner, peer)
 	if not dependency_error.is_empty():

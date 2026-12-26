@@ -13,13 +13,10 @@ var _next_group := 1
 var _revision := 0
 
 
-func _init(solver = null, constraints_script: GDScript = null,
-		records_script: GDScript = null) -> void:
+func _init(solver, constraints_script: GDScript, records_script: GDScript) -> void:
 	_solver = solver
-	if constraints_script != null:
-		_constraints = constraints_script.new(solver, _edits)
-		if records_script != null:
-			_records = records_script.new(solver, _constraints)
+	_constraints = constraints_script.new(solver, _edits)
+	_records = records_script.new(solver, _constraints)
 
 
 func point_state(f: Fob) -> Dictionary:
@@ -413,8 +410,6 @@ func _rebake(net: SupplyNet) -> void:
 
 
 func restore_records(net: SupplyNet) -> void:
-	if _records == null:
-		return
 	_edits.merge(_records.read(net))
 	for f: Fob in net.fobs:
 		if not is_instance_valid(f):
@@ -430,7 +425,7 @@ func restore_records(net: SupplyNet) -> void:
 
 
 func reconcile(net: SupplyNet) -> void:
-	if _edits.is_empty() or _records == null or not is_instance_valid(net) or not is_instance_valid(net.game):
+	if _edits.is_empty() or not is_instance_valid(net) or not is_instance_valid(net.game):
 		return
 	var arena = net.game.arena
 	if arena == null or arena.plan == null or arena.field == null:
@@ -443,8 +438,6 @@ func reconcile(net: SupplyNet) -> void:
 
 
 func _normalize_records(net: SupplyNet) -> void:
-	if _records == null:
-		return
 	var state: Dictionary = _constraints.state(net)
 	var owners: Dictionary = _constraints.state_owners(state)
 	var changed := false
@@ -468,9 +461,8 @@ func _normalize_records(net: SupplyNet) -> void:
 
 
 func _save_record(net: SupplyNet, id: int, same_link: bool = false) -> void:
-	if _records != null:
-		_records.write(_constraints.fob_from_id(id), _solver.link_at(net, id, {}),
-			_edits.get(id, {}), same_link)
+	_records.write(_constraints.fob_from_id(id), _solver.link_at(net, id, {}),
+		_edits.get(id, {}), same_link)
 
 
 func release_fob(f: Fob) -> void:
