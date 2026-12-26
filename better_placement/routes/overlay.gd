@@ -1,16 +1,16 @@
 extends Control
 
-const CURRENT_INK := Color(0.42, 0.92, 0.52, 0.90)
-const PREVIEW_INK := Color(0.98, 0.81, 0.36, 0.98)
-const SHARED_INK := Color(0.42, 0.85, 0.96, 0.92)
-const OLD_SHARED_INK := Color(0.42, 0.85, 0.96, 0.42)
+const CURRENT_INK := Color(Color("#6beb85"), 0.90)
+const PREVIEW_INK := Color(Color("#73ff90"), 0.90)
+const SHARED_INK := Color(Color("#6cd9f5"), 0.90)
+const FAINT_INK := Color(Color("#6febab"), 0.60)
+const ARC_INK := Color(Color("#eef2ef"), 0.30)
+const TARGET_INK := Color(Color("#6bff7a"), 0.60)
+const REFUSAL_INK := Color("#ff644d")
 const WARNING_INK := Color(1.0, 0.58, 0.43)
+const ROUTE_WIDTH := 2.0
+const ARC_WIDTH := 2.5
 const ENTRANCE_RADIUS := 18.0
-const OLD_INK := Color(0.42, 0.92, 0.52, 0.48)
-const FAINT_INK := Color(0.42, 0.78, 0.50, 0.28)
-const TARGET_INK := Color(0.42, 0.92, 0.52, 0.45)
-const TARGET_HIGHLIGHT_INK := Color(0.42, 1.0, 0.48, 1.0)
-const TARGET_HIGHLIGHT_WIDTH := 3.0
 const CHAIN_LINE := preload("res://scripts/ui/chain_line.gd")
 const ROAD_LIFT := CHAIN_LINE.LIFT
 
@@ -73,7 +73,10 @@ func _draw() -> void:
 	var preview := {}
 	var preview_tail := {}
 	var selected := _own_link(net, _fob, team)
-	var previewing := _dragging or not _hovered.is_empty()
+	var candidate_path: PackedVector3Array = _candidate.get("path", PackedVector3Array())
+	var hovering := _choosing and not _hovered.is_empty()
+	var refused := hovering and (_hovered.has("refusal") or candidate_path.size() < 2)
+	var previewing := (_dragging or hovering) and not refused and candidate_path.size() >= 2
 	if not selected.is_empty():
 		_add_route(current, current_tail, _current)
 	if previewing:
@@ -106,24 +109,35 @@ func _draw() -> void:
 			upstream = _own_link(net, owner, team).get("to")
 		_add_connectors(net, preview_ends, _fob, _candidate.get("roads", []), upstream)
 
-	var ink := OLD_INK if previewing else CURRENT_INK
-	var tail_ink := OLD_SHARED_INK if previewing else SHARED_INK
+	var ink := FAINT_INK if previewing else CURRENT_INK
+	var tail_ink := FAINT_INK if previewing else SHARED_INK
 	var drawn_ends := {}
-	_draw_connectors(cam, near_plane, preview_ends, drawn_ends, PREVIEW_INK, 2.5)
-	_draw_connectors(cam, near_plane, current_ends, drawn_ends, ink, 2.5)
-	_draw_connectors(cam, near_plane, faint_ends, drawn_ends, FAINT_INK, 1.5)
-	_draw_roads(net, cam, near_plane, ground, faint, FAINT_INK, 1.5, false, current, preview)
-	_draw_roads(net, cam, near_plane, ground, current_tail, tail_ink, 2.0, false, preview, preview_tail)
-	_draw_roads(net, cam, near_plane, ground, current, ink, 2.5, not previewing, preview, preview_tail)
-	_draw_roads(net, cam, near_plane, ground, preview_tail, SHARED_INK, 2.5, true, preview)
-	_draw_roads(net, cam, near_plane, ground, preview, PREVIEW_INK, 2.5, true)
-	var preview_points: PackedVector2Array = _candidate.get("points", PackedVector2Array())
+	_draw_connectors(cam, near_plane, preview_ends, drawn_ends, PREVIEW_INK, ROUTE_WIDTH)
+	_draw_connectors(cam, near_plane, current_ends, drawn_ends, ink, ROUTE_WIDTH)
+	_draw_connectors(cam, near_plane, faint_ends, drawn_ends, FAINT_INK, ROUTE_WIDTH)
+	_draw_roads(net, cam, near_plane, ground, faint, FAINT_INK, ROUTE_WIDTH, false,
+		[current, current_tail, preview, preview_tail])
+	_draw_roads(net, cam, near_plane, ground, current_tail, tail_ink, ROUTE_WIDTH, not previewing,
+		[current, preview, preview_tail])
+	_draw_roads(net, cam, near_plane, ground, current, ink, ROUTE_WIDTH, not previewing,
+		[preview, preview_tail])
+	_draw_roads(net, cam, near_plane, ground, preview_tail, SHARED_INK, ROUTE_WIDTH, true, [preview])
+	_draw_roads(net, cam, near_plane, ground, preview, PREVIEW_INK, ROUTE_WIDTH, true)
+	var preview_points := PackedVector2Array()
+	if previewing:
+		preview_points = _candidate.get("points", PackedVector2Array())
 	_draw_route_points(net, cam, near_plane, ground, _current, ink, tail_ink, preview_points)
-	_draw_route_points(net, cam, near_plane, ground, _candidate, PREVIEW_INK, SHARED_INK)
+	if previewing:
+		_draw_route_points(net, cam, near_plane, ground, _candidate, PREVIEW_INK, SHARED_INK)
+	var card_anchor := Rect2(_cursor, Vector2.ZERO)
 	if _choosing:
-		_draw_upstream(cam, near_plane)
-	if previewing and is_instance_valid(readout):
-		readout.draw(self, net, _fob, _candidate, _cursor)
+		card_anchor = _draw_upstream(cam, near_plane, previewing, refused)
+	if is_instance_valid(readout):
+		if previewing or refused or _dragging:
+			var refusal: String = _hovered.get("refusal", "INVALID ROUTE") if refused else ""
+			readout.draw(self, net, _fob, _candidate, card_anchor, refusal)
+		else:
+			readout.clear()
 	var disconnect_count := int(_candidate.get("disconnect_count", 0))
 	if _dragging and disconnect_count > 0:
 		_draw_disconnect_warning(disconnect_count)
@@ -144,16 +158,17 @@ func _draw_disconnect_warning(count: int) -> void:
 	draw_string(font, at + padding + Vector2.DOWN * font.get_ascent(font_size), message,
 		HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, WARNING_INK)
 
-func _draw_upstream(cam: Camera3D, near_plane: Plane) -> void:
-	var active := not _candidate.is_empty()
+func _draw_upstream(cam: Camera3D, near_plane: Plane, previewing: bool, refused: bool) -> Rect2:
 	var from := _fob.global_position + Vector3.UP * ROAD_LIFT
+	var finish := _cursor
+	var center := Vector3.INF
+	var target_ink := Color(REFUSAL_INK, TARGET_INK.a) if refused else TARGET_INK
+	if not _hovered.is_empty():
+		center = _target_center(_hovered)
+		if near_plane.distance_to(center) >= 0.0:
+			finish = cam.unproject_position(center)
 	if near_plane.distance_to(from) >= 0.0:
 		var start := cam.unproject_position(from)
-		var finish := _cursor
-		if not _hovered.is_empty():
-			var center := _target_center(_hovered)
-			if near_plane.distance_to(center) >= 0.0:
-				finish = cam.unproject_position(center)
 		var span := finish - start
 		var bend := minf(span.length() * 0.22, 85.0)
 		var arc := PackedVector2Array()
@@ -161,34 +176,48 @@ func _draw_upstream(cam: Camera3D, near_plane: Plane) -> void:
 			var t := float(i) / 24.0
 			arc.append(start.lerp(finish, t) + Vector2.UP * (4.0 * t * (1.0 - t) * bend))
 		if not start.is_equal_approx(finish):
-			draw_polyline(arc, TARGET_HIGHLIGHT_INK, TARGET_HIGHLIGHT_WIDTH, true)
+			var arc_tint := target_ink if previewing or refused else ARC_INK
+			draw_polyline(arc, Color(arc_tint, ARC_INK.a), ARC_WIDTH, true)
 
 	for target in _targets:
-		var center := _target_center(target)
-		var highlight := active and target == _hovered
-		var ink := TARGET_HIGHLIGHT_INK if highlight else TARGET_INK
-		var width := TARGET_HIGHLIGHT_WIDTH if highlight else 1.25
-		var to: Fob = target.to
-		if to == null:
-			if near_plane.distance_to(center) >= 0.0:
-				_draw_entrance(cam.unproject_position(center), highlight)
-			continue
-		var radius := upstream_radius(to)
-		var previous := center + Vector3.RIGHT * radius
-		for i in range(1, 49):
-			var angle := TAU * float(i) / 48.0
-			var point := center + Vector3(cos(angle), 0.0, sin(angle)) * radius
-			_draw_segment(cam, near_plane, previous, point, ink, width, highlight)
-			previous = point
+		if target.to == null and target != _hovered:
+			var gate := _target_center(target)
+			if near_plane.distance_to(gate) >= 0.0:
+				_draw_entrance(cam.unproject_position(gate), CURRENT_INK, false)
 
-func _draw_entrance(at: Vector2, highlight: bool) -> void:
+	var anchor := Rect2(finish, Vector2.ZERO)
+	if _hovered.is_empty():
+		draw_arc(finish, 4.0, 0.0, TAU, 20, ARC_INK, ROUTE_WIDTH, true)
+	elif near_plane.distance_to(center) >= 0.0:
+		var to: Fob = _hovered.to
+		if to == null:
+			_draw_entrance(finish, target_ink, true)
+			anchor = anchor.grow(ENTRANCE_RADIUS)
+		else:
+			var radius := upstream_radius(to)
+			var previous := center + Vector3.RIGHT * radius
+			for i in range(1, 49):
+				var angle := TAU * float(i) / 48.0
+				var point := center + Vector3(cos(angle), 0.0, sin(angle)) * radius
+				if near_plane.distance_to(point) >= 0.0:
+					anchor = anchor.expand(cam.unproject_position(point))
+				_draw_segment(cam, near_plane, previous, point, target_ink, ROUTE_WIDTH, true)
+				previous = point
+		anchor = anchor.grow(12.0)
+	return anchor
+
+func _draw_entrance(at: Vector2, ink: Color, highlight: bool) -> void:
 	var outline := _diamond(at, ENTRANCE_RADIUS)
-	var ink := TARGET_HIGHLIGHT_INK if highlight else CURRENT_INK
+	if highlight:
+		for i in range(4):
+			var a := outline[i]
+			var b := outline[i + 1]
+			_draw_glow_edge(a, b, ((a + b) * 0.5 - at).normalized(), ROUTE_WIDTH * 0.4, ink)
 	draw_colored_polygon(outline.slice(0, 4), Color(0.05, 0.17, 0.12, 0.96))
-	draw_polyline(outline, ink, TARGET_HIGHLIGHT_WIDTH if highlight else 2.0, true)
-	draw_line(at + Vector2(-5, 0), at + Vector2(4, 0), ink, 2.0, true)
+	draw_polyline(outline, ink, ROUTE_WIDTH, true)
+	draw_line(at + Vector2(-5, 0), at + Vector2(4, 0), ink, ROUTE_WIDTH, true)
 	draw_polyline(PackedVector2Array([at + Vector2(0, -4), at + Vector2(4, 0),
-		at + Vector2(0, 4)]), ink, 2.0, true)
+		at + Vector2(0, 4)]), ink, ROUTE_WIDTH, true)
 
 func upstream_radius(to: Fob) -> float:
 	return to.pad() * 0.64
@@ -281,15 +310,16 @@ func _covered_start(a: Vector2, b: Vector2, ends: Dictionary) -> Vector2:
 
 func _draw_roads(net: SupplyNet, cam: Camera3D, near_plane: Plane, ground: Dictionary,
 		ends: Dictionary, ink: Color, width: float, glow: bool,
-		current: Dictionary = {}, preview: Dictionary = {}) -> void:
+		covered_by: Array[Dictionary] = []) -> void:
 	for b: Vector2 in ends:
 		for a: Vector2 in ends[b]:
 			if b in ends.get(a, {}) and (a.x > b.x or (a.x == b.x and a.y > b.y)):
 				continue
-			var finish := _covered_start(a, b, current)
-			var preview_start := _covered_start(a, b, preview)
-			if preview_start.distance_squared_to(b) > finish.distance_squared_to(b):
-				finish = preview_start
+			var finish := b
+			for layer in covered_by:
+				var covered := _covered_start(a, b, layer)
+				if covered.distance_squared_to(b) > finish.distance_squared_to(b):
+					finish = covered
 			if not a.is_equal_approx(finish):
 				var points := road_points(net.game, a, finish, ends[b][a], ground)
 				for i in range(1, points.size()):

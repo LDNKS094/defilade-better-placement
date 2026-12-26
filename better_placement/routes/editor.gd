@@ -27,6 +27,7 @@ var _last_view := []
 var _choosing_upstream := false
 var _targets: Array[Dictionary] = []
 var _hovered := {}
+var _hover_target := {}
 var _hover_route_state := []
 
 func _init(layer: CommandLayer, network, view: Control) -> void:
@@ -45,7 +46,6 @@ func update() -> void:
 		return
 	var cursor := command.pointer()
 	if _choosing_upstream:
-		_targets = _network.targets(_fob)
 		_update_upstream(cursor)
 	elif _drag_index >= 0:
 		_update_candidate(cursor)
@@ -70,6 +70,7 @@ func cancel() -> bool:
 	_choosing_upstream = false
 	_targets = []
 	_hovered = {}
+	_hover_target = {}
 	_hover_route_state = []
 	_candidate = {}
 	return true
@@ -89,9 +90,8 @@ func take_unhandled(event: InputEvent) -> bool:
 	_sync_selection()
 	if _choosing_upstream and event.button_index == MOUSE_BUTTON_LEFT:
 		_capture(event.button_index)
-		_targets = _network.targets(_fob)
-		var target := _upstream_at(event.position)
-		if not target.is_empty() and _apply(_network.preview_upstream(_fob, target.to)):
+		_update_upstream(event.position, true)
+		if _apply(_candidate):
 			cancel()
 		return true
 	if event.alt_pressed or event.ctrl_pressed or event.meta_pressed or event.shift_pressed:
@@ -226,7 +226,7 @@ func _same_route(state: Array, previous: Array) -> bool:
 			return false
 	return true
 
-func _upstream_at(cursor: Vector2) -> Dictionary:
+func _upstream_at(cursor: Vector2, options: Array[Dictionary]) -> Dictionary:
 	var camera := command.get_viewport().get_camera_3d()
 	if not is_instance_valid(camera):
 		return {}
@@ -237,7 +237,7 @@ func _upstream_at(cursor: Vector2) -> Dictionary:
 	var best := INF
 	var ray_origin := camera.project_ray_origin(cursor)
 	var ray_direction := camera.project_ray_normal(cursor)
-	for target in _targets:
+	for target in options:
 		var to: Fob = target.to
 		if to != null and to == picked:
 			return target
@@ -258,19 +258,29 @@ func _upstream_at(cursor: Vector2) -> Dictionary:
 			best = distance
 	return nearest
 
-func _update_upstream(cursor: Vector2) -> void:
-	var target := _upstream_at(cursor)
-	if target.is_empty():
-		_hovered = {}
+func _update_upstream(cursor: Vector2, recheck: bool = false) -> void:
+	var options: Array[Dictionary] = _network.upstream_options(_fob)
+	_targets = []
+	for option in options:
+		if not option.has("refusal"):
+			_targets.append(option)
+	var target := _upstream_at(cursor, options)
+	if target.is_empty() or target.has("refusal"):
+		_hovered = target
+		_hover_target = {}
 		_hover_route_state = []
 		_candidate = {}
 		return
 	var route := _read_route_state(target.to)
-	if target == _hovered and _same_route(route, _hover_route_state):
+	if not recheck and target == _hover_target and _same_route(route, _hover_route_state):
 		return
-	_hovered = target
+	_hover_target = target
 	_hover_route_state = route
 	_candidate = _network.preview_upstream(_fob, target.to)
+	_hovered = target
+	if _candidate.is_empty():
+		_hovered = target.duplicate()
+		_hovered["refusal"] = "INVALID ROUTE"
 
 func _ground() -> Vector2:
 	var ground: Vector3 = command._ground_under_mouse()

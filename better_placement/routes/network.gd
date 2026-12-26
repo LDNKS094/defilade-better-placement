@@ -2,6 +2,8 @@ extends RefCounted
 
 const JOIN_EPSILON := 0.05
 const SPUR_GAP := 1.05
+const SUPPLY_LOOP := "WOULD CREATE A SUPPLY LOOP"
+const UPSTREAM_CLOSED := "UPSTREAM HAS NO OPEN SUPPLY ROUTE"
 
 var _edits: Dictionary = {}
 
@@ -25,20 +27,29 @@ func current(f: Fob) -> Dictionary:
 
 
 func targets(f: Fob) -> Array[Dictionary]:
+	return _upstream_targets(f, false)
+
+
+func upstream_options(f: Fob) -> Array[Dictionary]:
+	return _upstream_targets(f, true)
+
+
+func _upstream_targets(f: Fob, include_refusals: bool) -> Array[Dictionary]:
 	var result: Array[Dictionary] = []
 	var net := _network(f)
 	if net == null:
 		return result
 	var gate := _gate_at(net, f)
-	if not gate.is_finite():
+	if gate.is_finite():
+		result.append({"at": gate, "to": null})
+	elif not include_refusals:
 		return result
-	result.append({"at": gate, "to": null})
 	for to: Fob in net.fobs:
-		if not is_instance_valid(to):
+		if not is_instance_valid(to) or to.team != f.team or not to.built or to.hp <= 0:
 			continue
-		var at := _target_at(net, f, to)
-		if at.is_finite():
-			result.append({"at": at, "to": to})
+		var target := _upstream_target(net, f, to)
+		if not target.has("refusal") or include_refusals:
+			result.append(target)
 	return result
 
 
@@ -277,26 +288,31 @@ func _link_at(net: SupplyNet, id: int, links: Dictionary) -> Dictionary:
 
 func _dependency_open(net: SupplyNet, f: Fob, upstream: Fob,
 		links: Dictionary, owners: Dictionary) -> bool:
+	return _dependency_refusal(net, f, upstream, links, owners).is_empty()
+
+
+func _dependency_refusal(net: SupplyNet, f: Fob, upstream: Fob,
+		links: Dictionary, owners: Dictionary) -> String:
 	var seen: Dictionary = {f.get_instance_id(): true}
 	var walk = upstream
 	while typeof(walk) != TYPE_NIL:
 		if not is_instance_valid(walk) or _network(walk) != net:
-			return false
+			return UPSTREAM_CLOSED
 		var id: int = walk.get_instance_id()
 		if seen.has(id):
-			return false
+			return SUPPLY_LOOP
 		seen[id] = true
 		var link := _link_at(net, id, links)
 		if link.get("roads", []).is_empty() or bool(link.get("wet", false)):
-			return false
+			return UPSTREAM_CLOSED
 		var owner: int = owners[id] if owners.has(id) else _edit(walk, link).get("owner", 0)
 		if owner != 0:
 			walk = _fob_from_id(owner)
 			if walk == null:
-				return false
+				return UPSTREAM_CLOSED
 		else:
 			walk = link.get("to")
-	return true
+	return ""
 
 
 func _join_target(net: SupplyNet, f: Fob, owner_id: int, at: Vector2, links: Dictionary,
@@ -440,29 +456,47 @@ func _gate_at(net: SupplyNet, f: Fob) -> Vector3:
 
 
 func _target_at(net: SupplyNet, f: Fob, to: Fob) -> Vector3:
-	var gate := _gate_at(net, f)
-	if not gate.is_finite() or typeof(to) == TYPE_NIL:
-		return gate
-	if (not is_instance_valid(to) or to == f or to.team != f.team
-			or not to.built or to.hp <= 0 or not net.is_live(to)):
-		return Vector3.INF
+	return _upstream_target(net, f, to).at
 
-	if not _dependency_open(net, f, to, {}, {}):
-		return Vector3.INF
+
+func _upstream_target(net: SupplyNet, f: Fob, to: Fob) -> Dictionary:
+	var gate := _gate_at(net, f)
+	if typeof(to) == TYPE_NIL and gate.is_finite():
+		return {"at": gate, "to": null}
+	var refusal := _upstream_refusal(net, f, to) if gate.is_finite() else "INVALID ROUTE"
+	if refusal.is_empty():
+		var at := to.delivery_point()
+		if at.is_finite():
+			return {"at": at, "to": to}
+		refusal = "INVALID ROUTE"
+	return {"at": Vector3.INF, "to": to, "refusal": refusal}
+
+
+func _upstream_refusal(net: SupplyNet, f: Fob, to: Fob) -> String:
+	if (not is_instance_valid(to) or to.team != f.team or not to.built or to.hp <= 0):
+		return "INVALID ROUTE"
+	if to == f:
+		return SUPPLY_LOOP
+	if not net.is_live(to):
+		return UPSTREAM_CLOSED
+	var refusal := _dependency_refusal(net, f, to, {}, {})
+	if not refusal.is_empty():
+		return refusal
+
 	var seen: Dictionary = {f.get_instance_id(): true}
 	var walk = to
 	while typeof(walk) != TYPE_NIL:
 		if not is_instance_valid(walk):
-			return Vector3.INF
+			return UPSTREAM_CLOSED
 		var id: int = walk.get_instance_id()
 		if seen.has(id):
-			return Vector3.INF
+			return SUPPLY_LOOP
 		seen[id] = true
 		var link: Dictionary = net.links.get(id, {})
 		if link.is_empty():
-			return Vector3.INF
+			return UPSTREAM_CLOSED
 		walk = link.get("to")
-	return to.delivery_point()
+	return ""
 
 
 func _prepare(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,

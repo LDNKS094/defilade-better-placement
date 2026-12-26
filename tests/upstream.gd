@@ -36,6 +36,57 @@ func upstream_waypoint(network, f: Fob, current: Dictionary) -> Dictionary:
 	return {}
 
 
+func upstream_editor_cycle(bp, net: SupplyNet, parent: Fob, child: Fob) -> String:
+	var editor = bp.get("_route_editor")
+	var command: CommandLayer = g.command
+	if g._intro_t >= 0:
+		g._end_intro()
+	command.selected_fob = parent
+	g.look_at_ground(child.global_position)
+	await wait_frames(3)
+	var camera := command.get_viewport().get_camera_3d()
+	if editor == null or camera == null:
+		return "Missing route editor or camera for upstream input"
+	editor.choose_upstream()
+	editor.update()
+	var center: Vector3 = editor.overlay._target_center({"to": child})
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	click.position = camera.unproject_position(center)
+	editor._update_upstream(click.position)
+	if (editor._hovered.get("to") != child
+			or editor._hovered.get("refusal") != "WOULD CREATE A SUPPLY LOOP"
+			or not editor._candidate.is_empty()):
+		return "Hovering the downstream FOB did not refuse the supply loop"
+	var parent_id := parent.get_instance_id()
+	var before: Dictionary = net.links[parent_id].duplicate(true)
+	var before_path := net.haul_path(parent)
+	if not editor.take_unhandled(click):
+		return "The editor did not handle the refused upstream click"
+	click.pressed = false
+	editor.take_captured(click)
+	if (not editor._choosing_upstream or not editor._candidate.is_empty()
+			or net.links[parent_id] != before or net.haul_path(parent) != before_path):
+		return "Clicking the loop target changed the route or ended upstream selection"
+	var entry: Vector3 = editor._targets[0].at
+	g.look_at_ground(entry)
+	g._apply_camera()
+	camera.force_update_transform()
+	var entry_behind := camera.is_position_behind(entry)
+	var entry_screen := camera.unproject_position(entry)
+	if not entry_behind:
+		editor._update_upstream(entry_screen)
+	var candidate_empty: bool = editor._candidate.is_empty()
+	if entry_behind or editor._hovered.is_empty() or editor._hovered.to != null or candidate_empty:
+		return ("Could not preview the supply entry after rejecting the loop "
+				+ "(behind=%s, entry_screen=%s, hovered=%s, candidate_empty=%s)") % [
+			entry_behind, entry_screen, editor._hovered, candidate_empty]
+	editor.cancel()
+	command.selected_fob = null
+	return ""
+
+
 func probe() -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null:
@@ -87,9 +138,11 @@ func probe() -> String:
 
 	if upstream_target(network, f, f) or not network.preview_upstream(f, f).is_empty():
 		return "The selected FOB was allowed as its own upstream"
-	if (upstream_target(network, parent, f)
-			or not network.preview_upstream(parent, f).is_empty()):
+	if not network.preview_upstream(parent, f).is_empty():
 		return "The reverse connection was allowed to form a cycle"
+	var editor_problem := await upstream_editor_cycle(bp, net, parent, f)
+	if not editor_problem.is_empty():
+		return editor_problem
 
 	var waypoint := upstream_waypoint(network, f, network.current(f))
 	if waypoint.is_empty() or not network.apply(f, waypoint):
