@@ -5,6 +5,8 @@ const SPUR_GAP := 1.05
 const SUPPLY_LOOP := "WOULD CREATE A SUPPLY LOOP"
 const UPSTREAM_CLOSED := "UPSTREAM HAS NO OPEN SUPPLY ROUTE"
 
+var grading
+
 # Each edit pairs its points with group IDs (zero for ordinary points).
 # The host records whether each anchor was an ordinary point before joining.
 var _edits: Dictionary = {}
@@ -560,6 +562,7 @@ func _build_route(net: SupplyNet, tx: Dictionary, id: int, seen: Dictionary,
 
 func _commit(net: SupplyNet, tx: Dictionary) -> void:
 	var changed: Array[int] = []
+	var retired: Array = []
 	for id: int in tx.plans:
 		var link := _link_at(net, id, {})
 		var plan: Dictionary = tx.plans[id]
@@ -568,6 +571,11 @@ func _commit(net: SupplyNet, tx: Dictionary) -> void:
 		if (bool(link.get("wet", false)) or updated.get("to") != link.get("to")
 				or updated.get("spur") != link.get("spur")
 				or not _same_roads(link.get("roads", []), plan.route.roads)):
+			var old_roads: Array = link.get("roads", [])
+			var old_edit := _edit(_fob_from_id(id), link)
+			var count := _editable_count(link, old_roads, old_edit)
+			if count > 0 and count <= old_roads.size():
+				retired.append(old_roads.slice(0, count))
 			updated["cross"] = net._crossings_of(plan.route.roads)
 			net.links[id] = updated
 			net._road_owed.erase(id)
@@ -589,6 +597,7 @@ func _commit(net: SupplyNet, tx: Dictionary) -> void:
 		net._haul_len.clear()
 		net._recompute_live()
 		_rebake(net)
+		grading.retire(net, retired)
 
 
 func _route_link(link: Dictionary, route: Dictionary, target: Dictionary) -> Dictionary:

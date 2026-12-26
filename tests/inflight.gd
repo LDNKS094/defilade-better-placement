@@ -182,10 +182,9 @@ func probe() -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null:
 		return "Better Placement is missing"
-	var script: GDScript = bp._api.load_script("routes/network.gd")
-	if script == null:
-		return "Better Placement route network is missing"
-	var network = script.new()
+	var network = bp._route_network
+	if network == null:
+		return "Missing Better Placement route network"
 	var f := inflight_house(net, g.command.team)
 	if f == null or not f.built or f.house == null or not net.is_live(f):
 		return "DESERT fixture needs a completed house FOB with a live route"

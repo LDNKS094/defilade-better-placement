@@ -124,7 +124,9 @@ func probe() -> String:
 	var script: GDScript = bp._api.load_script("routes/network.gd")
 	if script == null:
 		return "Missing Better Placement route network"
-	var network = script.new()
+	var network = bp._route_network
+	if network == null:
+		return "Missing Better Placement route network"
 	var current: Dictionary = network.current(f)
 	if current.is_empty() or current.path.size() < 2:
 		return "Need a completed native FOB route"

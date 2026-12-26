@@ -423,6 +423,7 @@ func _sync_route_editor() -> void:
 		return
 	if _route_network == null:
 		_route_network = _api.load_script("routes/network.gd").new()
+		_route_network.grading = _api.load_script("routes/grading.gd").new()
 		if "_bf_route_network" in _route_supply:
 			_route_supply.set("_bf_route_network", _route_network)
 	var overlay: Control = _api.load_script("routes/overlay.gd").new()

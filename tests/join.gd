@@ -59,6 +59,32 @@ func join_tail_matches(route: Dictionary, owner_roads: Array, at: Vector2) -> bo
 	return true
 
 
+func join_covered_tail(route: Dictionary) -> PackedVector2Array:
+	var samples := PackedVector2Array()
+	var tail: Array = route.roads.slice(route.editable_count)
+	for road: TownPlan.Road in tail:
+		for t: float in [0.25, 0.5, 0.75]:
+			var p := road.a.lerp(road.b, t)
+			if g.arena.way.covers(p, 0.0):
+				samples.append(p)
+	return samples
+
+
+func join_check_clearance(samples: PackedVector2Array, route: Dictionary, stage: String) -> String:
+	var retained := 0
+	var tail: Array = route.roads.slice(route.editable_count)
+	for p in samples:
+		for road: TownPlan.Road in tail:
+			var nearest := Geometry2D.get_closest_point_to_segment(p, road.a, road.b)
+			if nearest.distance_to(p) > JOIN_TEST_EPSILON:
+				continue
+			if not g.arena.way.covers(p, 0.0):
+				return "%s lost shared road clearance at %s" % [stage, p]
+			retained += 1
+			break
+	return "%s has no retained shared clearance samples" % stage if retained == 0 else ""
+
+
 func join_preview_midway(network, f: Fob, owner: Fob, roads: Array,
 		prefix: PackedVector2Array = PackedVector2Array(), peer: Fob = null) -> Dictionary:
 	for road: TownPlan.Road in roads:
@@ -277,10 +303,15 @@ func probe() -> String:
 	if (candidate.get("join_owner") != owner or not join_shared_route(candidate, at, empty)
 			or candidate.editable_count >= candidate.roads.size()):
 		return "Join preview did not expose the fixed junction and target tail"
+	var covered_tail := join_covered_tail(candidate)
 	if (not network.apply(f, candidate) or not join_matches(network, net, f, owner, at, empty)
 			or net.haul_path(f) != candidate.path or net.haul_path(f) == via_owner.path
 			or not join_shared_route(network.current(owner), at, ordinary)):
 		return "Committed join did not publish the same junction on both routes"
+
+	var clearance_error := join_check_clearance(covered_tail, network.current(f), "Joining")
+	if not clearance_error.is_empty():
+		return clearance_error
 
 	var editor = bp.get("_route_editor")
 	if editor == null or editor.shared == null:
@@ -339,13 +370,22 @@ func probe() -> String:
 	var trimmed: Dictionary = network.preview(owner, editable)
 	if before != join_world(network, net, fobs):
 		return "Ordinary owner waypoint deletion preview changed a live route"
+	covered_tail = join_covered_tail(network.current(f))
 	if (trimmed.is_empty() or not join_shared_route(trimmed, at, empty)
 			or not network.apply(owner, trimmed)
 			or not join_matches(network, net, f, owner, at, prefix)):
 		return "Deleting an ordinary owner waypoint did not keep the fixed junction"
+	clearance_error = join_check_clearance(covered_tail, network.current(f), "Host edit")
+	if not clearance_error.is_empty():
+		return clearance_error
+	covered_tail = join_covered_tail(network.current(f))
 	owner_edit = network.preview(owner, on_owner.points)
 	if owner_edit.is_empty() or not network.apply(owner, owner_edit):
 		return "Could not restore the ordinary owner waypoint"
+
+	clearance_error = join_check_clearance(covered_tail, network.current(f), "Host restore")
+	if not clearance_error.is_empty():
+		return clearance_error
 
 	before = join_world(network, net, fobs)
 	var joined_upstream = net.links[f.get_instance_id()].get("to")

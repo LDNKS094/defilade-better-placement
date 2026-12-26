@@ -91,10 +91,9 @@ func probe() -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null:
 		return "Better Placement is missing from the upstream fixture"
-	var script: GDScript = bp._api.load_script("routes/network.gd")
-	if script == null:
+	var network = bp._route_network
+	if network == null:
 		return "Missing Better Placement route network"
-	var network = script.new()
 	var net: SupplyNet = g.supply
 	var f := upstream_build(bp, net, Vector3(-300, 0, 0))
 	if f == null or not f.built or f.house != null:

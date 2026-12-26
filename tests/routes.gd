@@ -27,12 +27,12 @@ func routes_rotated_gate(f: Fob, point: Vector2) -> bool:
 			return true
 	return false
 
-func routes_new_road(roads: Array) -> Vector3:
+func routes_new_road(roads: Array, way = null) -> Vector3:
 	for road in roads:
 		for weight in [0.25, 0.5, 0.75]:
 			var at: Vector2 = road.a.lerp(road.b, weight)
 			var world := Vector3(at.x, 0.0, at.y)
-			if g.supply.off_supply_road(world, 0.0):
+			if g.supply.off_supply_road(world, 0.0) and (way == null or not way.covers(at, 2.0)):
 				return world
 	return Vector3.INF
 
@@ -276,14 +276,46 @@ func routes_input(f: Fob, editor, network) -> String:
 	print("PROBE routes input candidate draw, cancel, commit and delete passed")
 	return ""
 
+func routes_clearance_cycles(network, f: Fob, points: PackedVector2Array, witness: Vector3,
+		edited_count: int) -> String:
+	var way = g.arena.way
+	var net: SupplyNet = f.net
+	var at := routes_xz(witness)
+	var cleared_count: int = way.segs.size()
+	for cycle in range(5):
+		if way.segs.size() != cleared_count or way.covers(at, 0.0) or not net.off_supply_road(witness, 0.0):
+			return "Withdrawn route still covers its exclusive point or changed WayField count at cycle %d" % cycle
+		if not way.masked(at):
+			return "Withdrawn route lost its clearance mask at cycle %d" % cycle
+		var restored: Dictionary = network.current(f)
+		var restored_covered := false
+		for road: TownPlan.Road in restored.get("roads", []):
+			var mid: Vector2 = (road.a + road.b) * 0.5
+			if way.covers(mid, 0.0) and not net.off_supply_road(Vector3(mid.x, 0.0, mid.y), 0.0):
+				restored_covered = true
+				break
+		if not restored_covered:
+			return "Current route lost road coverage after withdrawal at cycle %d" % cycle
+		if cycle == 4:
+			break
+		var edited: Dictionary = network.preview(f, points)
+		if edited.is_empty() or not network.apply(f, edited) or net.haul_path(f) != edited.path:
+			return "Could not reapply the same branch at cycle %d" % cycle
+		if way.segs.size() != edited_count or not way.covers(at, 0.0) or net.off_supply_road(witness, 0.0):
+			return "Reapplied branch lost coverage or changed WayField count at cycle %d" % cycle
+		var cleared: Dictionary = network.preview(f, PackedVector2Array())
+		if cleared.is_empty() or not network.apply(f, cleared) or net.haul_path(f) != cleared.path:
+			return "Could not withdraw the reapplied branch at cycle %d" % cycle
+	return ""
+
+
 func probe() -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null:
 		return "Better Placement is missing from the fixture"
-	var script: GDScript = bp._api.load_script("routes/network.gd")
-	if script == null:
-		return "Missing Better Placement route network"
-	var network = script.new()
+	var network = bp._route_network
+	if network == null:
+		return "Missing active Better Placement route network"
 	var f := routes_fixture(bp)
 	if f == null or not f.built or f.house != null or not f.has_method("_bf_gate"):
 		return "Need the completed rotated field FOB at (-300, 0, 0)"
@@ -376,8 +408,19 @@ func probe() -> String:
 	var near_order := routes_point_order(path, points[0])
 	if not is_finite(near_order) or far_order >= near_order:
 		return "Candidate haul path misses or reverses the edited waypoints"
+	var way = g.arena.way
+	if way == null:
+		return "Missing WayField for route clearance checks"
+	var exclusive := witness
+	if way.covers(routes_xz(exclusive), 2.0):
+		exclusive = routes_new_road(moved.roads, way)
+	if not exclusive.is_finite():
+		return "Moved route has no exclusive WayField witness"
 	if not network.apply(f, moved):
 		return "Apply rejected the valid moved route"
+	var edited_count: int = way.segs.size()
+	if not way.covers(routes_xz(exclusive), 0.0):
+		return "Committed route did not cover its exclusive WayField point"
 	var edited := routes_snapshot(f)
 	if edited[0] != before[0] or edited[1] != routes_road_shape(moved.roads) or edited[2] != path:
 		return "Apply did not install candidate roads and native haul_path"
@@ -410,6 +453,9 @@ func probe() -> String:
 		return "Recalculated haul path does not end at the rotated delivery gate"
 	if network.current(f).get("points") != PackedVector2Array():
 		return "Delete-all left committed waypoints"
+	var clearance_problem := routes_clearance_cycles(network, f, points, exclusive, edited_count)
+	if not clearance_problem.is_empty():
+		return clearance_problem
 	print("PROBE routes native path ", original.size(), " -> ", path.size(), " -> ", cleared.path.size())
 	var old_pointer: Vector2 = g.command.stage_pointer
 	g.command.selected_fob = f
