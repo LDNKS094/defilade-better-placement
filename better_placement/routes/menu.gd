@@ -29,7 +29,7 @@ func sync(command, f: Fob, editor) -> void:
 		return
 	if not is_instance_valid(_choose) or _choose.is_queued_for_deletion() or _choose.get_parent() != column:
 		_clear()
-		# Insert after the delivery spacer, immediately before the separator.
+		# Keep the delivery spacer between the route action and the purchase section.
 		var separator_index := template.get_index() - 1
 		if separator_index < 2 or not (column.get_child(separator_index) is ColorRect):
 			return
@@ -37,8 +37,8 @@ func sync(command, f: Fob, editor) -> void:
 		var heading := row.get_child(0) as Label if row != null and row.get_child_count() > 0 else null
 		if heading == null:
 			return
-		_choose = _add_choose_button(template, heading)
-		column.move_child(_choose, separator_index)
+		_choose = _add_choose_button(template, heading, row.get_combined_minimum_size().y)
+		column.move_child(_choose, separator_index - 1)
 	_fob = f
 	if _editor == null or _editor.get_ref() != editor:
 		_editor = weakref(editor)
@@ -70,7 +70,7 @@ func _is_open_for(f: Fob) -> bool:
 	return (is_instance_valid(f) and not f.is_queued_for_deletion() and is_instance_valid(_menu)
 			and _menu.has_method(&"is_open") and _menu.call(&"is_open") and _menu.get("fob") == f)
 
-func _add_choose_button(template: Button, heading: Label) -> Button:
+func _add_choose_button(template: Button, heading: Label, min_height: float) -> Button:
 	var button := template.duplicate(0) as Button
 	for child in button.get_children():
 		button.remove_child(child)
@@ -84,6 +84,7 @@ func _add_choose_button(template: Button, heading: Label) -> Button:
 	button.icon = null
 	button.text = button.accessibility_name
 	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	button.custom_minimum_size.y = min_height
 	var settings := heading.label_settings
 	var font := settings.font if settings != null and settings.font != null else heading.get_theme_font(&"font")
 	var font_size := settings.font_size if settings != null else heading.get_theme_font_size(&"font_size")
@@ -95,6 +96,8 @@ func _add_choose_button(template: Button, heading: Label) -> Button:
 			continue
 		var style := template.get_theme_stylebox(state).duplicate() as StyleBox
 		style.content_margin_left = 0.0
+		style.content_margin_top = 0.0
+		style.content_margin_bottom = 0.0
 		var flat_style := style as StyleBoxFlat
 		if flat_style != null and flat_style.border_width_left > 0:
 			flat_style.expand_margin_left = 6.0
