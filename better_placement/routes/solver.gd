@@ -372,15 +372,8 @@ func full_path(net: SupplyNet, f: Fob, link: Dictionary, roads: Array,
 
 
 func _crossings_open(net: SupplyNet, roads: Array) -> bool:
-	for road: TownPlan.Road in roads:
-		if road.link != RiverRoads.DECK_LINK:
-			continue
-		if net.river == null:
-			return false
-		var bridge = net.river.bridge_at((road.a + road.b) * 0.5)
-		if not is_instance_valid(bridge) or not RiverRoads.lorry_ok(bridge):
-			return false
-	return true
+	# Bridge approaches do not always resolve to a deck.
+	return SupplyNet._crossings_ok({"cross": net._crossings_of(roads)})
 
 
 func same_roads(a: Array, b: Array) -> bool:

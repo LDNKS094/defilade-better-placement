@@ -47,6 +47,7 @@ function main(args) {
     : args.includes('--road-planks') ? 'road_planks.gd'
     : args.includes('--crossings') ? 'crossings.gd'
     : args.includes('--inflight') ? 'inflight.gd'
+    : args.includes('--bridges') ? 'bridges.gd'
     : args.includes('--join') ? 'join.gd'
     : args.includes('--upstream') ? 'upstream.gd'
     : args.includes('--routes') ? 'routes.gd'
@@ -58,6 +59,7 @@ function main(args) {
     : args.includes('--workers') ? 'workers.gd'
     : args.includes('--nest') ? 'nest.gd'
     : args.includes('--houses') ? 'houses.gd' : 'placement.gd';
+  const bridges = probe === 'bridges.gd';
   const inflight = probe === 'inflight.gd';
   const edits = args.includes('--edits');
   if (edits && probe !== 'follow.gd') throw Error('--edits requires the --follow probe');
@@ -67,7 +69,7 @@ function main(args) {
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
   const fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
-    .replaceAll('SOVIET CITY', ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
+    .replaceAll('SOVIET CITY', bridges ? 'DESERT RIVER' : ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
     throw Error('Close Defilade before starting the isolated match');
   const dev = fs.realpathSync(path.join(game, 'dev'));
@@ -94,7 +96,7 @@ function main(args) {
   }
   const profile = local('Godot/app_userdata/Defilade');
   fs.mkdirSync(profile,{recursive:true});
-  if (['routes.gd', 'upstream.gd', 'join.gd', 'road_planks.gd'].includes(probe) || inflight) {
+  if (['routes.gd', 'upstream.gd', 'join.gd', 'road_planks.gd'].includes(probe) || inflight || bridges) {
     write(path.join(profile, 'display.cfg'), '[reports]\nguide_seen=true\n');
     write(path.join(profile, 'help.cfg'), '[help]\nsupply_seen=true\n');
   }
@@ -114,8 +116,8 @@ function main(args) {
     const run = cp.spawnSync(local('Defilade.exe'), [
       '--windowed', '--position', '-2500,-2500', '--resolution', '1280x720',
       '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
-      '--quit-after', inflight ? '11000' : '4600', '--log-file', log,
-      ...(inflight ? ['--mapseed=173547560'] : [])
+      '--quit-after', inflight || bridges ? '11000' : '4600', '--log-file', log,
+      ...(inflight || bridges ? ['--mapseed=173547560'] : [])
     ], {cwd: work, windowsHide: true, timeout: 235000, stdio: 'ignore',
       env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700'}});
     if (run.error) throw run.error;
