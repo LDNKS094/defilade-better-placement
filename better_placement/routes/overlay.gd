@@ -8,6 +8,8 @@ const ARC_INK := Color(Color("#eef2ef"), 0.30)
 const TARGET_INK := Color(Color("#6bff7a"), 0.60)
 const REFUSAL_INK := Color("#ff644d")
 const ROUTE_WIDTH := 2.0
+const POINT_RADIUS := 8.0
+const POINT_STROKE := 2.0
 const ENTRANCE_RADIUS := 18.0
 const CHAIN_LINE := preload("res://scripts/ui/chain_line.gd")
 const ROAD_LIFT := CHAIN_LINE.LIFT
@@ -368,26 +370,29 @@ func _draw_route_points(net: SupplyNet, cam: Camera3D, near_plane: Plane, ground
 		route: Dictionary, ink: Color, tail_ink: Color, exclude: PackedVector2Array = PackedVector2Array()) -> void:
 	var points: PackedVector2Array = route.get("points", PackedVector2Array())
 	var shared_indices: PackedInt32Array = route.get("shared_indices", PackedInt32Array())
+	var first_join := points.size() if shared_indices.is_empty() else shared_indices[0]
+	var shared_point_ink := Color(SHARED_INK, tail_ink.a)
 	for i in points.size():
 		var point := points[i]
 		if not exclude.has(point):
-			var shared := shared_indices.has(i)
-			_draw_point(cam, near_plane, _on_ground(net.game, ground, point), tail_ink if shared else ink, shared)
+			var is_join := shared_indices.has(i)
+			var point_ink := shared_point_ink if i >= first_join else ink
+			_draw_point(cam, near_plane, _on_ground(net.game, ground, point), tail_ink if is_join else point_ink, is_join)
 
-func _draw_point(cam: Camera3D, near_plane: Plane, world: Vector3, ink: Color, shared: bool) -> void:
+func _draw_point(cam: Camera3D, near_plane: Plane, world: Vector3, ink: Color, is_join: bool) -> void:
 	if near_plane.distance_to(world) < 0.0:
 		return
 	var screen := cam.unproject_position(world)
-	if shared:
-		draw_circle(screen, 8.0, Color(0.07, 0.13, 0.10, ink.a * 0.92), true, -1.0, true)
-		draw_arc(screen, 8.0, 0.0, TAU, 24, ink, 2.0, true)
-		draw_circle(screen, 2.4, ink, true, -1.0, true)
-		return
-	var outline := _diamond(screen, 7.5)
-	for i in range(4):
-		var a := outline[i]
-		var b := outline[i + 1]
-		_draw_glow_edge(a, b, ((a + b) * 0.5 - screen).normalized(), 0.0, ink)
-	draw_colored_polygon(outline.slice(0, 4), Color(0.07, 0.13, 0.10, ink.a * 0.92))
-	draw_polyline(outline, ink.lightened(0.16), 1.15, true)
-	draw_circle(screen, 1.7, Color(ink.lightened(0.72), ink.a), true, -1.0, true)
+	var fill := Color(0.07, 0.13, 0.10, ink.a * 0.92)
+	if is_join:
+		draw_circle(screen, POINT_RADIUS, fill, true, -1.0, true)
+		draw_arc(screen, POINT_RADIUS, 0.0, TAU, 24, ink, POINT_STROKE, true)
+	else:
+		var outline := _diamond(screen, POINT_RADIUS)
+		for i in range(4):
+			var a := outline[i]
+			var b := outline[i + 1]
+			_draw_glow_edge(a, b, ((a + b) * 0.5 - screen).normalized(), 0.0, ink)
+		draw_colored_polygon(outline.slice(0, 4), fill)
+		draw_polyline(outline, ink, POINT_STROKE, true)
+	draw_circle(screen, 2.4, ink, true, -1.0, true)
