@@ -397,6 +397,10 @@ func reachable(at: Vector3) -> bool:
 			return true
 	return false
 
+# Keep the tool in x. Negative team indices reserve one manual Outpost slot per team.
+func slot_for(tool: int, team: int) -> Vector2i:
+	return Vector2i(tool, -team - 1 if tool == Tool.OUTPOST and selected != 0 else team)
+
 func key(tool: int) -> int:
 	var outpost := tool == Tool.OUTPOST
 	var context := [_force]

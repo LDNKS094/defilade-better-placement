@@ -9,6 +9,7 @@ var closed := false
 var _timer := 0.0
 var _edge_last := -1
 var _opening: Array[int] = [Tool.FOB, Tool.TANKPIT]
+var _outpost_opened := {}
 var _centre := Vector2.ZERO
 var _signature := 0
 var _warmed := {}
@@ -80,6 +81,8 @@ func close() -> void:
 	_mask.free()
 
 func invalidate(slot: Vector2i) -> void:
+	if slot.x == Tool.OUTPOST and slot.y < 0:
+		return
 	_warmed.erase(slot)
 	_dirty_slots[slot] = true
 
@@ -89,6 +92,8 @@ func release_visible() -> void:
 
 func finish(complete: bool) -> void:
 	if started:
+		if tool == Tool.OUTPOST:
+			_outpost_opened[_mask._team] = true
 		if complete:
 			var slot := Vector2i(tool, _mask._team)
 			_warmed[slot] = _signature
@@ -212,7 +217,11 @@ func schedule(c: CommandLayer) -> void:
 		if _warmed.has(slot) or changed:
 			invalidate(slot)
 		var rank := 1 if _dirty_slots.has(slot) else 2
-		if rank == 2 and _maps.has(slot) and _maps[slot].distant:
+		# Boost one automatic attempt per team. A stale or interrupted job
+		# returns to the normal queue even if its first scan never completed.
+		if t == Tool.OUTPOST and not _outpost_opened.has(c.team) and (not started or tool != t or current):
+			rank = 1
+		elif rank == 2 and _maps.has(slot) and _maps[slot].distant:
 			rank = 3
 		if rank < best:
 			best = rank
@@ -248,6 +257,9 @@ func step(c: CommandLayer) -> bool:
 	if c._bf_placement._diagnostics != null:
 		c._bf_placement._diagnostics.background(tool)
 	if c.get_tree().paused or c.game._idle_spent():
+		return false
+	if tool == Tool.OUTPOST and _cache.picked_id(c) != 0:
+		finish(false)
 		return false
 	if not started:
 		var start := Time.get_ticks_usec()

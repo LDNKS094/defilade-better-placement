@@ -74,7 +74,11 @@ func outpost_case(b, label: String, update: Callable):
 	if label in ["far_add", "far_remove", "behind28_add", "behind28_remove",
 			"manual_far_add", "manual_far_remove", "ruin_far_add", "ruin_far_remove"] and cleared != 0:
 		outpost_failures.append(label + " cleared %d current cells" % cleared)
-	if label in ["manual", "auto", "ruin", "ruin_move", "ruin_clear"] and pending != cells.size():
+	if label in ["auto_reuse", "manual_reentry"] and pending != 0:
+		outpost_failures.append("%s missed %d cached cells" % [label, pending])
+	if label == "auto_after_manual_obstacle" and (pending == 0 or pending == cells.size()):
+		outpost_failures.append("Automatic window did not reuse the unaffected subset after the manual obstacle")
+	if label in ["manual", "ruin", "ruin_move", "ruin_clear"] and pending != cells.size():
 		outpost_failures.append(label + " did not invalidate the whole window")
 	if label in ["near_add", "near_remove", "failure_add", "failure_remove",
 			"manual_failure_add", "manual_failure_remove"]:
@@ -86,9 +90,12 @@ func outpost_obstacles(b, near: Vector3, fob: Fob):
 			["behind28", fob.global_position + Vector3(0, 0, 28)]]:
 		outpost_box_edit(b, edit[0], edit[1])
 
-func outpost_box_edit(b, label: String, at: Vector3):
-	var id = g.arena.add_box(at, Vector3(5, 2, 5), null,
+func outpost_add_box(at: Vector3) -> int:
+	return g.arena.add_box(at, Vector3(5, 2, 5), null,
 			{"dress": false, "fixed": true, "slots": false, "sight": false, "body": false})
+
+func outpost_box_edit(b, label: String, at: Vector3):
+	var id := outpost_add_box(at)
 	outpost_case(b, label + "_add", outpost_refresh.bind(b))
 	g.arena.remove_box(id)
 	outpost_case(b, label + "_remove", outpost_refresh.bind(b))
@@ -157,6 +164,44 @@ func outpost_ruin(c, b, fob: Fob):
 				return
 	outpost_failures.append("No native ruin at fixture point")
 
+func outpost_switch_upstream(c, b, fob: Fob) -> void:
+	var automatic := outpost_previous
+	c._op_base = fob
+	outpost_case(b, "manual", outpost_refresh.bind(b))
+	if b._ranges.selected != fob.get_instance_id():
+		outpost_failures.append("manual upstream did not take effect")
+	outpost_box_edit(b, "manual_far", Vector3(320, 0, 180))
+	outpost_failure_record(c, b, "manual_failure")
+	c._op_base = null
+	outpost_case(b, "auto_reuse", outpost_refresh.bind(b))
+	if b._ranges.selected != 0 or outpost_previous != automatic:
+		outpost_failures.append("reused automatic window differs from the original")
+
+	var at := outpost_nearest
+	if not at.is_finite():
+		outpost_failures.append("No allowed automatic cell for the manual obstacle case")
+		return
+	var world := Vector2(at.x, at.z)
+	var cell := Vector2i(((world - b._origin) / b.CELL_M).floor())
+	var witness: int = cell.y * b._n + cell.x
+	c._op_base = fob
+	outpost_case(b, "manual_reentry", outpost_refresh.bind(b))
+	if b._ranges.selected != fob.get_instance_id():
+		outpost_failures.append("manual upstream did not resume before the obstacle")
+	var id := outpost_add_box(at)
+	outpost_case(b, "manual_near_add", outpost_refresh.bind(b))
+
+	c._op_base = null
+	outpost_case(b, "auto_after_manual_obstacle", outpost_refresh.bind(b))
+	if (b._ranges.selected != 0 or automatic.get(witness) != true
+			or outpost_previous.get(witness) != false):
+		outpost_failures.append("Automatic window did not reject the former allowed cell with the obstacle present")
+	g.arena.remove_box(id)
+	outpost_case(b, "auto_obstacle_removed", outpost_refresh.bind(b))
+	if outpost_previous != automatic:
+		outpost_failures.append("Automatic window did not recover after removing the manual obstacle")
+
+
 func probe():
 	var c = g.command
 	var bp = c.get("_bf_placement")
@@ -197,16 +242,7 @@ func probe():
 	outpost_obstacles(b, outpost_nearest, fob)
 	outpost_failure_record(c, b)
 
-	c._op_base = fob
-	outpost_case(b, "manual", outpost_refresh.bind(b))
-	if b._ranges.selected != fob.get_instance_id():
-		outpost_failures.append("manual upstream did not take effect")
-	outpost_box_edit(b, "manual_far", Vector3(320, 0, 180))
-	outpost_failure_record(c, b, "manual_failure")
-	c._op_base = null
-	outpost_case(b, "auto", outpost_refresh.bind(b))
-	if b._ranges.selected != 0:
-		outpost_failures.append("automatic upstream did not resume")
+	outpost_switch_upstream(c, b, fob)
 	outpost_construction(c, b)
 	outpost_ruin(c, b, fob)
 	c.build_mode = false

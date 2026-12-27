@@ -96,6 +96,7 @@ var _next_circle := Vector3.ZERO
 var _project_move := false
 var _round_slot := Vector2i(-1, -1)
 var _round_key := 0
+var _round_outpost_selection := 0
 var _visible_atlas
 var _trench_update
 var _visible_houses
@@ -135,10 +136,12 @@ func _save_answers() -> void:
 		_scheduler.release_visible()
 		if command._bf_placement._diagnostics != null:
 			command._bf_placement._diagnostics.resolved(false)
-	_ranges.save(Vector2i(_tool, _team), _key, _asked)
+	if _tool >= 0:
+		_ranges.save(_round_slot, _round_key, _asked)
 
 func _begin(t: int, side: int) -> void:
 	_save_answers()
+	_round_slot = Vector2i(-1, -1)
 	if RenderingServer.frame_pre_draw.is_connected(_publish_move):
 		RenderingServer.frame_pre_draw.disconnect(_publish_move)
 	if command._bf_range_fade:
@@ -156,10 +159,14 @@ func _new_round(fresh: bool) -> void:
 	_visible_houses = null
 	if not _background and _tool == Tool.FOB and FobHouse.enabled:
 		_visible_houses = command._bf_placement._house_range.new()
-	var slot := Vector2i(_tool, _team)
+	var slot: Vector2i = _ranges.slot_for(_tool, _team)
+	if _tool == Tool.OUTPOST and _round_slot.x == Tool.OUTPOST and slot != _round_slot:
+		_ranges.save(_round_slot, _round_key, _asked)
+		fresh = true
 	var same_round := not fresh and slot == _round_slot and _key == _round_key
 	_round_slot = slot
 	_round_key = _key
+	_round_outpost_selection = _ranges.selected if _tool == Tool.OUTPOST else 0
 	var saved: Array = _ranges.answers.get(slot, [])
 	_ranges.answers.erase(slot)
 	var changes: Array[Rect2] = []
@@ -173,7 +180,7 @@ func _new_round(fresh: bool) -> void:
 				_ranges.invalidate_houses(_team, changes)
 			if not _background and (_tool in _ranges.BASE or _tool in _ranges.FOLLOW):
 				_scheduler.release_visible()
-				if not fresh or not saved.is_empty():
+				if slot.y == _team and (not fresh or not saved.is_empty()):
 					_scheduler.invalidate(slot)
 			_scheduler.reset_tiles(self, slot, changes)
 	if _tool == Tool.FOB:
@@ -216,7 +223,7 @@ func _new_round(fresh: bool) -> void:
 	_restore_pixels(_cells)
 
 func _clear_regions(regions: Array[Rect2]) -> bool:
-	var previous: PackedByteArray = _scheduler.previous_cells(Vector2i(_tool, _team))
+	var previous: PackedByteArray = _scheduler.previous_cells(_round_slot)
 	var visible := false
 	for rect in regions:
 		var lo := Vector2i(((rect.position - _origin) / CELL_M).floor()).max(Vector2i.ZERO)
@@ -256,8 +263,7 @@ func _restore_pixels(boxes: Array) -> void:
 		_dirty = true
 		_upload()
 		return
-	var slot := Vector2i(_tool, _team)
-	var previous: PackedByteArray = _scheduler.previous_cells(slot)
+	var previous: PackedByteArray = _scheduler.previous_cells(_round_slot)
 	var missing := false
 	var unknown := false
 	var spacing: bool = _tool == Tool.FOB and not _ranges.circles.is_empty()
@@ -323,7 +329,7 @@ func tick(delta: float) -> void:
 	var schedule: bool = _scheduler.begin_tick(command, delta)
 	if schedule and command.build_mode:
 		_shared_tool = command.tool
-	if _tool == Tool.OUTPOST and command.tool == _tool and _ranges.picked_id(command) != _ranges.selected:
+	if command.tool == _tool and _outpost_selection_changed():
 		_key_t = 0.0
 	_cursor = Vector2.INF
 	if command._bf_has_anchor() and command._bf_placement._direction != Vector3.ZERO:
@@ -666,7 +672,12 @@ func idle_step(paused := false) -> bool:
 		return worked
 	return false
 
+func _outpost_selection_changed() -> bool:
+	return _tool == Tool.OUTPOST and _ranges.picked_id(command) != _round_outpost_selection
+
 func _foreground_step(paused: bool) -> bool:
+	if _outpost_selection_changed():
+		return false
 	if not _background and command._bf_placement._diagnostics != null:
 		command._bf_placement._diagnostics.range_step()
 	if _tool == Tool.FOB and _visible_atlas != null:
