@@ -36,7 +36,13 @@ func probe():
 	fac.team = c.team
 	fac.global_position = Vector3(-360 if at.x > 0 else 360, 0, 0)
 	var old = scheduler._warmed[slot]
+	# A new facility should wake the active mask even just after a periodic check.
+	var mine_key: int = b._key
+	b._key_t = BuildMask.KEY_EVERY
 	g.supply.facilities.append(fac)
+	await wait_frames(2)
+	if b._key == mine_key:
+		return "facility addition waited for the periodic foreground check"
 	for frame in 360:
 		await wait_frames(1)
 		if scheduler._warmed.has(slot) and scheduler._warmed[slot] != old:

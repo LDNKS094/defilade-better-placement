@@ -7,6 +7,9 @@ var tool := -1
 var started := false
 var closed := false
 var _timer := 0.0
+var _world_mark: Array[int] = []
+var _quiet_ticks_left := 0
+var _world_dirty := false
 var _edge_last := -1
 var _opening: Array[int] = [Tool.FOB, Tool.TANKPIT]
 var _outpost_opened := {}
@@ -134,10 +137,43 @@ func _current(c: CommandLayer) -> bool:
 	_cache.capture(c, tool)
 	return _eligible(c, tool) and _signature == _stamp(c, tool, _cache.key(tool))
 
+# Wake at the start of a burst and after quiet only if the last change is still pending.
+func _world_wake(mark: Array[int]) -> bool:
+	if _world_mark.is_empty():
+		_world_mark = mark
+		return false
+	if mark != _world_mark:
+		_world_mark = mark
+		var first := _quiet_ticks_left == 0
+		_quiet_ticks_left = 2
+		_world_dirty = true
+		return first
+	if _quiet_ticks_left > 0:
+		_quiet_ticks_left -= 1
+		return _quiet_ticks_left == 0 and _world_dirty
+	return false
+
 # Share one snapshot within this synchronous tick only. Idle work can run after edits.
 func begin_tick(c: CommandLayer, delta: float) -> bool:
 	interrupt(c)
-	if c.spectating or c.get_tree().paused:
+	if c.spectating:
+		return false
+	var game = c.game
+	var tr: TrenchNet = game.trench
+	var arena: Arena = game.arena
+	var supply: SupplyNet = game.supply
+	var plan = arena.plan
+	var mark: Array[int] = [tr.rebuild_count, tr.strokes.size(), tr.cells.size(),
+		arena.boxes.size(), arena.shape_changes, supply.fobs.size(), supply.posts.size(),
+		supply.facilities.size(), plan.roads.size() if plan != null else -1]
+	if _world_wake(mark):
+		_front._key_t = 0.0
+		_timer = 0.0
+		_world_dirty = false
+		# Let the active mask refresh first. Background capture runs next tick.
+		if c.build_mode:
+			return false
+	if c.get_tree().paused:
 		return false
 	_timer -= delta
 	if _timer > 0.0:
