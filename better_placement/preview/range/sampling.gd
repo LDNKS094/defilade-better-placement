@@ -192,7 +192,9 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 	var local := cell - _outpost_area.position
 	var flags := _outpost_flags[local.y * _outpost_area.size.x + local.x]
 	if flags & _batch.CHECK_DUG:
-		if mask.game.supply._on_trench(Rect2(p, Vector2.ZERO).grow(OutpostPlan.PIT_MAX)):
+		var r: float = mask._ranges.OUTPOST_FOOT_RADIUS
+		# Match the native footprint's fixed sampling origin.
+		if mask.game.supply._on_trench(Rect2(p.x - r, p.y - r, r * 2, r * 2)):
 			return GroundResult.BLOCKED
 		flags &= ~_batch.CHECK_DUG
 	if flags != 0:

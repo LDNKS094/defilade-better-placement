@@ -4,6 +4,7 @@ extends RefCounted
 const Tool = CommandLayer.Tool
 const BASE := [Tool.FACTORY, Tool.BARRACKS, Tool.MEDIC_TENT]
 const SEARCH_RADIUS := 0.06
+const OUTPOST_FOOT_RADIUS := OutpostPlan.PIT_MAX + 1.4
 const OUTPOST_CLEARANCE := OutpostPlan.PIT_MAX + 2.4
 const FOLLOW := [Tool.OUTPOST, Tool.FOB, Tool.TANKPIT]
 const LARGE := [Tool.BUNKER_FORT, Tool.TANKPIT]

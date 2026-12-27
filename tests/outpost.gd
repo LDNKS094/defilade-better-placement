@@ -2,6 +2,7 @@ const Tool = CommandLayer.Tool
 
 var outpost_failures: Array[String] = []
 var outpost_previous := {}
+var outpost_denied := 0
 var outpost_nearest := Vector3.INF
 
 func outpost_refresh(b):
@@ -46,6 +47,7 @@ func outpost_case(b, label: String, update: Callable, keep_cell := -1):
 	var changed := 0
 	var overlap := 0
 	var diff := 0
+	outpost_denied = 0
 	var first := ""
 	var closest := INF
 	outpost_nearest = Vector3.INF
@@ -54,6 +56,8 @@ func outpost_case(b, label: String, update: Callable, keep_cell := -1):
 		var xy: Vector2 = b._origin + (Vector2(i % b._n, i / b._n) + Vector2.ONE * 0.5) * b.CELL_M
 		var at := Vector3(xy.x, 0, xy.y)
 		var reason: String = ui.why(ui.snap(at))
+		if reason == "ON A TRENCH" and b._ranges.reachable(at):
+			outpost_denied += 1
 		var allowed := reason in ["", "NOT ENOUGH SUPPLY"]
 		current[i] = allowed
 		if outpost_previous.has(i):
@@ -306,6 +310,39 @@ func outpost_clear_batch(b) -> String:
 	return "" if matches else "Outpost batch clear differs from the per-cell reference"
 
 
+func outpost_dense_trenches(c, b, bp) -> void:
+	var centre := Vector2(220, -200)
+	var source := outpost_build_fob(c, bp, Vector3(220, 0, -125))
+	var tr: TrenchNet = c.trench
+	for y in range(-40, 41, 20):
+		var at := centre + Vector2(-43, y)
+		var line := PackedVector2Array([at, at + Vector2(40, 0), at + Vector2(86, 0)])
+		var id := tr.plan_stroke(line, 0, Vector2.DOWN, c.team)
+		if id == 0 or not tr.strokes.has(id):
+			outpost_failures.append("Dense Outpost trench was not planned")
+			return
+		tr.dig_stroke_now(id)
+		if tr.strokes[id].dug_count() == 0:
+			outpost_failures.append("Dense Outpost trench was not dug")
+			return
+
+	var ui = c.op_place()
+	ui.search = null
+	ui._why_frame = -1
+	b._cursor = centre
+	outpost_case(b, "dense_trenches", func():
+		outpost_refresh(b)
+		b._asked.fill(0)
+		b._move_region(b._sample_disc(b._disc())))
+	if (b._ranges.selected != 0 or not b._ranges._ruins.is_empty()
+			or not b._ranges.links.has(source.get_instance_id()) or tr.runs == null):
+		outpost_failures.append("Dense Outpost window lacks automatic supply or contains ruins")
+		return
+
+	if outpost_denied < 64 or outpost_previous.size() < 2500 or not outpost_nearest.is_finite():
+		outpost_failures.append("Insufficient allowed cells or dug-trench coverage in the dense Outpost window")
+
+
 func probe():
 	var c = g.command
 	var bp = c.get("_bf_placement")
@@ -346,6 +383,7 @@ func probe():
 	outpost_construction(c, b)
 	outpost_ruin(c, b, fob)
 	outpost_multiple_upstreams(c, b, bp, fob)
+	outpost_dense_trenches(c, b, bp)
 	c.build_mode = false
 	b.tick(0.016)
 	return ", ".join(outpost_failures)

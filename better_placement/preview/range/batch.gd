@@ -149,11 +149,13 @@ func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, too
 				var id := Vector2i(x, y)
 				if not runs._f.has(id):
 					continue
-				var tile := Rect2(Vector2(id) * TrenchRuns.TILE - base, Vector2.ONE * TrenchRuns.TILE)
-				_mark(tile.grow(run_pad), RUN)
 				if check_dug:
+					# Keep the native ring check for candidates near a dug strip.
 					for band: Rect2 in cache.run_strips(runs, id):
-						_mark(band.grow(OutpostPlan.PIT_MAX), CHECK_DUG)
+						_mark(band.grow(cache.OUTPOST_FOOT_RADIUS), CHECK_DUG | RUN)
+				else:
+					var tile := Rect2(Vector2(id) * TrenchRuns.TILE - base, Vector2.ONE * TrenchRuns.TILE)
+					_mark(tile.grow(run_pad), RUN)
 
 func _boxes(arena: Arena, radius: float, tool: int, grid: bool) -> void:
 	var half := 0.85 if tool == Tool.HESCO else radius
