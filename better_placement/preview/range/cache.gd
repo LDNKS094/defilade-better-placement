@@ -440,8 +440,7 @@ func key(tool: int) -> int:
 		reach = maxf(pad + SupplyNet.ROAD_CLEAR, Facility.exit_lane(Vector3.ZERO).end.length() + 3.0)
 	var spacing := maxf(_spacing, reach * 2) if tool == Tool.FOB else reach * 2
 	if outpost:
-		var entrance := maxf(OutpostPlan.REACH, maxf(Fob.door_off(true), Fob.door_off(false)))
-		spacing = OutpostLink.MAX_M + entrance + OutpostLink.WINDOW + OutpostLink.CELL + Outpost.RUIN_SNAP
+		spacing = OutpostLink.ENEMY_M + Outpost.RUIN_SNAP
 	elif CommandLayer.TOOL_FACILITY[tool] >= 0:
 		spacing = maxf(spacing, Facility.NEAR_BASE + 1.0)
 	# SupplyNet tests dug runs against the FOB footprint, not the entrance lane.
@@ -468,6 +467,7 @@ func changes(slot: Vector2i) -> Array[Rect2]:
 	var hills := {}
 	if old.size() != _pending.size() or old[0] != _pending[0]:
 		return regions
+	var snap_margin := Outpost.RUIN_SNAP if not _ruins.is_empty() else 0.0
 	for pair in [[old, _pending], [_pending, old]]:
 		if _pending.size() > 4:
 			_local_changes(pair[0][4], pair[1][4], regions)
@@ -480,7 +480,7 @@ func changes(slot: Vector2i) -> Array[Rect2]:
 		for id in pair[0][2]:
 			var ring: Vector4 = pair[0][2][id]
 			if ring != pair[1][2].get(id):
-				regions.append(Rect2(Vector2(ring.x, ring.y), Vector2.ZERO).grow(ring.w + Outpost.RUIN_SNAP))
+				_link_change_regions(ring, snap_margin, regions)
 		# A new post also changes spacing around itself even when it cannot feed.
 		for id in pair[0][3]:
 			var post: Array = pair[0][3][id]
@@ -506,6 +506,17 @@ func changes(slot: Vector2i) -> Array[Rect2]:
 			compact.append(rect)
 		return compact
 	return regions
+
+func _link_change_regions(ring: Vector4, snap_margin: float, regions: Array[Rect2]) -> void:
+	const STRIP_M := 8.0
+	var radius := ring.w + snap_margin
+	var y := -radius
+	while y < radius:
+		var end := minf(y + STRIP_M, radius)
+		var near_y := clampf(0.0, y, end)
+		var half_width := sqrt(maxf(0.0, radius * radius - near_y * near_y))
+		regions.append(Rect2(ring.x - half_width, ring.y + y, 2.0 * half_width, end - y))
+		y = end
 
 # A closed ramp can cut off the far end of its terrace. Match the flood
 # window from RiverRoads._flood_top, including its outer grid cells.

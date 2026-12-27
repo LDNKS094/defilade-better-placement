@@ -10,7 +10,7 @@ func outpost_refresh(b):
 		b._key = key
 		b._new_round(false)
 
-func outpost_case(b, label: String, update: Callable):
+func outpost_case(b, label: String, update: Callable, keep_cell := -1):
 	var before: PackedByteArray = b._asked.duplicate()
 	var start := Time.get_ticks_usec()
 	update.call()
@@ -29,6 +29,9 @@ func outpost_case(b, label: String, update: Callable):
 				if b._asked[i] == 0:
 					pending += 1
 					cleared += int(before[i] != 0)
+	if keep_cell >= 0 and (not cells.has(keep_cell) or before[keep_cell] == 0
+			or b._asked[keep_cell] != before[keep_cell]):
+		outpost_failures.append(label + " cleared the cached cell away from the second upstream")
 
 	start = Time.get_ticks_usec()
 	for step in 300:
@@ -228,8 +231,17 @@ func outpost_build_fob(c, bp, at: Vector3) -> Fob:
 
 
 func outpost_multiple_upstreams(c, b, bp, first: Fob) -> void:
-	# Use the same fixture setup for both bases, independent of FOB placement restrictions.
+	var at := first.global_position + Vector3(0, 0, -55)
+	var centre := Vector2(at.x, at.z)
+	b._cursor = centre
+	outpost_case(b, "auto_upstream_before_add", func(): b._move_region(b._sample_disc(b._disc())))
+	# West of the first base, but still inside the former 170.65 m invalidation.
+	var keep_cell := outpost_cell(b, at + Vector3(-16, 0, 0))
 	var second := outpost_build_fob(c, bp, first.global_position + Vector3(140, 0, 0))
+	var second_id := second.get_instance_id()
+	outpost_case(b, "auto_upstream_add", outpost_refresh.bind(b), keep_cell)
+	if b._ranges.selected != 0 or not b._ranges.links.has(second_id):
+		outpost_failures.append("Second upstream did not join the automatic candidates")
 	b._cursor = Vector2(first.global_position.x + 70, first.global_position.z - 55)
 	b._move_region(b._sample_disc(b._disc()))
 
@@ -245,10 +257,17 @@ func outpost_multiple_upstreams(c, b, bp, first: Fob) -> void:
 			outpost_failures.append("Manual upstream %d did not supply an allowed cell" % index)
 		if index == 1:
 			first_answers = outpost_previous
+	var second_answers := outpost_previous
 	c._op_base = null
+	b._cursor = centre
+	outpost_case(b, "auto_upstream_before_remove", outpost_refresh.bind(b))
+	g.supply.on_fob_lost(second, true)
+	outpost_case(b, "auto_upstream_remove", outpost_refresh.bind(b), keep_cell)
+	if b._ranges.selected != 0 or b._ranges.links.has(second_id):
+		outpost_failures.append("Second upstream did not leave the automatic candidates")
 
 	for cell in first_answers:
-		if outpost_previous.has(cell) and first_answers[cell] != outpost_previous[cell]:
+		if second_answers.has(cell) and first_answers[cell] != second_answers[cell]:
 			return
 	outpost_failures.append("Switching manual upstreams did not change any common sampled cell")
 
