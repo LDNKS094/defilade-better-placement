@@ -198,10 +198,22 @@ func _paint(layer: PackedByteArray, rect: Rect2, flags: int) -> void:
 	var hi := (rect.end - _origin) / _cell - Vector2.ONE * 0.5
 	var x0 := maxi(0, ceili(lo.x + 0.001))
 	var x1 := mini(_side, ceili(hi.x - 0.001))
+	if x1 <= x0:
+		return
+	# Each byte holds independent direction flags. Repeating an OR is harmless.
+	var wide := flags * 0x0101010101010101
 	for y in range(maxi(0, ceili(lo.y + 0.001)), mini(_side, ceili(hi.y - 0.001))):
-		var offset := y * _side
-		for x in range(x0, x1):
-			layer[offset + x] |= flags
+		var i := y * _side + x0
+		var end := y * _side + x1
+		if end - i < 8:
+			for k in range(i, end):
+				layer[k] |= flags
+			continue
+		# Anchor the last group at the right edge so it stays inside the row.
+		var last := end - 8
+		for k in range(i, last, 8):
+			layer.encode_u64(k, layer.decode_u64(k) | wide)
+		layer.encode_u64(last, layer.decode_u64(last) | wide)
 
 func _solid(rect: Rect2, flags: int) -> void:
 	_paint(_blocked, rect, flags)

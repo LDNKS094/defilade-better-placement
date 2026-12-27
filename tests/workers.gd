@@ -1,8 +1,31 @@
 # Verify a worker snapshot without advancing the world during the comparison.
 const Tool = CommandLayer.Tool
 
+# Exercise short rows, overlapping final groups and clipping on an unaligned grid.
+func check_paint(worker) -> String:
+	worker._side = 23
+	worker._origin = Vector2.ZERO
+	worker._cell = 1.0
+	var layer := PackedByteArray()
+	layer.resize(23 * 23)
+	layer.fill(5)
+	for width in range(25):
+		for left in [-2, 0, 3, 19, 24]:
+			var got := layer.duplicate()
+			worker._paint(got, Rect2(left, 1, width, 2), 16)
+			var expected := layer.duplicate()
+			for y in [1, 2]:
+				for x in range(maxi(0, left), mini(23, left + width)):
+					expected[y * 23 + x] |= 16
+			if got != expected:
+				return "Range paint mismatch at x=%d width=%d" % [left, width]
+	return ""
+
 func probe():
 	var c = g.command
+	var paint_error := check_paint(c._bf_placement._range_worker.new())
+	if not paint_error.is_empty():
+		return paint_error
 	var scheduler = c.build_mask._scheduler
 	var b = scheduler._mask
 	scheduler.finish(false)
