@@ -206,6 +206,104 @@ func join_blue_tail_matches(branch: Dictionary, host: Dictionary, at: Vector2) -
 	return true
 
 
+func join_pointer(c: CommandLayer, at: Vector2, button: MouseButton = MOUSE_BUTTON_NONE,
+		pressed := false, mask := 0) -> void:
+	c.stage_pointer = at
+	var event: InputEventMouse
+	if button == MOUSE_BUTTON_NONE:
+		event = InputEventMouseMotion.new()
+	else:
+		var click := InputEventMouseButton.new()
+		click.button_index = button
+		click.pressed = pressed
+		event = click
+	event.position = at
+	event.global_position = at
+	event.button_mask = mask as MouseButtonMask
+	c.get_viewport().push_input(event, true)
+
+
+func join_mouse_drag(editor, network, net: SupplyNet, branch: Fob, host: Fob) -> String:
+	var c: CommandLayer = editor.command
+	var viewport := c.get_viewport()
+	var camera := viewport.get_camera_3d()
+	if camera == null:
+		return "Mouse join needs the active game camera"
+	var playfield := viewport.get_visible_rect().grow(-40.0)
+	for attempt in 51:
+		join_pointer(c, playfield.get_center())
+		if not g._noinput and viewport.gui_get_hovered_control() == null:
+			break
+		if attempt == 50:
+			return "Mouse join input is blocked by the loading overlay or GUI"
+		await wait_frames(6)
+	if g._intro_t >= 0:
+		g._end_intro()
+	c.selected_fob = branch
+	await wait_frames(2)
+	var route: Dictionary = editor.shared.current(branch)
+	var host_route: Dictionary = editor.shared.current(host)
+	if route.is_empty() or host_route.is_empty():
+		return "Mouse join needs two live routes"
+	var both: Array[Fob] = [branch, host]
+	var before := join_world(network, net, both)
+	var empty := PackedVector2Array()
+	for segment in host_route.editable_count:
+		var road: TownPlan.Road = host_route.roads[segment]
+		if road.a.distance_to(road.b) < 2.0:
+			continue
+		var at: Vector2 = road.a.lerp(road.b, 0.5)
+		if network.preview_join(branch, PackedVector2Array([at]), 0, host, at, segment).is_empty():
+			continue
+		var target: Vector3 = editor._road_world(at)
+		g.look_at_ground(target)
+		g._apply_camera()
+		camera.force_update_transform()
+		await wait_frames(2)
+		var finish := camera.unproject_position(target)
+		if camera.is_position_behind(target) or not playfield.has_point(finish):
+			continue
+		join_pointer(c, finish)
+		if viewport.gui_get_hovered_control() != null:
+			continue
+		for source: TownPlan.Road in route.roads.slice(0, route.local_count):
+			var origin: Vector3 = editor._road_world(source.a.lerp(source.b, 0.5))
+			var start := camera.unproject_position(origin)
+			if (camera.is_position_behind(origin) or not playfield.has_point(start)
+					or start.distance_to(finish) <= editor.JOIN_SNAP_RADIUS):
+				continue
+			join_pointer(c, start)
+			if viewport.gui_get_hovered_control() != null:
+				continue
+			c.selected_fob = branch
+			join_pointer(c, start, MOUSE_BUTTON_LEFT, true, MOUSE_BUTTON_MASK_LEFT)
+			if editor._fob != branch or editor._drag_index < 0 or not editor._insert or not editor._snap:
+				editor.cancel()
+				join_pointer(c, start, MOUSE_BUTTON_LEFT)
+				continue
+			join_pointer(c, finish, MOUSE_BUTTON_NONE, false, MOUSE_BUTTON_MASK_LEFT)
+			await wait_frames(2)
+			var candidate: Dictionary = editor._candidate
+			if (candidate.get("join_owner") != host or not join_shared_route(candidate, at, empty)):
+				editor.cancel()
+				join_pointer(c, finish, MOUSE_BUTTON_LEFT)
+				continue
+			if join_world(network, net, both) != before:
+				editor.cancel()
+				join_pointer(c, finish, MOUSE_BUTTON_LEFT)
+				return "Mouse join preview changed an installed route"
+			join_pointer(c, finish, MOUSE_BUTTON_LEFT)
+			var joined: Dictionary = editor.shared.current(branch)
+			if (not join_matches(network, net, branch, host, at, empty)
+					or not join_blue_tail_matches(joined, editor.shared.current(host), at)
+					or join_road_shape(joined.roads) != join_road_shape(candidate.roads)):
+				return "Mouse join release did not install the previewed host and shared road segments"
+			c.selected_fob = null
+			print("PROBE join mouse drag committed the shared host and road segments")
+			return ""
+	return "No mouse drag produced a join at the projected host segment"
+
+
 func join_edit_blue_tail(shared, network, net: SupplyNet, branch: Fob, host: Fob, at: Vector2) -> String:
 	var branch_route: Dictionary = shared.current(branch)
 	var host_route: Dictionary = shared.current(host)
@@ -644,6 +742,18 @@ func probe() -> String:
 	var via_owner: Dictionary = network.preview_upstream(f, owner)
 	if via_owner.is_empty() or not network.apply(f, via_owner):
 		return "Could not set the branch upstream to the target FOB"
+	var editor = bp.get("_route_editor")
+	if editor == null or editor.shared == null:
+		return "Join probe needs the route editor's shared route interface"
+	var mouse_error := await join_mouse_drag(editor, network, net, f, owner)
+	if not mouse_error.is_empty():
+		return mouse_error
+	via_owner = network.preview_upstream(f, owner)
+	var no_points := PackedVector2Array()
+	if (via_owner.is_empty() or not network.apply(f, via_owner)
+			or not join_detached(network, net, f, owner, no_points)
+			or not join_detached(network, net, owner, null, no_points)):
+		return "Could not reset the branch after the mouse join"
 	net.credit(f.team, 5000.0)
 	var peer := join_build(bp, net, Vector3(-420, 0, -220))
 	if peer == null:
@@ -689,9 +799,6 @@ func probe() -> String:
 	if not clearance_error.is_empty():
 		return clearance_error
 
-	var editor = bp.get("_route_editor")
-	if editor == null or editor.shared == null:
-		return "Join probe needs the route editor's shared route interface"
 	var shared_error := join_edit_blue_tail(editor.shared, network, net, f, owner, at)
 	if not shared_error.is_empty():
 		return shared_error

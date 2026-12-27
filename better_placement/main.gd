@@ -207,7 +207,8 @@ func _mod_unload() -> void:
 	_clear_route_network()
 	stop_range_jobs.emit()
 	_set_diagnostics(false)
-	get_tree().node_added.disconnect(_on_layer_added)
+	if is_inside_tree():
+		get_tree().node_added.disconnect(_on_layer_added)
 	set_process(false)
 	set_process_input(false)
 	_extensions.clear()
