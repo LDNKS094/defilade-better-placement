@@ -53,6 +53,71 @@ func _rectangle(rect: Rect2) -> void:
 			if rect.has_point(_origin + Vector2(x, y) * _step):
 				_flags[y * _width + x] |= BLOCK
 
+# Nonzero means a native Outpost ground check is still needed.
+func outpost_clearance(game: Node, origin: Vector2, step: float, size: Vector2i) -> PackedByteArray:
+	_window(origin, step, size)
+	var arena: Arena = game.arena
+	var net: SupplyNet = game.supply
+	var tr: TrenchNet = game.trench
+	const REACH := OutpostPlan.PIT_MAX + 2.0
+	_obstacles(game, REACH, REACH, REACH, Tool.OUTPOST)
+	for cell in nearby_cells(tr, tr.cells, _bounds.grow(REACH + TrenchNet.CELL)):
+		var at := tr.centre_of(cell)
+		_mark(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(REACH + TrenchNet.CELL), RUN)
+	for rect: Rect2 in tr.holes:
+		_mark(rect.grow(REACH), BLOCK)
+	for rect: Rect2 in tr.carves:
+		_mark(rect.grow(REACH), BLOCK)
+	if Terraces.on and Terraces.cur != null:
+		for top in Terraces.cur.terraces:
+			_mark(top.bounds.grow(REACH), ROCK)
+
+	for house in arena.buildings:
+		if not house.fallen:
+			_mark(house.rect.grow(REACH), BLOCK)
+	var facility_margin := REACH + Facility.exit_lane(Vector3.ZERO).end.length()
+	for facility: Facility in net.facilities:
+		if is_instance_valid(facility):
+			_mark(facility.footprint_rect().grow(facility_margin), BLOCK)
+	var team: int = game.command.team
+	for base: Fob in net.dug_hosts():
+		if not is_instance_valid(base):
+			continue
+		var centre := Vector2(base.global_position.x, base.global_position.z)
+		var rotation := Transform2D(-base.global_rotation.y, centre)
+		var footprint := base.traffic_rect().grow(1.0)
+		footprint.position -= centre
+		_mark((rotation * footprint).grow(REACH), BLOCK)
+		if base.team != team or base.outpost != null:
+			var at := base.global_position
+			_mark(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(OutpostLink.ENEMY_M), BLOCK)
+	for gate: Vector3 in net.gates:
+		if gate.is_finite():
+			_mark(Rect2(Vector2(gate.x, gate.z), Vector2.ZERO).grow(REACH + SupplyNet.GRADE_W), BLOCK)
+
+	var plan := arena.plan
+	if plan != null:
+		var road_margin := REACH + SupplyNet.ROAD_CLEAR
+		for id in plan._batch_near(_bounds.grow(road_margin + plan._batch_max_w * 0.5)):
+			# SupplyNet.off_supply_road ignores the map road prefix.
+			if id < net._base_roads:
+				continue
+			var road: TownPlan.Road = plan.roads[id]
+			_mark(Rect2(road.a, road.b - road.a).abs().grow(road_margin + road.width * 0.5), ROAD)
+
+	var limit := arena.half - (OutpostPlan.PIT_MAX + 4.0)
+	var extent := _bounds.position.abs().max(_bounds.end.abs())
+	if maxf(extent.x, extent.y) >= limit:
+		for y in size.y:
+			var z := origin.y + y * step
+			for x in size.x:
+				if maxf(absf(origin.x + x * step), absf(z)) >= limit:
+					_flags[y * _width + x] |= BLOCK
+	var clearance := _flags
+	_flags = PackedByteArray()
+	return clearance
+
+
 func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, tool: int) -> void:
 	var arena: Arena = game.arena
 	var grid := tool == Tool.MINE or tool == Tool.CWALL or tool == Tool.HMG
@@ -71,7 +136,8 @@ func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, too
 		_rocks(Terraces.cur, rock_pad)
 	var runs: TrenchRuns = game.trench.runs
 	if runs != null:
-		var area := _bounds.grow(radius if grid else 0.0)
+		var run_pad := radius if grid or tool == Tool.OUTPOST else 0.0
+		var area := _bounds.grow(run_pad)
 		var base := Vector2.ONE * runs.half
 		var lo := Vector2i(((area.position + base) / TrenchRuns.TILE).floor())
 		var hi := Vector2i(((area.end + base) / TrenchRuns.TILE).floor())
@@ -79,7 +145,7 @@ func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, too
 			for x in range(lo.x, hi.x + 1):
 				if runs._f.has(Vector2i(x, y)):
 					var tile := Rect2(Vector2(x, y) * TrenchRuns.TILE - base, Vector2.ONE * TrenchRuns.TILE)
-					_mark(tile.grow(radius if grid else 0.0), RUN)
+					_mark(tile.grow(run_pad), RUN)
 
 func _boxes(arena: Arena, radius: float, tool: int, grid: bool) -> void:
 	var half := 0.85 if tool == Tool.HESCO else radius

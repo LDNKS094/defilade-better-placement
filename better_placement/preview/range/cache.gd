@@ -3,6 +3,7 @@ extends RefCounted
 # Shared world snapshot. Front and background walkers own separate active slots.
 const Tool = CommandLayer.Tool
 const BASE := [Tool.FACTORY, Tool.BARRACKS, Tool.MEDIC_TENT]
+const SEARCH_RADIUS := 0.06
 const FOLLOW := [Tool.OUTPOST, Tool.FOB, Tool.TANKPIT]
 const LARGE := [Tool.BUNKER_FORT, Tool.TANKPIT]
 const QUICK := [Tool.MINE, Tool.CWALL, Tool.HMG, Tool.WIRE, Tool.TANKTRAP, Tool.TRENCH, Tool.HESCO]
@@ -451,7 +452,7 @@ func key(tool: int) -> int:
 	_pending.append({
 		"dug_reach": dug_reach,
 		"failed_search": _failed_search if outpost else Vector3.INF,
-		"failed_reach": 0.06 + snap_margin,
+		"failed_reach": SEARCH_RADIUS + snap_margin,
 		"road_blocks": _road_blocks if tool == Tool.FOB else {},
 		"terrain": _fob_terrain if tool == Tool.FOB else _terrain, "dug": _dug, "bases": _bases, "boxes": {},
 		"spacing": spacing, "reach": reach, "pits": pits, "works": works, "lines": lines,

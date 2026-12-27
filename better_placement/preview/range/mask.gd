@@ -167,6 +167,8 @@ func _new_round(fresh: bool) -> void:
 	_round_slot = slot
 	_round_key = _key
 	_round_outpost_selection = _ranges.selected if _tool == Tool.OUTPOST else 0
+	if _tool == Tool.OUTPOST:
+		_sampling.reset_outpost(self)
 	var saved: Array = _ranges.answers.get(slot, [])
 	_ranges.answers.erase(slot)
 	var changes: Array[Rect2] = []
@@ -697,7 +699,13 @@ func _sample_step(paused: bool) -> bool:
 		game.set_meta("bp_facility_turn", _angles)
 	elif _tool == Tool.OUTPOST:
 		game.set_meta("bp_range_outpost", _sampling)
+	var plan: TownPlan = game.arena.plan
+	var opened := _tool == Tool.OUTPOST and plan != null and not plan._batch_on
+	if opened:
+		plan.batch_begin()
 	var worked := super.idle_step(paused)
+	if opened:
+		plan.batch_end()
 	if _tool == Tool.FACTORY:
 		game.remove_meta("bp_facility_turn")
 	elif _tool == Tool.OUTPOST:

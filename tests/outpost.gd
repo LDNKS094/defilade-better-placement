@@ -129,6 +129,11 @@ func outpost_failure_record(c, b, label := "failure"):
 	ui._why_frame = -1
 	if ui.why(at) == FAILED:
 		outpost_case(b, label + "_add", outpost_refresh.bind(b))
+		if c._op_base == null:
+			# A failed trench search must still block its cell during a cold automatic sweep.
+			outpost_case(b, "failure_cold", func():
+				b._asked.fill(0)
+				b._move_region(b._sample_disc(b._disc())))
 	else:
 		outpost_failures.append("Native Outpost did not read the failure record")
 

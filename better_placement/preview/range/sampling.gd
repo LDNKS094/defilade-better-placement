@@ -4,6 +4,9 @@ const Tool = CommandLayer.Tool
 var _batch
 var _large
 var _outpost_ring_at := Vector3.INF
+var _outpost_auto := false
+var _outpost_area := Rect2i()
+var _outpost_flags := PackedByteArray()
 var _crossing_frame := -1
 var _crossing_window
 
@@ -84,6 +87,16 @@ func query(mask, at: Vector3) -> bool:
 	if mask._tool == Tool.TANKPIT:
 		return _pit_clear(mask.game, mask._team, at)
 	if mask._tool == Tool.OUTPOST:
+		if _outpost_auto:
+			# A trench search only applies at its own site. Automatic fast sampling excludes ruins.
+			var search = c.op_place().search
+			if search != null and at.distance_to(search.at) <= mask._ranges.SEARCH_RADIUS:
+				return outpost_clear(c, mask._ranges, at)
+			if not mask._ranges.reachable(at):
+				return false
+			if _open_ground(mask, p):
+				return (not CommandLayer.DEFEND_LINE.closed(c.game, at, c.team)
+						and OutpostLink.pick_why(c.game, at, c.team, null).is_empty())
 		return outpost_clear(c, mask._ranges, at)
 	if c.area_tool():
 		return c._area_error(at) in ["", "NOT ENOUGH SUPPLY"]
@@ -149,6 +162,34 @@ func _pit_clear(game: Node, _team: int, at: Vector3) -> bool:
 			return false
 	# Use facility clearance for the mask. The live pit check also tests excavation cells.
 	return not (SupplyNet.trench_rule_on and game.supply._on_trench(rect))
+
+func reset_outpost(mask) -> void:
+	var g: Node = mask.game
+	_outpost_area = Rect2i()
+	_outpost_auto = (mask._ranges.selected == 0 and mask._ranges._ruins.is_empty()
+			and g.supply.rts_conquest != null and g.survival == null
+			and g.campaign == null and g.trench_mode == null)
+
+# One window per sampler. Keep the native time-sliced walk and upstream check.
+func _open_ground(mask: BuildMask, p: Vector2) -> bool:
+	var cell := Vector2i(((p - mask._origin) / BuildMask.CELL_M).floor())
+	if not _outpost_area.has_point(cell):
+		for box: Rect2i in mask._cells:
+			if box.has_point(cell):
+				if _batch == null:
+					_batch = mask.command._bf_placement._range_batch.new()
+				var origin := _point(mask, box.position.y * mask._n + box.position.x)
+				_outpost_flags = _batch.outpost_clearance(mask.game, origin, BuildMask.CELL_M, box.size)
+				_outpost_area = box
+				break
+		if not _outpost_area.has_point(cell):
+			return false
+	var local := cell - _outpost_area.position
+	if _outpost_flags[local.y * _outpost_area.size.x + local.x] != 0:
+		return false
+	var water: WaterNet = mask.game.arena.water
+	return water == null or not water.has_water() or water.rect_dry(
+			Rect2(p, Vector2.ZERO).grow(OutpostPlan.PIT_MAX + 2.0), WaterNet.HULL_KEEP)
 
 func outpost_clear(c: CommandLayer, cache, at: Vector3) -> bool:
 	var ui = c.op_place()
