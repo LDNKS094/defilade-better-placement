@@ -111,11 +111,10 @@ func _read_edit(record: Variant, link: Dictionary) -> Dictionary:
 	for anchor in anchors:
 		if not anchor is int or anchor == group or not seen.has(anchor) or not anchors[anchor] is bool:
 			return {}
-	if _solver.waypoint_ends(roads, points, count).size() != points.size():
-		return {}
-	return {"points": points.duplicate(), "markers": markers.duplicate(),
+	var edit := {"points": points.duplicate(), "markers": markers.duplicate(),
 		"anchors": anchors.duplicate(), "join": group, "manual": record.manual, "owner": 0,
 		"editable_count": count, "applied": _constraints.link_ref(link)}
+	return edit if _solver.edit_waypoint_ends(roads, edit, count).size() == points.size() else {}
 
 
 func _shared_tail_matches(branch: Dictionary, host: Dictionary) -> bool:
@@ -129,7 +128,7 @@ func _shared_tail_matches(branch: Dictionary, host: Dictionary) -> bool:
 		return false
 	var roads: Array = branch.applied.roads
 	var host_roads: Array = host.applied.roads
-	var host_ends: PackedInt32Array = _solver.waypoint_ends(host_roads, host_points, host.editable_count)
+	var host_ends: PackedInt32Array = _solver.edit_waypoint_ends(host_roads, host, host.editable_count)
 	var first: int = branch.editable_count
 	var host_first := host_ends[slot] + 1
 	if roads.size() - first != host_roads.size() - host_first:

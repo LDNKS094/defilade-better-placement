@@ -68,10 +68,7 @@ func current(f: Fob) -> Dictionary:
 func _point_result(edit: Dictionary, count: int, owner_id: int) -> Dictionary:
 	var points: PackedVector2Array = edit.get("points", PackedVector2Array())
 	var markers: PackedInt32Array = edit.get("markers", PackedInt32Array())
-	var indices := PackedInt32Array()
-	for i in markers.size():
-		if markers[i] != 0:
-			indices.append(i)
+	var indices: PackedInt32Array = _solver.indices_from_markers(markers)
 	var result := {"points": points.duplicate(), "shared_indices": indices, "editable_count": count}
 	var owner: Fob = _constraints.fob_from_id(owner_id)
 	if owner != null:
@@ -359,7 +356,7 @@ func _build_route(net: SupplyNet, tx: Dictionary, id: int, seen: Dictionary,
 			route = _solver.retain_branch(net, f, link, installed, target, tx.links)
 		if route.is_empty():
 			return false
-		var ends: PackedInt32Array = _solver.waypoint_ends(route.roads, edit.points, route.editable_count)
+		var ends: PackedInt32Array = _solver.edit_waypoint_ends(route.roads, edit, route.editable_count)
 		if ends.size() != edit.points.size():
 			_solver.fail_route(f, _solver.xz(f.delivery_point()), route.end, "ambiguous waypoint endpoints")
 			return false
@@ -590,5 +587,6 @@ func _recover(net: SupplyNet, f: Fob) -> void:
 		net._road_owed.erase(id)
 
 
-func waypoint_ends(roads: Array, points: PackedVector2Array, count: int) -> PackedInt32Array:
-	return _solver.waypoint_ends(roads, points, count)
+func waypoint_ends(roads: Array, points: PackedVector2Array, count: int,
+		shared_indices: PackedInt32Array = PackedInt32Array(), branch: bool = false) -> PackedInt32Array:
+	return _solver.waypoint_ends(roads, points, count, shared_indices, branch)

@@ -10,33 +10,60 @@ func link_at(net: SupplyNet, id: int, links: Dictionary) -> Dictionary:
 	return links.get(id, net.links.get(id, {}))
 
 
-func waypoint_ends(roads: Array, points: PackedVector2Array, count: int) -> PackedInt32Array:
+func indices_from_markers(markers: PackedInt32Array) -> PackedInt32Array:
+	var indices := PackedInt32Array()
+	for i in markers.size():
+		if markers[i] != 0:
+			indices.append(i)
+	return indices
+
+
+func edit_waypoint_ends(roads: Array, edit: Dictionary, count: int) -> PackedInt32Array:
+	return waypoint_ends(roads, edit.get("points", PackedVector2Array()), count,
+			indices_from_markers(edit.get("markers", PackedInt32Array())), edit.get("join", 0) != 0)
+
+
+func waypoint_ends(roads: Array, points: PackedVector2Array, count: int,
+		shared_indices: PackedInt32Array = PackedInt32Array(), branch: bool = false) -> PackedInt32Array:
 	var ends := PackedInt32Array()
 	if count < points.size() or count > roads.size():
 		return ends
+	var limit := count - int(branch)
+	var slots := points.size() - int(branch)
+	if branch:
+		if points.is_empty():
+			return ends
+		var last: TownPlan.Road = roads[limit]
+		if not (last.b.distance_to(points[-1]) <= JOIN_EPSILON):
+			return ends
+
 	var endpoint := 0
-	for point in points:
-		while endpoint < count:
+	for slot in slots:
+		while endpoint < limit:
 			var road: TownPlan.Road = roads[endpoint]
-			if road.b.distance_to(point) <= JOIN_EPSILON:
+			if road.b.distance_to(points[slot]) <= JOIN_EPSILON:
 				break
 			endpoint += 1
-		if endpoint == count:
+		if endpoint == limit:
 			return PackedInt32Array()
 		ends.append(endpoint)
 		endpoint += 1
 
-	# A different latest match means more than one ordered assignment exists.
-	endpoint = count - 1
-	for slot in range(points.size() - 1, -1, -1):
-		while endpoint >= 0:
-			var road: TownPlan.Road = roads[endpoint]
-			if road.b.distance_to(points[slot]) <= JOIN_EPSILON:
-				break
+	# Each host anchor must have the same endpoint in the earliest and latest
+	# ordered matches. A branch's final join already has a reserved endpoint.
+	if shared_indices.size() > int(branch):
+		endpoint = limit - 1
+		for slot in range(slots - 1, -1, -1):
+			while endpoint > ends[slot]:
+				var road: TownPlan.Road = roads[endpoint]
+				if road.b.distance_to(points[slot]) <= JOIN_EPSILON:
+					break
+				endpoint -= 1
+			if shared_indices.has(slot) and endpoint != ends[slot]:
+				return PackedInt32Array()
 			endpoint -= 1
-		if endpoint != ends[slot]:
-			return PackedInt32Array()
-		endpoint -= 1
+	if branch:
+		ends.append(limit)
 	return ends
 
 

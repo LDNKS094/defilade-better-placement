@@ -274,7 +274,7 @@ func _before_join(net: SupplyNet, id: int, edit: Dictionary, group: int, segment
 	var link: Dictionary = _solver.link_at(net, id, {})
 	var roads: Array = link.get("roads", [])
 	var count: int = _solver.editable_count(link, roads, edit)
-	var ends: PackedInt32Array = _solver.waypoint_ends(roads, edit.points, count)
+	var ends: PackedInt32Array = _solver.edit_waypoint_ends(roads, edit, count)
 	return slot < ends.size() and segment <= ends[slot]
 
 
@@ -361,14 +361,14 @@ func _join_site(net: SupplyNet, state: Dictionary, id: int, at: Vector2, segment
 		var host_link: Dictionary = _solver.link_at(net, host, {})
 		var host_roads: Array = host_link.get("roads", [])
 		var host_count: int = _solver.editable_count(host_link, host_roads, host_edit)
-		var host_ends: PackedInt32Array = _solver.waypoint_ends(host_roads, host_edit.points, host_count)
+		var host_ends: PackedInt32Array = _solver.edit_waypoint_ends(host_roads, host_edit, host_count)
 		if anchor < 0 or anchor >= host_ends.size():
 			return {}
 		return _join_site(net, state, host, at, host_ends[anchor] + 1 + segment - count)
 
 	var points: PackedVector2Array = edit.get("points", PackedVector2Array())
 	var markers: PackedInt32Array = edit.get("markers", PackedInt32Array())
-	var ends: PackedInt32Array = _solver.waypoint_ends(roads, points, count)
+	var ends: PackedInt32Array = _solver.edit_waypoint_ends(roads, edit, count)
 	if ends.size() != points.size():
 		return {}
 	var at_end := at.distance_to(road.b) <= _join_epsilon
@@ -479,7 +479,7 @@ func join_target(net: SupplyNet, f: Fob, owner_id: int, group: int, at: Vector2,
 	var plan: Dictionary = tx.plans.get(owner_id, {})
 	var count: int = (_solver.editable_count(link, roads, edit_for(owner, link))
 		if plan.is_empty() else plan.route.editable_count)
-	var ends: PackedInt32Array = _solver.waypoint_ends(roads, points, count)
+	var ends: PackedInt32Array = _solver.edit_waypoint_ends(roads, edit, count)
 	if ends.is_empty():
 		return {}
 	return {"at": at, "to": link.get("to"), "owner": owner_id,

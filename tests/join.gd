@@ -119,7 +119,8 @@ func join_shared_index(route: Dictionary, at: Vector2) -> int:
 
 
 func join_waypoint_segment(network, route: Dictionary, index: int) -> int:
-	var ends: PackedInt32Array = network.waypoint_ends(route.roads, route.points, route.editable_count)
+	var ends: PackedInt32Array = network.waypoint_ends(route.roads, route.points, route.editable_count,
+		route.shared_indices, is_instance_valid(route.get("join_owner")))
 	return ends[index] if index >= 0 and index < ends.size() else -1
 
 
@@ -778,10 +779,29 @@ func join_waypoint_matches(network, net: SupplyNet) -> String:
 	var ends: PackedInt32Array = network.waypoint_ends(roads, ordered, roads.size())
 	if ends != PackedInt32Array([0, 2, 3]):
 		return "Self-crossing waypoints did not match their ordered road ends"
-	var ambiguous: PackedInt32Array = network.waypoint_ends(
-		roads, PackedVector2Array([crossing]), roads.size())
-	if not ambiguous.is_empty():
-		return "Ambiguous self-crossing waypoint was accepted"
+	var ordinary := PackedVector2Array([crossing])
+	if network.waypoint_ends(roads, ordinary, roads.size()) != PackedInt32Array([0]):
+		return "Ordinary self-crossing waypoint did not take the earliest road end"
+	if not network.waypoint_ends(roads, ordinary, roads.size(), PackedInt32Array([0])).is_empty():
+		return "Ambiguous self-crossing host anchor was accepted"
+	var final_point: Vector2 = line[-1]
+	var mixed := PackedVector2Array([crossing, final_point])
+	if network.waypoint_ends(roads, mixed, roads.size(), PackedInt32Array([1])) != PackedInt32Array([0, 4]):
+		return "Ambiguous ordinary waypoint prevented a unique host anchor from matching"
+	var out_of_order := PackedVector2Array([north_west, line[2]])
+	if not network.waypoint_ends(roads, out_of_order, roads.size()).is_empty():
+		return "Waypoints matched road ends in reverse order"
+
+	# X appears twice, and the published tail continues after the editable branch.
+	var branch := PackedVector2Array([crossing, crossing])
+	var branch_shared := PackedInt32Array([1])
+	var count := roads.size() - 1
+	if network.waypoint_ends(roads, ordinary, count, PackedInt32Array([0]), true) != PackedInt32Array([count - 1]):
+		return "Branch terminal waypoint chose the first crossing instead of the final road end"
+	if network.waypoint_ends(roads, branch, count, branch_shared, true) != PackedInt32Array([0, count - 1]):
+		return "Branch terminal waypoint did not match the final editable road end"
+	if not network.waypoint_ends(roads, branch, roads.size(), branch_shared, true).is_empty():
+		return "Branch terminal waypoint matched an earlier crossing despite the wrong endpoint"
 
 	var fixture_id := -1
 	var state := {fixture_id: {"points": ordered, "markers": PackedInt32Array([0, 0, 0])}}

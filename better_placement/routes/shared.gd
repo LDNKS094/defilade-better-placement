@@ -127,7 +127,8 @@ func _view(f: Fob, candidate: Dictionary, seen: Dictionary) -> Dictionary:
 	view["local_count"] = count
 	view["shared_from"] = count
 
-	var ends: PackedInt32Array = _network.waypoint_ends(roads, points, count)
+	var ends: PackedInt32Array = _network.waypoint_ends(roads, points, count, indices,
+			is_instance_valid(local.get("join_owner")))
 	view["_waypoint_ends"] = ends
 	if ends.size() != points.size():
 		return view

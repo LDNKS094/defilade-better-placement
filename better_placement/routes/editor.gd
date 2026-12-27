@@ -407,15 +407,15 @@ func _join_snap_targets(camera: Camera3D, cursor: Vector2) -> Array[Dictionary]:
 		if point_state.is_empty():
 			continue
 		# The branch shows its join point too. Only the owner can accept a new join there.
-		var join_at := Vector2.INF
-		if is_instance_valid(point_state.get("join_owner")):
-			join_at = link.get("spur", Vector2.INF)
+		var branch := is_instance_valid(point_state.get("join_owner"))
+		var join_at: Vector2 = link.get("spur", Vector2.INF) if branch else Vector2.INF
 		var points: PackedVector2Array = point_state.get("points", PackedVector2Array())
+		var indices: PackedInt32Array = point_state.shared_indices
 		var editable_count := clampi(int(point_state.get("editable_count", roads.size())), 0, roads.size())
 		var ends := PackedInt32Array()
 		for i in points.size():
 			var at := points[i]
-			if join_at.is_finite() and at.is_equal_approx(join_at):
+			if branch and i == points.size() - 1:
 				continue
 			var world := _road_world(at)
 			if depth.distance_to(world) < camera.near:
@@ -423,7 +423,7 @@ func _join_snap_targets(camera: Camera3D, cursor: Vector2) -> Array[Dictionary]:
 			var distance := camera.unproject_position(world).distance_squared_to(cursor)
 			if distance <= radius_squared:
 				if ends.is_empty():
-					ends = _network.waypoint_ends(roads, points, editable_count)
+					ends = _network.waypoint_ends(roads, points, editable_count, indices, branch)
 					if ends.size() != points.size():
 						break
 				nearby.append({"owner": owner, "at": at, "segment": ends[i], "distance": distance,
@@ -436,7 +436,7 @@ func _join_snap_targets(camera: Camera3D, cursor: Vector2) -> Array[Dictionary]:
 			if hit.y > radius_squared:
 				continue
 			var at := a.lerp(b, hit.x)
-			if (join_at.is_finite() and at.is_equal_approx(join_at)) or _overlaps_current(a, b, at):
+			if (branch and i == editable_count - 1 and at.is_equal_approx(join_at)) or _overlaps_current(a, b, at):
 				continue
 			nearby.append({"owner": owner, "at": at, "segment": i, "distance": hit.y,
 				"point": false, "order": nearby.size()})
