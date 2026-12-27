@@ -36,10 +36,10 @@ func on_fob_lost(f: Fob, quiet := false) -> void:
 		_bf_route_network.call("release_fob", f)
 
 
-func _bf_route_view(fob_id: int, roads: Array, editable_count: int, reuse: bool):
+func _bf_route_view(state: Dictionary):
 	if _bf_route_search == null:
 		return null
-	return _bf_route_search.call("view_for", self, fob_id, roads, editable_count, reuse)
+	return _bf_route_search.call("view_for", self, state)
 
 func _bf_obstacle(rects: Array, rect: Rect2, building: Node3D) -> void:
 	var turn := building.global_basis

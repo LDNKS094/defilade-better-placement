@@ -21,6 +21,25 @@ func merge_graph_has(net: SupplyNet, a: Vector2, b: Vector2) -> bool:
 	return false
 
 
+func merge_partial_overlap(net: SupplyNet) -> String:
+	var search = net.get("_bf_route_search")
+	if search == null:
+		return "Missing road search for the partial overlap check"
+	var edge := TownPlan.Road.new(Vector2.ZERO, Vector2(48, 0), SupplyNet.ROAD_W)
+	var lo := Vector2(12, 0)
+	var hi := Vector2(36, 0)
+	var claim := TownPlan.Road.new(hi, lo, SupplyNet.ROAD_W)
+	# Put the synthetic road after the fixed map prefix without touching the live plan.
+	var published := []
+	published.resize(net._base_roads)
+	published.append(edge)
+	var view = search._build(net, published, [edge], [claim])
+	var graph: SupplyNet = view._search
+	if graph._rg_pts.size() != 2 or not merge_graph_has(graph, lo, hi):
+		return "Partially shared road did not retain exactly the shared interval"
+	return ""
+
+
 func merge_covers(candidate: Dictionary, edge: TownPlan.Road) -> bool:
 	var roads: Array = candidate.roads
 	for weight: float in [0.25, 0.5, 0.75]:
@@ -109,6 +128,9 @@ func probe() -> String:
 	if bp == null:
 		return "Better Placement is missing from the merge fixture"
 	var net: SupplyNet = g.supply
+	var overlap_error := merge_partial_overlap(net)
+	if not overlap_error.is_empty():
+		return overlap_error
 	# Reuse the rotated field FOB site from the SOVIET CITY routes probe.
 	var tool: int = bp._tool
 	bp._tool = CommandLayer.Tool.FOB

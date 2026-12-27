@@ -32,12 +32,24 @@ func join_snapshot(network, net: SupplyNet, f: Fob) -> Array:
 
 
 func join_path_contains(path: PackedVector3Array, point: Vector2) -> bool:
+	return join_path_distance(path, point) < JOIN_TEST_EPSILON
+
+
+func join_path_distance(path: PackedVector3Array, point: Vector2) -> float:
+	var distance := INF
 	for i in range(1, path.size()):
 		var a := Vector2(path[i - 1].x, path[i - 1].z)
 		var b := Vector2(path[i].x, path[i].z)
-		if Geometry2D.get_closest_point_to_segment(point, a, b).distance_to(point) < JOIN_TEST_EPSILON:
-			return true
-	return false
+		var nearest := Geometry2D.get_closest_point_to_segment(point, a, b)
+		distance = minf(distance, nearest.distance_to(point))
+	return distance
+
+
+func join_path_length(path: PackedVector3Array) -> float:
+	var length := 0.0
+	for i in range(1, path.size()):
+		length += path[i - 1].distance_to(path[i])
+	return length
 
 
 func join_tail_matches(route: Dictionary, owner_roads: Array, at: Vector2) -> bool:
@@ -314,22 +326,39 @@ func join_edit_blue_tail(shared, network, net: SupplyNet, branch: Fob, host: Fob
 		return "Branch and host must expose the same editable blue tail from the junction"
 	var branch_points: PackedVector2Array = network.current(branch).points
 	var host_points: PackedVector2Array = network.current(host).points
-	var branch_index := join_shared_index(branch_route, at) + 1
-	var host_index := join_shared_index(host_route, at) + 1
-	if branch_index == 0 or host_index == 0:
-		return "The blue tail must follow the shared junction waypoint"
-
-	var road: TownPlan.Road = branch_route.roads[branch_route.shared_from]
+	var host_path: PackedVector3Array = host_route.path
+	var branch_path: PackedVector3Array = branch_route.path
+	var baseline_length := join_path_length(host_path)
+	var start: int = host_route.shared_from
+	var end: int = host_route.editable_count
+	var segment := start + int((end - start) * 0.45)
+	var road: TownPlan.Road = host_route.roads[segment]
 	var inserted: Vector2 = road.a.lerp(road.b, 0.5)
+	var ends: PackedInt32Array = host_route._waypoint_ends
+	if ends.size() != host_points.size():
+		return "Could not match host waypoints to the common tail"
+	var host_index := 0
+	while host_index < ends.size() and ends[host_index] < segment:
+		host_index += 1
+	var host_start: int = branch_route.get("_host_start", -1)
+	if host_start < 0 or host_index < host_start:
+		return "The test waypoint is outside the common editable tail"
+	var branch_index := int(branch_route.local_size) + host_index - host_start
 	var candidate: Dictionary = shared.preview_insert(branch, branch_route, branch_index, inserted)
 	if candidate.is_empty() or not shared.apply(branch, candidate):
 		return "Could not insert a regular waypoint on the blue tail from the branch"
 	var moved := inserted
+	var detour_length := 0.0
+	var baseline_distance := 0.0
 	var side: Vector2 = (road.b - road.a).normalized().orthogonal()
 	for action: String in ["insert", "move", "delete"]:
 		if action == "move":
-			for offset: float in [8.0, -8.0, 16.0, -16.0, 24.0, -24.0]:
+			candidate = {}
+			for offset: float in [55.0, -55.0, 42.0, -42.0, 68.0, -68.0]:
 				moved = inserted + side * offset
+				baseline_distance = minf(join_path_distance(host_path, moved), join_path_distance(branch_path, moved))
+				if baseline_distance < 25.0:
+					continue
 				candidate = shared.preview_move(branch, branch_route, branch_index, moved)
 				if not candidate.is_empty():
 					break
@@ -343,7 +372,7 @@ func join_edit_blue_tail(shared, network, net: SupplyNet, branch: Fob, host: Fob
 		if action != "delete":
 			expected.insert(host_index, moved)
 		var displayed: PackedVector2Array = branch_points.duplicate()
-		displayed.append_array(expected.slice(host_index))
+		displayed.append_array(expected.slice(host_start))
 		if (network.current(branch).points != branch_points or network.current(host).points != expected
 				or branch_route.get("points") != displayed or host_route.get("points") != expected
 				or not join_blue_tail_matches(branch_route, host_route, at)):
@@ -351,6 +380,20 @@ func join_edit_blue_tail(shared, network, net: SupplyNet, branch: Fob, host: Fob
 		if (net.haul_path(branch) != branch_route.get("path") or net.haul_path(host) != host_route.get("path")
 				or candidate.get("path") != branch_route.get("path")):
 			return "Blue-tail %s preview or committed haul paths did not match the route views" % action
+		if action == "move":
+			detour_length = join_path_length(host_route.path)
+			if (join_path_distance(host_route.path, moved) > 1.0
+					or join_path_distance(branch_route.path, moved) > 1.0):
+				return "Moving a blue-tail waypoint did not make both routes follow the detour"
+		elif action == "delete":
+			var restored_length := join_path_length(host_route.path)
+			var restored_distance := minf(join_path_distance(host_route.path, moved),
+				join_path_distance(branch_route.path, moved))
+			print("PROBE join shared detour %.1f -> %.1f -> %.1f m, clearance %.1f m" % [
+				baseline_length, detour_length, restored_length, restored_distance])
+			if (restored_distance < baseline_distance * 0.5 or detour_length - restored_length < 8.0
+					or restored_length > baseline_length + maxf(10.0, baseline_length * 0.05)):
+				return "Deleting the shared waypoint did not remove the detour"
 	return ""
 
 

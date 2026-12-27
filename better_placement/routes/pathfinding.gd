@@ -28,15 +28,22 @@ class View extends RefCounted:
 		return _search._route_flat.has(point)
 
 
-func view_for(net: SupplyNet, fob_id: int, roads: Array, editable_count: int, reuse: bool) -> View:
+func view_for(net: SupplyNet, state: Dictionary) -> View:
+	var fob_id: int = state.get("id", 0)
+	var reuse: bool = state.get("reuse", true)
 	var plan: TownPlan = net.game.arena.plan
-	var branch := roads.slice(0, maxi(0, editable_count))
-	# The edited FOB still owns its copied tail. Other links may claim only
-	# part of a segment and need not share the published Road object.
-	var claims := roads.slice(maxi(0, editable_count))
-	for id in net.links:
-		if id != fob_id:
-			claims.append_array(net.links[id].get("roads", []))
+	var branch: Array = []
+	var claims: Array = []
+	if state.has("dirty"):
+		_collect_filter(net, state, branch, claims)
+	else:
+		var roads: Array = state.roads
+		var count := maxi(0, state.count)
+		branch = roads.slice(0, count)
+		claims = roads.slice(count)
+		for id in net.links:
+			if id != fob_id:
+				claims.append_array(net.links[id].get("roads", []))
 	var view: View
 	if (reuse and _view != null and _net_id == net.get_instance_id() and _fob_id == fob_id
 			and _base_count == net._base_roads and _published == plan.roads
@@ -56,6 +63,40 @@ func view_for(net: SupplyNet, fob_id: int, roads: Array, editable_count: int, re
 	view._search.keep_to_roads = net.keep_to_roads
 	view._search.road_search_fast = net.road_search_fast
 	return view
+
+
+func _collect_filter(net: SupplyNet, filter: Dictionary, retired: Array, claims: Array) -> void:
+	var constraints = filter.constraints
+	var solver = filter.solver
+	for id: int in net.links:
+		var link: Dictionary = net.links[id]
+		var roads: Array = link.get("roads", [])
+		if not filter.dirty.has(id) or roads.is_empty():
+			claims.append_array(roads)
+			continue
+		var f: Fob = constraints.fob_from_id(id)
+		if f == null:
+			claims.append_array(roads)
+			continue
+		var edit: Dictionary = constraints.visible_edit(net, constraints.edit_for(f, link))
+		var detached: bool = solver.detached_spur(link, edit)
+		var joining: bool = filter.state.get(id, {}).get("join", 0) != 0
+		var direct: bool = filter.ends.has(id) or detached
+		var replacing_tail: bool = joining or direct or edit.get("join", 0) != 0
+		var count: int = solver.editable_count(link, roads, edit)
+		if count < 0 or count > roads.size():
+			# A native spur can lose its split point. Only a new target
+			# lets the solver replace the now indivisible old route.
+			var whole := retired if replacing_tail else claims
+			whole.append_array(roads)
+			continue
+		var pinned: bool = filter.pins.has(id) and not detached and (joining or not direct)
+		var prefix := claims if pinned else retired
+		prefix.append_array(roads.slice(0, count))
+		# A manual tail is a copy. Its originals, or other users of
+		# those roads, claim any part that still belongs in the graph.
+		var tail := retired if replacing_tail else claims
+		tail.append_array(roads.slice(count))
 
 
 func _build(net: SupplyNet, published: Array, branch: Array, claims: Array) -> View:

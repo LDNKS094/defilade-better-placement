@@ -94,6 +94,8 @@ func pin_route(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
 		links: Dictionary, site: Dictionary) -> Dictionary:
 	var roads: Array = link.get("roads", [])
 	var count := editable_count(link, roads, edit)
+	if site.segment < 0 or site.segment >= count or count > roads.size():
+		return {}
 	var branch := roads.slice(0, count)
 	var tail: Array = roads.slice(count) if target.is_empty() else target.tail
 	var at: Vector2 = site.at
@@ -118,7 +120,7 @@ func pin_route(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
 
 
 func prepare(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
-		points: PackedVector2Array, target: Dictionary, links: Dictionary = {}) -> Dictionary:
+		points: PackedVector2Array, target: Dictionary, links: Dictionary = {}, filter: Dictionary = {}) -> Dictionary:
 	var roads: Array = link.get("roads", [])
 	var old_count := editable_count(link, roads, edit)
 	var path_link := link
@@ -154,8 +156,8 @@ func prepare(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
 		previous = point
 
 	var id := f.get_instance_id()
-	var search_state := {"id": id, "roads": roads, "count": old_count,
-		"reuse": links.is_empty() and net.links.has(id)}
+	var search_state := filter if not filter.is_empty() else {
+		"id": id, "roads": roads, "count": old_count, "reuse": links.is_empty() and net.links.has(id)}
 	var search := _search_leg.bind(net, search_state, obstacles, half)
 	var upstream = path_link.get("to")
 	var can_reuse: bool = old_count > 0 and old_count <= roads.size() and not link.get("wet", false)
@@ -218,7 +220,7 @@ func _search_leg(start: Vector2, finish: Vector2, net: SupplyNet, state: Diction
 		if not state.has("view"):
 			if not net.has_method("_bf_route_view"):
 				return {"reason": "missing road graph"}
-			state.view = net.call("_bf_route_view", state.id, state.roads, state.count, state.reuse)
+			state.view = net.call("_bf_route_view", state)
 		if state.view == null:
 			return {"reason": "missing road graph"}
 		roads = _leg(net, state.view, start, finish, obstacles)

@@ -303,10 +303,23 @@ func _build_transaction(net: SupplyNet, tx: Dictionary, losing_fob: bool = false
 				progress = true
 				if owner != 0:
 					tx.dirty[id] = true
-	var seen := {}
-	for id: int in tx.dirty:
-		if not _build_route(net, tx, id, seen, losing_fob) and not losing_fob:
-			return false
+	while true:
+		# Loss recovery can retain an otherwise dirty route after a failed plan.
+		tx.search = {} if losing_fob else {"dirty": tx.dirty, "pins": tx.pins, "ends": tx.ends,
+			"state": tx.state, "constraints": _constraints, "solver": _solver}
+		tx.retry_search = false
+		var seen := {}
+		for id: int in tx.dirty:
+			if not _build_route(net, tx, id, seen, losing_fob) and not losing_fob:
+				if not tx.retry_search:
+					return false
+				break
+		if not tx.retry_search:
+			break
+		# A pin fell back to a full rebuild. Earlier plans used the old filter.
+		tx.plans.clear()
+		tx.links.clear()
+		tx.owners.clear()
 	return true
 
 
@@ -348,10 +361,14 @@ func _build_route(net: SupplyNet, tx: Dictionary, id: int, seen: Dictionary,
 		var keep_first: bool = losing_fob and not tx.loss_edits.has(id)
 		if keep_first:
 			route = _solver.retain_branch(net, f, link, installed, target, tx.links)
-		if tx.pins.has(id) and not detached:
+		if tx.pins.has(id) and not detached and (target.is_empty() or target.has("owner")):
 			route = _solver.pin_route(net, f, link, installed, target, tx.links, tx.pins[id])
+			if route.is_empty() and not losing_fob:
+				tx.pins.erase(id)
+				tx.retry_search = true
+				return false
 		if route.is_empty():
-			route = _solver.prepare(net, f, link, installed, edit.points, target, tx.links)
+			route = _solver.prepare(net, f, link, installed, edit.points, target, tx.links, tx.search)
 		if route.is_empty() and losing_fob and ending.is_empty() and not keep_first:
 			route = _solver.retain_branch(net, f, link, installed, target, tx.links)
 		if route.is_empty():
