@@ -93,6 +93,7 @@ function main(args) {
   const vanilla = flags.has('--vanilla');
   const body = read(path.join(__dirname, probe))
     .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')))
+    .replace('# Include join_rejoin.gd', () => read(path.join(__dirname, 'join_rejoin.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
   const fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')

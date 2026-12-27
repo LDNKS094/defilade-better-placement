@@ -22,6 +22,7 @@ var _captured := 0
 var _drag_index := -1
 var _insert := false
 var _snap := false
+var _join_from_segment := -1
 var _dragging := false
 var _press := Vector2.ZERO
 var _offset := Vector2.ZERO
@@ -119,12 +120,14 @@ func take_unhandled(event: InputEvent) -> bool:
 	var origin: Vector2
 	var insert := point < 0
 	var snap: bool
+	var from_segment := -1
 	if insert:
 		var roads: Array = _current.roads
 		var hit := _road_at(camera, event.position, editable_count)
 		if hit.x < 0.0:
 			return false
 		var segment := int(hit.x)
+		from_segment = segment
 		var start: Vector2 = roads[segment].a
 		origin = start.lerp(roads[segment].b, hit.y)
 		point = _insertion_index(segment, hit.y)
@@ -138,6 +141,9 @@ func take_unhandled(event: InputEvent) -> bool:
 		if snap and shared_from >= 0 and shared_from < editable_count:
 			# Ordinary waypoints on the host can also lie on the shared stretch.
 			snap = point < _insertion_index(shared_from, 0.0)
+		var ends: PackedInt32Array = _current._waypoint_ends
+		if snap and point < ends.size():
+			from_segment = ends[point]
 	var ground := _ground()
 	if not ground.is_finite():
 		return false
@@ -145,6 +151,7 @@ func take_unhandled(event: InputEvent) -> bool:
 	_drag_index = point
 	_insert = insert
 	_snap = snap
+	_join_from_segment = from_segment
 	_press = event.position
 	_offset = origin - ground
 	_last_cursor = Vector2.INF
@@ -482,7 +489,7 @@ func _preview_join(camera: Camera3D, cursor: Vector2, points: PackedVector2Array
 	for projection in _join_snap_targets(camera, cursor):
 		var owner: Fob = projection.owner
 		if not eligible.has(owner):
-			eligible[owner] = _network.can_join(_fob, owner)
+			eligible[owner] = _network.can_snap_join(_fob, owner, _join_from_segment)
 		if not eligible[owner]:
 			continue
 		var at: Vector2 = projection.at
@@ -494,7 +501,7 @@ func _preview_join(camera: Camera3D, cursor: Vector2, points: PackedVector2Array
 		tried.append(projection)
 		attempted[owner] = tried
 		points[_drag_index] = at
-		var candidate: Dictionary = _network.preview_join(_fob, points, _drag_index, owner, at, segment)
+		var candidate: Dictionary = _network.preview_join(_fob, points, _drag_index, owner, at, segment, _join_from_segment)
 		if not candidate.is_empty():
 			return shared.decorate(_fob, candidate)
 	return {}

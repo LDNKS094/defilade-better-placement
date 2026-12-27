@@ -1,5 +1,7 @@
 const JOIN_TEST_EPSILON := 0.05
 
+# Include join_rejoin.gd
+
 
 func join_build(bp, net: SupplyNet, at: Vector3) -> Fob:
 	var tool: int = bp._tool
@@ -86,8 +88,8 @@ func join_check_clearance(samples: PackedVector2Array, route: Dictionary, stage:
 
 
 func join_preview_midway(network, f: Fob, owner: Fob, roads: Array,
-		prefix: PackedVector2Array = PackedVector2Array(), peer: Fob = null) -> Dictionary:
-	for segment in roads.size():
+		prefix: PackedVector2Array = PackedVector2Array(), peer: Fob = null, first_segment := 0) -> Dictionary:
+	for segment in range(first_segment, roads.size()):
 		var road: TownPlan.Road = roads[segment]
 		if road.a.distance_to(road.b) < 2.0:
 			continue
@@ -439,6 +441,9 @@ func join_dependency_matrix(bp, network, net: SupplyNet, b: Fob, c: Fob, d: Fob)
 		return "Dependency matrix needs a fourth FOB with a direct route to the entry"
 	fobs.append(a)
 	var d_source = net.links[d.get_instance_id()].get("to")
+	var rejoin_error := join_rejoin_matrix(network, bp._route_editor.shared, net, a, b, c, d, fobs)
+	if not rejoin_error.is_empty():
+		return rejoin_error
 	var empty := PackedVector2Array()
 	if (not join_reselect(network, net, c, a, fobs) or not join_reselect(network, net, b, c, fobs)
 			or not join_reselect(network, net, d, b, fobs)):
@@ -449,6 +454,12 @@ func join_dependency_matrix(bp, network, net: SupplyNet, b: Fob, c: Fob, d: Fob)
 			or not network.preview_upstream(c, d).is_empty() or not network.preview_upstream(c, b).is_empty()
 			or before != join_dependency_state(network, net, fobs)):
 		return "True transport cycle was allowed or changed the live routes"
+	var cycle_road: TownPlan.Road = network.current(b).roads[0]
+	var cycle_at: Vector2 = cycle_road.a.lerp(cycle_road.b, 0.5)
+	if (network.can_snap_join(c, b, 0)
+			or not network.preview_join(c, PackedVector2Array([cycle_at]), 0, b, cycle_at, 0, 0).is_empty()
+			or before != join_dependency_state(network, net, fobs)):
+		return "Road join was allowed to create a true transport cycle"
 
 	var local: Dictionary = network.current(b)
 	var waypoint := join_point_preview(network, b, local.roads.slice(0, local.editable_count), empty, 0)
@@ -882,14 +893,9 @@ func probe() -> String:
 
 	before = join_world(network, net, fobs)
 	var joined: Dictionary = network.current(f)
-	var reverse_road: TownPlan.Road = joined.roads[0]
-	var reverse_at: Vector2 = reverse_road.a.lerp(reverse_road.b, 0.5)
-	if (network.can_join(owner, f)
-			or not network.preview_join(owner, PackedVector2Array([reverse_at]), 0, f, reverse_at, 0).is_empty()):
-		return "Reverse road join was allowed to create a dependency cycle"
 	var branch_edit := join_point_preview(network, f, joined.roads.slice(0, joined.editable_count), joined.points, 0)
 	if before != join_world(network, net, fobs):
-		return "Cycle rejection or ordinary waypoint preview changed a live route"
+		return "Ordinary waypoint preview changed a live route"
 	if branch_edit.is_empty() or not network.apply(f, branch_edit):
 		return "Could not add an ordinary branch waypoint before the shared point"
 	var prefix := PackedVector2Array([branch_edit.points[0]])

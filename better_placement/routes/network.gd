@@ -133,12 +133,18 @@ func can_join(f: Fob, owner: Fob) -> bool:
 	return net != null and _constraints.can_join(net, f, owner, {}, {})
 
 
+func can_snap_join(f: Fob, owner: Fob, from_segment: int) -> bool:
+	var net: SupplyNet = _constraints.supply_for(f)
+	return net != null and (_constraints.can_join(net, f, owner, {}, {})
+		or _constraints.can_rehost_join(net, f, owner, from_segment))
+
+
 func preview_join(f: Fob, points: PackedVector2Array, index: int, owner: Fob,
-		at: Vector2, segment: int) -> Dictionary:
+		at: Vector2, segment: int, from_segment := -1) -> Dictionary:
 	if not is_instance_valid(owner) or index < 0 or index >= points.size() or segment < 0:
 		return {}
 	return _preview(f, {"kind": "join", "points": points.slice(0, index + 1),
-		"owner": owner.get_instance_id(), "at": at, "segment": segment})
+		"owner": owner.get_instance_id(), "at": at, "segment": segment, "from_segment": from_segment})
 
 
 func _preview(f: Fob, request: Dictionary) -> Dictionary:

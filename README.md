@@ -37,6 +37,7 @@ Select a completed friendly FOB to highlight its supply route.
 - Drag the route to add a waypoint, or drag a waypoint to move it. Release to confirm. Right-click while dragging to cancel.
 - Right-click a waypoint to remove it.
 - Drag onto another supply route to join it. Both FOBs can edit the shared blue section. Removing the junction separates the routes.
+- To join sooner, drag one branch onto the other before they meet. The old junction becomes a waypoint unless another route still joins there.
 - Choose **Reselect Supply Base**, then click a friendly base or the supply entrance at the map edge.
 
 ## Settings

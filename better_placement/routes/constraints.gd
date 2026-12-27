@@ -177,15 +177,35 @@ func request_join(net: SupplyNet, f: Fob, tx: Dictionary, edit: Dictionary,
 		request: Dictionary) -> bool:
 	var owner := fob_from_id(request.owner)
 	var at: Vector2 = request.at
-	if not at.is_finite() or not can_join(net, f, owner, {}, {}):
+	if not at.is_finite() or supply_for(owner) != net or owner == f:
 		return false
-	var site := _join_site(net, tx.state, owner.get_instance_id(), at, request.segment)
-	if site.is_empty() or site.owner == f.get_instance_id():
+	var allowed := can_join(net, f, owner, {}, {})
+	var from_segment: int = request.get("from_segment", -1)
+	var rehost := not allowed and can_rehost_join(net, f, owner, from_segment)
+	if not allowed and not rehost:
+		return false
+	var id := f.get_instance_id()
+	var site := _join_site(net, tx.state, request.owner, at, request.segment)
+	if site.is_empty() or site.owner == id:
+		return false
+	var owner_edit: Dictionary = tx.state.get(request.owner, {})
+	var group: int = edit.join if edit.join != 0 else owner_edit.get("join", 0)
+	var host: Dictionary = owner_edit if edit.join != 0 else edit
+	if (group != 0 and (edit.join == group or rehost) and host.get("anchors", {}).has(group)
+			and site.owner == request.owner and _before_join(net, id, edit, group, from_segment)):
+		var x_slot: int = owner_edit.markers.find(group)
+		if x_slot >= 0:
+			if site.group == group or site.at.distance_to(owner_edit.points[x_slot]) <= _join_epsilon:
+				return false
+			var before_x: bool = site.slot < x_slot if site.existing else site.slot <= x_slot
+			if before_x:
+				return _request_second_join(net, f, owner, tx, edit, site, request.points, group, rehost)
+	if not allowed:
 		return false
 	var points: PackedVector2Array = request.points.duplicate()
 	points[-1] = site.at
-	var group: int = site.group
-	leave(tx, f.get_instance_id(), group)
+	group = site.group
+	leave(tx, id, group)
 	var markers = match_markers(edit, points)
 	if markers == null or not keeps_join(edit, markers):
 		return false
@@ -197,31 +217,125 @@ func request_join(net: SupplyNet, f: Fob, tx: Dictionary, edit: Dictionary,
 		if site.is_empty() or site.group != 0:
 			return false
 		points[-1] = site.at
-		group = tx.next_group
-		tx.next_group += 1
-		var dirty: Dictionary = tx.dirty
-		var preserve: bool = not dirty.has(site.owner)
-		var host := draft(tx, site.owner)
-		var host_points: PackedVector2Array = host.points.duplicate()
-		var host_markers: PackedInt32Array = host.markers.duplicate()
-		var anchors: Dictionary = host.anchors.duplicate()
-		anchors[group] = site.existing
-		if site.existing:
-			host_markers[site.slot] = group
-		else:
-			host_points.insert(site.slot, site.at)
-			host_markers.insert(site.slot, group)
-		host.points = host_points
-		host.markers = host_markers
-		host.anchors = anchors
-		if preserve:
-			tx.pins[site.owner] = site
+		group = _add_join_anchor(tx, site, not tx.dirty.has(site.owner))
+	_set_join(edit, points, markers, group)
+	return true
+
+
+func _set_join(edit: Dictionary, points: PackedVector2Array, markers: PackedInt32Array, group: int) -> void:
 	markers[-1] = group
 	edit.points = points
 	edit.markers = markers
 	edit.join = group
 	edit.manual = true
-	return true
+
+
+func _add_join_anchor(tx: Dictionary, site: Dictionary, pin: bool) -> int:
+	var group: int = tx.next_group
+	tx.next_group += 1
+	var host := draft(tx, site.owner)
+	var points: PackedVector2Array = host.points.duplicate()
+	var markers: PackedInt32Array = host.markers.duplicate()
+	var anchors: Dictionary = host.anchors.duplicate()
+	anchors[group] = site.existing
+	if site.existing:
+		markers[site.slot] = group
+	else:
+		points.insert(site.slot, site.at)
+		markers.insert(site.slot, group)
+	host.points = points
+	host.markers = markers
+	host.anchors = anchors
+	if pin:
+		tx.pins[site.owner] = site
+	return group
+
+
+func can_rehost_join(net: SupplyNet, f: Fob, owner: Fob, from_segment: int) -> bool:
+	if from_segment < 0 or owner == f or supply_for(owner) != net:
+		return false
+	var id := f.get_instance_id()
+	var link: Dictionary = _solver.link_at(net, id, {})
+	var owner_link: Dictionary = _solver.link_at(net, owner.get_instance_id(), {})
+	var edit := edit_for(f, link)
+	var branch := edit_for(owner, owner_link)
+	var group: int = branch.get("join", 0)
+	return (group != 0 and edit.get("join", 0) == 0 and edit.get("anchors", {}).has(group)
+		and not link.has("spur") and link.get("to") == owner_link.get("to")
+		and _before_join(net, id, edit, group, from_segment))
+
+
+func _before_join(net: SupplyNet, id: int, edit: Dictionary, group: int, segment: int) -> bool:
+	if segment < 0:
+		return false
+	var slot: int = edit.markers.find(group)
+	if slot < 0:
+		return false
+	var link: Dictionary = _solver.link_at(net, id, {})
+	var roads: Array = link.get("roads", [])
+	var count: int = _solver.editable_count(link, roads, edit)
+	var ends: PackedInt32Array = _solver.waypoint_ends(roads, edit.points, count)
+	return slot < ends.size() and segment <= ends[slot]
+
+
+func _request_second_join(net: SupplyNet, f: Fob, owner: Fob, tx: Dictionary, edit: Dictionary,
+		site: Dictionary, requested_points: PackedVector2Array, group: int, rehost: bool) -> bool:
+	var host := draft(tx, site.owner)
+	if rehost:
+		_rehost_join(tx, edit, host, group)
+		tx.ends[site.owner] = {"to": _solver.link_at(net, site.owner, {}).get("to")}
+	else:
+		var anchors: Dictionary = host.anchors.duplicate()
+		anchors[group] = true
+		host.anchors = anchors
+		leave(tx, f.get_instance_id())
+	var points := requested_points.duplicate()
+	points[-1] = site.at
+	var markers = match_markers(edit, points)
+	if markers == null or markers[-1] != 0:
+		return false
+	var join_group: int = site.group
+	if join_group == 0:
+		join_group = _add_join_anchor(tx, site, not rehost)
+	elif not rehost:
+		tx.pins[site.owner] = site
+	_set_join(edit, points, markers, join_group)
+	return can_join(net, f, owner, {}, state_owners(tx.state))
+
+
+func _rehost_join(tx: Dictionary, old_host: Dictionary, new_host: Dictionary, group: int) -> void:
+	# The new host already ends its independent leg at X. Give it the old host's
+	# points and anchor groups beyond X before the new split is planned at Y.
+	var keep_group := false
+	for member: Dictionary in tx.state.values():
+		if not is_same(member, new_host) and member.join == group:
+			keep_group = true
+			break
+	var old_slot: int = old_host.markers.find(group)
+	var old_points: PackedVector2Array = old_host.points
+	var old_markers: PackedInt32Array = old_host.markers
+	var tail_markers := old_markers.slice(old_slot + 1)
+	var new_points: PackedVector2Array = new_host.points.duplicate()
+	var new_markers: PackedInt32Array = new_host.markers.duplicate()
+	new_markers[-1] = group if keep_group else 0
+	new_points.append_array(old_points.slice(old_slot + 1))
+	new_markers.append_array(tail_markers)
+	var old_anchors: Dictionary = old_host.anchors.duplicate()
+	var new_anchors: Dictionary = new_host.anchors.duplicate()
+	for marker in tail_markers:
+		if old_anchors.has(marker):
+			new_anchors[marker] = old_anchors[marker]
+			old_anchors.erase(marker)
+	old_anchors.erase(group)
+	if keep_group:
+		new_anchors[group] = true
+	old_host.points = old_points.slice(0, old_slot)
+	old_host.markers = old_markers.slice(0, old_slot)
+	old_host.anchors = old_anchors
+	new_host.points = new_points
+	new_host.markers = new_markers
+	new_host.anchors = new_anchors
+	new_host.join = 0
 
 
 func _join_site(net: SupplyNet, state: Dictionary, id: int, at: Vector2, segment: int) -> Dictionary:

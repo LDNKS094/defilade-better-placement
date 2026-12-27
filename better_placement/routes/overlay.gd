@@ -383,7 +383,7 @@ func _draw_point(cam: Camera3D, near_plane: Plane, world: Vector3, ink: Color, s
 		draw_arc(screen, 8.0, 0.0, TAU, 24, ink, 2.0, true)
 		draw_circle(screen, 2.4, ink, true, -1.0, true)
 		return
-	var outline := _diamond(screen, 5.5)
+	var outline := _diamond(screen, 7.5)
 	for i in range(4):
 		var a := outline[i]
 		var b := outline[i + 1]

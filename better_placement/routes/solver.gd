@@ -317,8 +317,19 @@ func _spur_split(roads: Array, join: Vector2) -> int:
 
 func _leg(net: SupplyNet, view, start: Vector2, finish: Vector2, obstacles: Array) -> Array:
 	var roads: Array = []
+	var goals: PackedVector2Array = view.route(start, finish, obstacles)
+	var last := goals.size() - 1
+	if last < 0 or goals[last].distance_to(finish) > JOIN_EPSILON:
+		return roads
+	# Trim only the ends, measuring from the fixed leg endpoints.
+	var first := 0
+	while first < last and goals[first].distance_to(start) <= JOIN_EPSILON:
+		first += 1
+	while last > first and goals[last - 1].distance_to(finish) <= JOIN_EPSILON:
+		last -= 1
 	var at := start
-	for goal: Vector2 in view.route(start, finish, obstacles):
+	for i in range(first, last + 1):
+		var goal := finish if i == last else goals[i]
 		if at.distance_to(goal) >= 2.0:
 			roads.append_array(net._bowed(at, goal, SupplyNet.ROAD_W, obstacles,
 					Callable(), view.is_flat(goal)))
