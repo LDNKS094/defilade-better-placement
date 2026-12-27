@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.4.0
 
+- Faster Outpost range previews and quicker updates after construction.
 - Updated facility placement for Defilade EA 0.1.277.
 - Fixed a shutdown issue with DefiladeSE 1.3.0.
 - Join supply routes and edit shared sections and junctions from either FOB.
