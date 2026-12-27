@@ -226,24 +226,45 @@ func _new_round(fresh: bool) -> void:
 
 func _clear_regions(regions: Array[Rect2]) -> bool:
 	var previous: PackedByteArray = _scheduler.previous_cells(_round_slot)
+	var keep_previous := not previous.is_empty()
+	var clipped: Array[Rect2i] = []
+	var area := 0
 	var visible := false
 	for rect in regions:
 		var lo := Vector2i(((rect.position - _origin) / CELL_M).floor()).max(Vector2i.ZERO)
 		var hi := Vector2i(((rect.end - _origin) / CELL_M).ceil()).min(Vector2i(_n, _n))
 		if lo.x >= hi.x or lo.y >= hi.y:
 			continue
+		var cells := Rect2i(lo, hi - lo)
+		clipped.append(cells)
+		area += cells.get_area()
 		if not visible:
 			for box: Rect2i in _cells:
-				if box.intersects(Rect2i(lo, hi - lo)):
+				if box.intersects(cells):
 					visible = true
 					break
-		for j in range(lo.y, hi.y):
-			for i in range(lo.x, hi.x):
-				var k := j * _n + i
-				if not previous.is_empty() and _asked[k]:
-					previous[k] = _asked[k]
-				if _trench_update != null and _asked[k]:
-					_trench_update.cells[k] = _asked[k]
+
+	# Count visited cells, including overlaps, against the cost of copying the full grid.
+	if (not keep_previous and _trench_update == null and _asked.size() == _n * _n
+			and area >= maxi(4096, _asked.size() >> 5)):
+		var image := Image.create_from_data(_n, _n, false, Image.FORMAT_R8, _asked)
+		for cells in clipped:
+			image.fill_rect(cells, Color.BLACK)
+		_asked = image.get_data()
+		return visible
+
+	for cells in clipped:
+		var last := cells.end
+		for y in range(cells.position.y, last.y):
+			var first := y * _n + cells.position.x
+			for k in range(first, first + cells.size.x):
+				var old := _asked[k]
+				if old == 0:
+					continue
+				if keep_previous:
+					previous[k] = old
+				if _trench_update != null:
+					_trench_update.cells[k] = old
 				_asked[k] = 0
 	return visible
 

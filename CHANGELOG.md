@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Reduced placement preview spikes after construction.
+- Sped up Outpost previews near trenches and fixed false positives near buildings.
+
 ## v0.4.0
 
 - Faster Outpost range previews and quicker updates after construction.

@@ -4,6 +4,7 @@ extends RefCounted
 const Tool = CommandLayer.Tool
 const BASE := [Tool.FACTORY, Tool.BARRACKS, Tool.MEDIC_TENT]
 const SEARCH_RADIUS := 0.06
+const OUTPOST_CLEARANCE := OutpostPlan.PIT_MAX + 2.4
 const FOLLOW := [Tool.OUTPOST, Tool.FOB, Tool.TANKPIT]
 const LARGE := [Tool.BUNKER_FORT, Tool.TANKPIT]
 const QUICK := [Tool.MINE, Tool.CWALL, Tool.HMG, Tool.WIRE, Tool.TANKTRAP, Tool.TRENCH, Tool.HESCO]
@@ -57,13 +58,47 @@ var _brush := -1
 var _nest_key: int
 var trench_shape_key: int
 var _strips := {}
+var _strip_source := 0
+var _strip_half := 0.0
+var _strip_count := 0
+var _strip_rebuild := -1
+
+
+func _sync_strip_source(runs: TrenchRuns) -> void:
+	var source := runs.get_instance_id() if runs != null else 0
+	var half: float = runs.half if runs != null else 0.0
+	if source != _strip_source or half != _strip_half:
+		_strips.clear()
+		_strip_source = source
+		_strip_half = half
+		_strip_count = 0
+		_strip_rebuild = -1
+
+
+func _reclaim_strips(runs: TrenchRuns, rebuild: int, reshaped: bool) -> void:
+	_sync_strip_source(runs)
+	if runs == null:
+		return
+	var count: int = runs._f.size()
+	if not reshaped and rebuild == _strip_rebuild and count == _strip_count:
+		return
+	_strip_rebuild = rebuild
+	_strip_count = count
+	for tile in _strips.keys():
+		if not runs._f.has(tile):
+			_strips.erase(tile)
 
 # A bilinear sample below the threshold needs at least one low node.
 # Include one cell around each band for interpolation across its edges.
 func run_strips(runs: TrenchRuns, tile: Vector2i) -> Array:
-	if _strips.has(tile):
-		return _strips[tile]
-	var field: PackedFloat32Array = runs._f[tile]
+	_sync_strip_source(runs)
+	var field: PackedFloat32Array = runs._f.get(tile, PackedFloat32Array())
+	if field.is_empty():
+		_strips.erase(tile)
+		return []
+	var cached: Array = _strips.get(tile, [])
+	if not cached.is_empty() and cached[0] == field:
+		return cached[1]
 	var bands := []
 	var start := Vector2(tile) * TrenchRuns.TILE - Vector2.ONE * runs.half
 	const N := TrenchRuns.NODES
@@ -85,7 +120,8 @@ func run_strips(runs: TrenchRuns, tile: Vector2i) -> Array:
 		if last >= 0:
 			var pos := start + Vector2(first, row) * RES
 			bands.append(Rect2(pos, Vector2(last - first, ROWS) * RES).grow(RES + 0.001))
-	_strips[tile] = bands
+	# Keep an independent snapshot in case native code edits a field in place.
+	_strips[tile] = [field.duplicate(), bands]
 	return bands
 
 func _capture_terrain(g) -> void:
@@ -129,10 +165,7 @@ func _capture_terrain(g) -> void:
 	trench_bounds.assign(_terrain.keys())
 	for rect in tr.holes:
 		_terrain[rect] = true
-	var shape := hash([_team, _terrain, _dug, g.supply.gates])
-	if shape != trench_shape_key:
-		_strips.clear()
-		trench_shape_key = shape
+	trench_shape_key = hash([_team, _terrain, _dug, g.supply.gates])
 	if g.arena.way != null:
 		for seg in g.arena.way.segs:
 			var bounds := Rect2(seg.a, seg.b - seg.a).abs().grow(seg.w * 0.5)
@@ -330,6 +363,7 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 			if is_instance_valid(existing):
 				pit_regions[existing.carve.grow(_reach + 2.0)] = true
 	var world := hash(context)
+	var previous_trench_shape := trench_shape_key
 	if world != _world:
 		_capture_terrain(g)
 		# Re-registering an identical road does not change clearance.
@@ -337,6 +371,7 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 		_geometry = hash([_terrain, geometry])
 		_fob_geometry = hash([_fob_terrain, geometry])
 		_world = world
+	_reclaim_strips(tr.runs, tr.rebuild_count, previous_trench_shape != trench_shape_key)
 	var obstacles := obstacle_key(g.arena)
 	if obstacles != _obstacles:
 		_capture_boxes(g.arena)
@@ -429,7 +464,7 @@ func key(tool: int) -> int:
 	var snap_margin := Outpost.RUIN_SNAP if outpost and not _ruins.is_empty() else 0.0
 	if outpost:
 		stamp = hash([stamp, _failed_search])
-		reach = OutpostPlan.PIT_MAX + 1.4 + snap_margin
+		reach = OUTPOST_CLEARANCE + snap_margin
 	elif tool == Tool.BUNKER_FORT:
 		reach = FobBunker.REACH + 0.4 + maxf(TrenchNet.CELL, SupplyNet.ROAD_CLEAR)
 	elif tool == Tool.FOB:
@@ -563,7 +598,7 @@ func _affected(item: Array, tool: int) -> Rect2:
 	elif tool == Tool.FOB:
 		reach = maxf(Fob.foot_half(_main) + 1.0, Fob.door_off(_main) + SupplyNet.BASE_CLEAR)
 	elif tool == Tool.OUTPOST:
-		reach = OutpostPlan.PIT_MAX + 2.4 + Outpost.RUIN_SNAP
+		reach = OUTPOST_CLEARANCE + Outpost.RUIN_SNAP
 	var area := rect.grow(reach)
 	if item[1] == Facility.Kind.FACTORY:
 		var at: Vector3 = item[2].origin

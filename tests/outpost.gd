@@ -277,6 +277,35 @@ func outpost_multiple_upstreams(c, b, bp, first: Fob) -> void:
 	outpost_failures.append("Switching manual upstreams did not change any common sampled cell")
 
 
+func outpost_clear_batch(b) -> String:
+	var n: int = b._n
+	var slot := Vector2i(-1, -1)
+	if n < 64 or b._trench_update != null or not b._scheduler.previous_cells(slot).is_empty():
+		return "Missing the Outpost batch-clear fixture"
+	var saved: PackedByteArray = b._asked
+	var saved_slot: Vector2i = b._round_slot
+	b._asked = PackedByteArray()
+	b._asked.resize(n * n)
+	for k in n * n:
+		b._asked[k] = k % 3
+	var expected: PackedByteArray = b._asked.duplicate()
+	var regions: Array[Rect2] = []
+	# Fractional edges, overlap and clipping on opposite sides of the grid.
+	for rect: Rect2 in [Rect2(-0.5, 0.25, n * 0.75, n * 0.75),
+			Rect2(n * 0.25 + 0.75, n * 0.25 + 0.5, n, n)]:
+		regions.append(Rect2(b._origin + rect.position * b.CELL_M, rect.size * b.CELL_M))
+		for y in range(floori(rect.position.y), mini(n, ceili(rect.end.y))):
+			for x in range(maxi(0, floori(rect.position.x)), mini(n, ceili(rect.end.x))):
+				expected[y * n + x] = 0
+
+	b._round_slot = slot
+	b._clear_regions(regions)
+	var matches: bool = b._asked == expected
+	b._asked = saved
+	b._round_slot = saved_slot
+	return "" if matches else "Outpost batch clear differs from the per-cell reference"
+
+
 func probe():
 	var c = g.command
 	var bp = c.get("_bf_placement")
@@ -289,6 +318,9 @@ func probe():
 	c._op_base = null
 	var b = c.build_mask
 	b.tick(0.31)
+	var clear_error := outpost_clear_batch(b)
+	if not clear_error.is_empty():
+		return clear_error
 	var near := fob.global_position + Vector3(0, 0, -60)
 	if not b._ranges.reachable(near):
 		return "Missing Outpost upstream"

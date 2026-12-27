@@ -11,6 +11,7 @@ const ROAD := 8
 const ROCK := 16
 const RUN := 32
 const KNOWN := 64
+const CHECK_DUG := 128
 const EPS := 0.001
 
 var _origin: Vector2
@@ -53,14 +54,14 @@ func _rectangle(rect: Rect2) -> void:
 			if rect.has_point(_origin + Vector2(x, y) * _step):
 				_flags[y * _width + x] |= BLOCK
 
-# Nonzero means a native Outpost ground check is still needed.
-func outpost_clearance(game: Node, origin: Vector2, step: float, size: Vector2i) -> PackedByteArray:
+# CHECK_DUG nominates native trench checks. Other bits keep the full ground check.
+func outpost_clearance(game: Node, origin: Vector2, step: float, size: Vector2i, cache) -> PackedByteArray:
 	_window(origin, step, size)
 	var arena: Arena = game.arena
 	var net: SupplyNet = game.supply
 	var tr: TrenchNet = game.trench
 	const REACH := OutpostPlan.PIT_MAX + 2.0
-	_obstacles(game, REACH, REACH, REACH, Tool.OUTPOST)
+	_obstacles(game, REACH, REACH, REACH, Tool.OUTPOST, cache)
 	for cell in nearby_cells(tr, tr.cells, _bounds.grow(REACH + TrenchNet.CELL)):
 		var at := tr.centre_of(cell)
 		_mark(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(REACH + TrenchNet.CELL), RUN)
@@ -74,7 +75,7 @@ func outpost_clearance(game: Node, origin: Vector2, step: float, size: Vector2i)
 
 	for house in arena.buildings:
 		if not house.fallen:
-			_mark(house.rect.grow(REACH), BLOCK)
+			_mark(house.rect.grow(cache.OUTPOST_CLEARANCE), BLOCK)
 	var facility_margin := REACH + Facility.exit_lane(Vector3.ZERO).end.length()
 	for facility: Facility in net.facilities:
 		if is_instance_valid(facility):
@@ -118,7 +119,7 @@ func outpost_clearance(game: Node, origin: Vector2, step: float, size: Vector2i)
 	return clearance
 
 
-func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, tool: int) -> void:
+func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, tool: int, cache = null) -> void:
 	var arena: Arena = game.arena
 	var grid := tool == Tool.MINE or tool == Tool.CWALL or tool == Tool.HMG
 	if tool != Tool.HMG:
@@ -141,11 +142,18 @@ func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, too
 		var base := Vector2.ONE * runs.half
 		var lo := Vector2i(((area.position + base) / TrenchRuns.TILE).floor())
 		var hi := Vector2i(((area.end + base) / TrenchRuns.TILE).floor())
+		var check_dug := (tool == Tool.OUTPOST and cache != null
+				and SupplyNet.trench_rule_on and SupplyNet.run_rule_on)
 		for y in range(lo.y, hi.y + 1):
 			for x in range(lo.x, hi.x + 1):
-				if runs._f.has(Vector2i(x, y)):
-					var tile := Rect2(Vector2(x, y) * TrenchRuns.TILE - base, Vector2.ONE * TrenchRuns.TILE)
-					_mark(tile.grow(run_pad), RUN)
+				var id := Vector2i(x, y)
+				if not runs._f.has(id):
+					continue
+				var tile := Rect2(Vector2(id) * TrenchRuns.TILE - base, Vector2.ONE * TrenchRuns.TILE)
+				_mark(tile.grow(run_pad), RUN)
+				if check_dug:
+					for band: Rect2 in cache.run_strips(runs, id):
+						_mark(band.grow(OutpostPlan.PIT_MAX), CHECK_DUG)
 
 func _boxes(arena: Arena, radius: float, tool: int, grid: bool) -> void:
 	var half := 0.85 if tool == Tool.HESCO else radius

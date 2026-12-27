@@ -1,6 +1,7 @@
 extends RefCounted
 
 const Tool = CommandLayer.Tool
+enum GroundResult { NATIVE, CLEAR, BLOCKED }
 var _batch
 var _large
 var _outpost_ring_at := Vector3.INF
@@ -94,9 +95,13 @@ func query(mask, at: Vector3) -> bool:
 				return outpost_clear(c, mask._ranges, at)
 			if not mask._ranges.reachable(at):
 				return false
-			if _open_ground(mask, p):
-				return (not CommandLayer.DEFEND_LINE.closed(c.game, at, c.team)
-						and OutpostLink.pick_why(c.game, at, c.team, null).is_empty())
+			match _open_ground(mask, p):
+				GroundResult.BLOCKED:
+					return false
+				GroundResult.CLEAR:
+					return (not CommandLayer.DEFEND_LINE.closed(c.game, at, c.team)
+							and OutpostLink.pick_why(c.game, at, c.team, null).is_empty())
+			return outpost_clear(c, mask._ranges, at, true)
 		return outpost_clear(c, mask._ranges, at)
 	if c.area_tool():
 		return c._area_error(at) in ["", "NOT ENOUGH SUPPLY"]
@@ -171,7 +176,7 @@ func reset_outpost(mask) -> void:
 			and g.campaign == null and g.trench_mode == null)
 
 # One window per sampler. Keep the native time-sliced walk and upstream check.
-func _open_ground(mask: BuildMask, p: Vector2) -> bool:
+func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 	var cell := Vector2i(((p - mask._origin) / BuildMask.CELL_M).floor())
 	if not _outpost_area.has_point(cell):
 		for box: Rect2i in mask._cells:
@@ -179,24 +184,33 @@ func _open_ground(mask: BuildMask, p: Vector2) -> bool:
 				if _batch == null:
 					_batch = mask.command._bf_placement._range_batch.new()
 				var origin := _point(mask, box.position.y * mask._n + box.position.x)
-				_outpost_flags = _batch.outpost_clearance(mask.game, origin, BuildMask.CELL_M, box.size)
+				_outpost_flags = _batch.outpost_clearance(mask.game, origin, BuildMask.CELL_M, box.size, mask._ranges)
 				_outpost_area = box
 				break
 		if not _outpost_area.has_point(cell):
-			return false
+			return GroundResult.NATIVE
 	var local := cell - _outpost_area.position
-	if _outpost_flags[local.y * _outpost_area.size.x + local.x] != 0:
-		return false
+	var flags := _outpost_flags[local.y * _outpost_area.size.x + local.x]
+	if flags & _batch.CHECK_DUG:
+		if mask.game.supply._on_trench(Rect2(p, Vector2.ZERO).grow(OutpostPlan.PIT_MAX)):
+			return GroundResult.BLOCKED
+		flags &= ~_batch.CHECK_DUG
+	if flags != 0:
+		return GroundResult.NATIVE
 	var water: WaterNet = mask.game.arena.water
-	return water == null or not water.has_water() or water.rect_dry(
-			Rect2(p, Vector2.ZERO).grow(OutpostPlan.PIT_MAX + 2.0), WaterNet.HULL_KEEP)
+	if water != null and water.has_water() and not water.rect_dry(
+			Rect2(p, Vector2.ZERO).grow(OutpostPlan.PIT_MAX + 2.0), WaterNet.HULL_KEEP):
+		return GroundResult.NATIVE
+	return GroundResult.CLEAR
 
-func outpost_clear(c: CommandLayer, cache, at: Vector3) -> bool:
+func outpost_clear(c: CommandLayer, cache, at: Vector3, reachable_checked := false) -> bool:
 	var ui = c.op_place()
 	var p: Vector3 = ui.snap(at)
 	# Keep native eligibility for ruins and explicit links outside the cached candidates.
 	if (cache.selected == 0 or cache.links.has(cache.selected)) and Outpost.ruin_at(c.game, at, c.team) == null:
-		if not cache.reachable(p) or OutpostLink.pit_blocked(c.game, p):
+		if not (reachable_checked and p == at) and not cache.reachable(p):
+			return false
+		if OutpostLink.pit_blocked(c.game, p):
 			return false
 		_outpost_ring_at = p
 	var clear: bool = ui.why(p) in ["", "NOT ENOUGH SUPPLY"]

@@ -7,6 +7,9 @@ func probe():
 	var snapshot_error := _line_snapshot(c)
 	if not snapshot_error.is_empty():
 		return snapshot_error
+	var strips_error := _trench_strips(c)
+	if not strips_error.is_empty():
+		return strips_error
 	c.build_mode = true
 	c.tool = Tool.MINE
 	b.tick(0.016)
@@ -94,4 +97,53 @@ func _line_snapshot(c: CommandLayer) -> String:
 	cache._capture_lines(lines)
 	if cache.key(slot.x) == cut or cache.changes(slot).size() != 1:
 		return "removed line lost its old invalidation bounds"
+	return ""
+
+func _trench_strips(c: CommandLayer) -> String:
+	var cache = c._bf_placement._range_cache.new()
+	var live: TrenchRuns = c.trench.runs
+	var runs := TrenchRuns.new()
+	runs.half = c.trench.half
+
+	# Prefer a native dug field; edits below affect only the independent copy.
+	var seed := PackedFloat32Array()
+	if live != null and not live._f.is_empty():
+		var field: PackedFloat32Array = live._f.values()[0]
+		seed = field.duplicate()
+	else:
+		seed.resize(TrenchRuns.NODES * TrenchRuns.NODES)
+		seed.fill(SupplyNet.RUN_STEP)
+	seed[0] = 0.0
+
+	var near := Vector2i(1, 1)
+	var far := Vector2i(8, 1)
+	runs._f[near] = seed
+	runs._f[far] = seed.duplicate()
+	cache._reclaim_strips(runs, 0, false)
+	var near_before: Array = cache.run_strips(runs, near)
+	var far_before: Array = cache.run_strips(runs, far)
+	if near_before.is_empty() or far_before.is_empty():
+		return "Missing trench bands in the isolated fixture"
+
+	var far_field: PackedFloat32Array = runs._f[far]
+	far_field.fill(SupplyNet.RUN_STEP)
+	if runs._f[far][0] < SupplyNet.RUN_STEP * 0.75:
+		return "Fixture did not write through to the shared native field array"
+	cache._reclaim_strips(runs, 1, true)
+	var far_after: Array = cache.run_strips(runs, far)
+	if not is_same(cache.run_strips(runs, near), near_before):
+		return "A distant trench change rebuilt unchanged local bands"
+	if not far_after.is_empty() or is_same(far_after, far_before):
+		return "An in-place field write reused the previously read bands"
+	if not is_same(cache.run_strips(runs, far), far_after):
+		return "An unchanged empty band list was rebuilt"
+	runs._f[near] = seed.duplicate()
+	if not is_same(cache.run_strips(runs, near), near_before):
+		return "Replacing a field with identical data rebuilt its bands"
+
+	runs._f.erase(far)
+	cache._reclaim_strips(runs, 1, false)
+	if cache._strips.has(far) or not is_same(cache.run_strips(runs, near), near_before):
+		return "Removing a trench partition did not reclaim only the missing bands"
+	print("PROBE trench strips retained, refreshed and reclaimed")
 	return ""
