@@ -21,9 +21,62 @@ func check_paint(worker) -> String:
 				return "Range paint mismatch at x=%d width=%d" % [left, width]
 	return ""
 
+# Inject packed results into the real worker mailbox and compare against a scalar import.
+func check_tile_import(bp) -> String:
+	var patterns: Array[PackedByteArray] = [
+		PackedByteArray([1]), PackedByteArray([2]), PackedByteArray([1, 2, 2]),
+		PackedByteArray([0]), PackedByteArray([3]), PackedByteArray([4]), PackedByteArray([1, 2, 0, 3, 4]),
+	]
+	for id: Vector2i in [Vector2i.ZERO, Vector2i.ONE]:
+		for pattern in patterns:
+			var atlas = bp._atlas.new()
+			var worker = bp._range_worker.new()
+			var side: int = atlas.SIDE + 13
+			atlas._side = side
+			atlas._worker = worker
+			atlas._codes = worker.get_script()
+			var box: Rect2i = atlas._bounds(id)
+			var answers := PackedByteArray()
+			answers.resize(side * side)
+			var expected := answers.duplicate()
+			var missing: Array[int] = []
+			var data := PackedByteArray()
+			for y in range(box.position.y, box.end.y):
+				for x in range(box.position.x, box.end.x):
+					var code := pattern[data.size() % pattern.size()]
+					var cell := y * side + x
+					if data.size() % 11 == 0:
+						# An existing foreground answer wins even if the worker disagrees.
+						answers[cell] = 1 if code == 2 else 2
+					expected[cell] = answers[cell] if answers[cell] != 0 else (code if code <= 2 else 0)
+					if expected[cell] == 0:
+						missing.append(cell)
+					data.append(code)
+
+			var label := "Tile import %s width=%d codes=%s" % [id, box.size.x, pattern]
+			atlas._pending[id] = true
+			worker._ready[id] = data
+			if not atlas._import_tile(id, answers) or answers != expected:
+				return label + " did not publish the expected answers"
+			if atlas._pending.has(id) or worker._ready.has(id):
+				return label + " left a consumed result pending"
+			if missing.is_empty():
+				if (atlas.levels.get(id) != atlas.STRIDES.size()
+						or atlas._remaining.has(id) or atlas._review_tiles.has(id)):
+					return label + " left a complete tile in review"
+			elif (atlas.levels.get(id) != 0 or atlas._remaining.get(id) != missing
+					or atlas._review_tiles.get(id) != (data if data.has(3) or data.has(4) else null)):
+				return label + " queued the wrong cells or review codes"
+	return ""
+
+
 func probe():
 	var c = g.command
-	var paint_error := check_paint(c._bf_placement._range_worker.new())
+	var bp = c._bf_placement
+	var import_error := check_tile_import(bp)
+	if not import_error.is_empty():
+		return import_error
+	var paint_error := check_paint(bp._range_worker.new())
 	if not paint_error.is_empty():
 		return paint_error
 	var scheduler = c.build_mask._scheduler

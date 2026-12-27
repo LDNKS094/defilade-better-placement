@@ -362,6 +362,21 @@ func _import_tile(id: Vector2i, answers: PackedByteArray, visible: BuildMask = n
 	_pending.erase(id)
 	var box := _bounds(id)
 	var index := 0
+	# Only completed background samples can bypass pixel updates and review bookkeeping.
+	if (visible == null and box.size.x % 8 == 0 and not data.has(_codes.REVIEW)
+			and not data.has(_codes.ROAD_ONLY) and not data.has(_codes.DOOR_ONLY)):
+		for y in range(box.position.y, box.end.y):
+			var start := y * _side + box.position.x
+			for offset in range(start, start + box.size.x, 8):
+				if answers.decode_u64(offset) == 0:
+					answers.encode_u64(offset, data.decode_u64(index))
+				else:
+					for i in 8:
+						if answers[offset + i] == 0:
+							answers[offset + i] = data[index + i]
+				index += 8
+		_complete(id)
+		return true
 	var missing: Array[int] = []
 	var clear: int = _codes.CLEAR
 	for y in range(box.position.y, box.end.y):
