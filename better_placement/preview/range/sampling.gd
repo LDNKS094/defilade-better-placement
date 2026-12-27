@@ -153,8 +153,8 @@ func _pit_clear(game: Node, _team: int, at: Vector3) -> bool:
 func outpost_clear(c: CommandLayer, cache, at: Vector3) -> bool:
 	var ui = c.op_place()
 	var p: Vector3 = ui.snap(at)
-	# Explicit links and ruins have their own native eligibility rules.
-	if ui.picked() == null and Outpost.ruin_at(c.game, at, c.team) == null:
+	# Keep native eligibility for ruins and explicit links outside the cached candidates.
+	if (cache.selected == 0 or cache.links.has(cache.selected)) and Outpost.ruin_at(c.game, at, c.team) == null:
 		if not cache.reachable(p) or OutpostLink.pit_blocked(c.game, p):
 			return false
 		_outpost_ring_at = p

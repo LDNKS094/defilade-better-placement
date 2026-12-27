@@ -390,12 +390,16 @@ func _collect_links(c: CommandLayer) -> void:
 			links[f.get_instance_id()] = Vector4(p.x, p.z, OutpostLink.nearest_m(f), OutpostLink.reach(f))
 
 func reachable(at: Vector3) -> bool:
+	if selected != 0:
+		return _within_link(at, links[selected])
 	for id in links:
-		var ring: Vector4 = links[id]
-		var d := Vector2(ring.x - at.x, ring.y - at.z).length()
-		if d >= ring.z and d <= ring.w:
+		if _within_link(at, links[id]):
 			return true
 	return false
+
+func _within_link(at: Vector3, ring: Vector4) -> bool:
+	var d := Vector2(ring.x - at.x, ring.y - at.z).length()
+	return d >= ring.z and d <= ring.w
 
 # Keep the tool in x. Negative team indices reserve one manual Outpost slot per team.
 func slot_for(tool: int, team: int) -> Vector2i:

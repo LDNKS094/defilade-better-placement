@@ -147,7 +147,8 @@ func outpost_construction(c, b):
 		outpost_case(b, "build%d" % (i + 1), outpost_refresh.bind(b))
 
 func outpost_ruin(c, b, fob: Fob):
-	var at := outpost_nearest
+	var sample := outpost_nearest
+	var at := sample
 	if at.is_finite():
 		var ui = c.op_place()
 		at = ui.snap(at)
@@ -157,12 +158,26 @@ func outpost_ruin(c, b, fob: Fob):
 			if Outpost.ruin_at(g, at, c.team) != null:
 				outpost_case(b, "ruin", outpost_refresh.bind(b))
 				outpost_box_edit(b, "ruin_far", Vector3(320, 0, 180))
+				c._op_base = fob
+				outpost_case(b, "manual_ruin", outpost_refresh.bind(b))
+				var witness := outpost_cell(b, sample)
+				if (b._ranges.selected != fob.get_instance_id() or not outpost_previous.has(witness)
+						or Outpost.ruin_at(g, sample, c.team) == null):
+					outpost_failures.append("Manual Outpost sweep did not cover the native ruin")
+				c._op_base = null
+				outpost_case(b, "auto_ruin", outpost_refresh.bind(b))
 				post.global_position += Vector3(4, 0, 0)
 				outpost_case(b, "ruin_move", outpost_refresh.bind(b))
 				post.outpost.ruin = false
 				outpost_case(b, "ruin_clear", outpost_refresh.bind(b))
 				return
 	outpost_failures.append("No native ruin at fixture point")
+
+func outpost_cell(b, at: Vector3) -> int:
+	var world := Vector2(at.x, at.z)
+	var cell := Vector2i(((world - b._origin) / b.CELL_M).floor())
+	return cell.y * b._n + cell.x
+
 
 func outpost_switch_upstream(c, b, fob: Fob) -> void:
 	var automatic := outpost_previous
@@ -181,9 +196,7 @@ func outpost_switch_upstream(c, b, fob: Fob) -> void:
 	if not at.is_finite():
 		outpost_failures.append("No allowed automatic cell for the manual obstacle case")
 		return
-	var world := Vector2(at.x, at.z)
-	var cell := Vector2i(((world - b._origin) / b.CELL_M).floor())
-	var witness: int = cell.y * b._n + cell.x
+	var witness := outpost_cell(b, at)
 	c._op_base = fob
 	outpost_case(b, "manual_reentry", outpost_refresh.bind(b))
 	if b._ranges.selected != fob.get_instance_id():
@@ -202,19 +215,50 @@ func outpost_switch_upstream(c, b, fob: Fob) -> void:
 		outpost_failures.append("Automatic window did not recover after removing the manual obstacle")
 
 
+func outpost_build_fob(c, bp, at: Vector3) -> Fob:
+	var fob := Fob.new()
+	bp._tool = Tool.FOB
+	g.supply.add_child(fob)
+	bp._on_added(fob, g.supply, Basis(Vector3.UP, PI / 4).z)
+	fob.setup(g, g.supply, c.team, at)
+	g.supply.fobs.append(fob)
+	fob.on_cell_built(Vector2i.ZERO)
+	bp._tool = -1
+	return fob
+
+
+func outpost_multiple_upstreams(c, b, bp, first: Fob) -> void:
+	# Use the same fixture setup for both bases, independent of FOB placement restrictions.
+	var second := outpost_build_fob(c, bp, first.global_position + Vector3(140, 0, 0))
+	b._cursor = Vector2(first.global_position.x + 70, first.global_position.z - 55)
+	b._move_region(b._sample_disc(b._disc()))
+
+	var first_answers := {}
+	var index := 0
+	for selected: Fob in [first, second]:
+		index += 1
+		c._op_base = selected
+		outpost_case(b, "manual_upstream_%d" % index, outpost_refresh.bind(b))
+		var ui = c.op_place()
+		if (b._ranges.selected != selected.get_instance_id() or not b._ranges.links.has(selected.get_instance_id())
+				or not outpost_nearest.is_finite() or ui.base_for(ui.snap(outpost_nearest)) != selected):
+			outpost_failures.append("Manual upstream %d did not supply an allowed cell" % index)
+		if index == 1:
+			first_answers = outpost_previous
+	c._op_base = null
+
+	for cell in first_answers:
+		if outpost_previous.has(cell) and first_answers[cell] != outpost_previous[cell]:
+			return
+	outpost_failures.append("Switching manual upstreams did not change any common sampled cell")
+
+
 func probe():
 	var c = g.command
 	var bp = c.get("_bf_placement")
 	if not is_instance_valid(bp):
 		return "Missing Better Placement command layer"
-	var fob := Fob.new()
-	bp._tool = Tool.FOB
-	g.supply.add_child(fob)
-	bp._on_added(fob, g.supply, Basis(Vector3.UP, PI / 4).z)
-	fob.setup(g, g.supply, c.team, Vector3(-80, 0, -25))
-	g.supply.fobs.append(fob)
-	fob.on_cell_built(Vector2i.ZERO)
-	bp._tool = -1
+	var fob := outpost_build_fob(c, bp, Vector3(-80, 0, -25))
 
 	c.build_mode = true
 	c.tool = Tool.OUTPOST
@@ -245,6 +289,7 @@ func probe():
 	outpost_switch_upstream(c, b, fob)
 	outpost_construction(c, b)
 	outpost_ruin(c, b, fob)
+	outpost_multiple_upstreams(c, b, bp, fob)
 	c.build_mode = false
 	b.tick(0.016)
 	return ", ".join(outpost_failures)
