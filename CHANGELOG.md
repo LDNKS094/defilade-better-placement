@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Reduced placement preview spikes after construction.
-- Sped up Outpost previews near trenches and fixed false positives near buildings.
+- Sped up Outpost previews near trenches and in towns and fixed false positives near buildings.
 
 ## v0.4.0
 

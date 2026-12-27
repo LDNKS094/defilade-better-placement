@@ -7,6 +7,7 @@ var _large
 var _outpost_ring_at := Vector3.INF
 var _outpost_auto := false
 var _outpost_area := Rect2i()
+var _outpost_missing := Rect2i()
 var _outpost_flags := PackedByteArray()
 var _crossing_frame := -1
 var _crossing_window
@@ -171,6 +172,7 @@ func _pit_clear(game: Node, _team: int, at: Vector3) -> bool:
 func reset_outpost(mask) -> void:
 	var g: Node = mask.game
 	_outpost_area = Rect2i()
+	_outpost_missing = Rect2i()
 	_outpost_auto = (mask._ranges.selected == 0 and mask._ranges._ruins.is_empty()
 			and g.supply.rts_conquest != null and g.survival == null
 			and g.campaign == null and g.trench_mode == null)
@@ -181,16 +183,22 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 	if not _outpost_area.has_point(cell):
 		for box: Rect2i in mask._cells:
 			if box.has_point(cell):
+				var area := box
+				if _outpost_missing.has_point(cell):
+					area = box.intersection(_outpost_missing)
 				if _batch == null:
 					_batch = mask.command._bf_placement._range_batch.new()
-				var origin := _point(mask, box.position.y * mask._n + box.position.x)
-				_outpost_flags = _batch.outpost_clearance(mask.game, origin, BuildMask.CELL_M, box.size, mask._ranges)
-				_outpost_area = box
+				var origin := _point(mask, area.position.y * mask._n + area.position.x)
+				_outpost_flags = _batch.outpost_clearance(mask.game, origin, BuildMask.CELL_M, area.size, mask._ranges)
+				_outpost_area = area
 				break
 		if not _outpost_area.has_point(cell):
 			return GroundResult.NATIVE
 	var local := cell - _outpost_area.position
 	var flags := _outpost_flags[local.y * _outpost_area.size.x + local.x]
+	if flags & _batch.OUTPOST_HOUSE:
+		var centre := _point(mask, cell.y * mask._n + cell.x)
+		return GroundResult.BLOCKED if p.distance_to(centre) < _batch.EPS * 0.5 else GroundResult.NATIVE
 	if flags & _batch.CHECK_DUG:
 		var r: float = mask._ranges.OUTPOST_FOOT_RADIUS
 		# Match the native footprint's fixed sampling origin.

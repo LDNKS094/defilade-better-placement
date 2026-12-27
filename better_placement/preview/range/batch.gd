@@ -11,6 +11,7 @@ const ROAD := 8
 const ROCK := 16
 const RUN := 32
 const KNOWN := 64
+const OUTPOST_HOUSE := KNOWN # Confirmed house overlap at the sampled Outpost cell centre.
 const CHECK_DUG := 128
 const EPS := 0.001
 
@@ -54,7 +55,7 @@ func _rectangle(rect: Rect2) -> void:
 			if rect.has_point(_origin + Vector2(x, y) * _step):
 				_flags[y * _width + x] |= BLOCK
 
-# CHECK_DUG nominates native trench checks. Other bits keep the full ground check.
+# CHECK_DUG nominates a trench check. OUTPOST_HOUSE confirms overlap at the cell centre.
 func outpost_clearance(game: Node, origin: Vector2, step: float, size: Vector2i, cache) -> PackedByteArray:
 	_window(origin, step, size)
 	var arena: Arena = game.arena
@@ -76,6 +77,8 @@ func outpost_clearance(game: Node, origin: Vector2, step: float, size: Vector2i,
 	for house in arena.buildings:
 		if not house.fallen:
 			_mark(house.rect.grow(cache.OUTPOST_CLEARANCE), BLOCK)
+			# Native foot intersects the house grown by 0.8 m. Leave room for _clip's EPS.
+			_mark(house.rect.grow(cache.OUTPOST_FOOT_RADIUS + 0.8 - 2 * EPS), OUTPOST_HOUSE)
 	var facility_margin := REACH + Facility.exit_lane(Vector3.ZERO).end.length()
 	for facility: Facility in net.facilities:
 		if is_instance_valid(facility):

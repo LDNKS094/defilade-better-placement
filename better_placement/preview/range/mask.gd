@@ -290,6 +290,12 @@ func _restore_pixels(boxes: Array) -> void:
 	var missing := false
 	var unknown := false
 	var spacing: bool = _tool == Tool.FOB and not _ranges.circles.is_empty()
+	var track_missing: bool = (_tool == Tool.OUTPOST and _sampling._outpost_auto
+			and _cells.size() == 1 and boxes.size() == 1)
+	var left := _n
+	var right := -1
+	var top := _n
+	var bottom := -1
 	for box: Rect2i in boxes:
 		for j in range(box.position.y, box.end.y):
 			for i in range(box.position.x, box.end.x):
@@ -301,11 +307,18 @@ func _restore_pixels(boxes: Array) -> void:
 				var answer := _asked[k]
 				if answer == 0:
 					missing = true
+					if track_missing:
+						left = mini(left, i)
+						right = maxi(right, i)
+						top = mini(top, j)
+						bottom = j
 					# Previous values share the world grid and only feed the display.
 					if not previous.is_empty():
 						answer = previous[k]
 					unknown = unknown or answer == 0
 				_px[k] = 255 if answer == 2 else 0
+	if _tool == Tool.OUTPOST:
+		_sampling._outpost_missing = Rect2i(left, top, right - left + 1, bottom - top + 1) if bottom >= top else Rect2i()
 	_dirty = true
 	_walking = missing
 	if _projects_cursor():
