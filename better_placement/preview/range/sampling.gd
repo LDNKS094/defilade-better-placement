@@ -199,6 +199,12 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 	if flags & _batch.OUTPOST_HOUSE:
 		var centre := _point(mask, cell.y * mask._n + cell.x)
 		return GroundResult.BLOCKED if p.distance_to(centre) < _batch.EPS * 0.5 else GroundResult.NATIVE
+	var at := Vector3(p.x, 0, p.y)
+	if flags & _batch.ROAD:
+		var margin: float = SupplyNet.ROAD_CLEAR + mask._ranges.OUTPOST_FOOT_RADIUS * 0.75
+		if not mask.game.supply.off_supply_road(at, margin):
+			return GroundResult.BLOCKED
+		flags &= ~_batch.ROAD
 	if flags & _batch.CHECK_DUG:
 		var r: float = mask._ranges.OUTPOST_FOOT_RADIUS
 		# Match the native footprint's fixed sampling origin.
@@ -207,7 +213,6 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 		flags &= ~_batch.CHECK_DUG
 	if flags & _batch.ROCK and Terraces.on and Terraces.cur != null:
 		var supply: SupplyNet = mask.game.supply
-		var at := Vector3(p.x, 0, p.y)
 		if supply.ground_y(at) > 0.1:
 			return GroundResult.BLOCKED
 		var rocks = _batch.rock_index(mask)

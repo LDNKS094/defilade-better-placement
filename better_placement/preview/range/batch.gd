@@ -139,10 +139,11 @@ func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, too
 			var at := Vector2(post.at.x, post.at.z)
 			_mark(Rect2(at, Vector2.ZERO).grow(CapturePost.FOOT_R + radius), POINT)
 	if arena.way != null and arena.way.live():
+		# Only supply roads can clear ROAD for Outpost. Map roads still need native review.
 		for seg in arena.way.segs:
 			var reach: float = seg.w * 0.5 + road_pad
 			if reach > 0.0:
-				_mark(Rect2(seg.a, seg.b - seg.a).abs().grow(reach), ROAD)
+				_mark(Rect2(seg.a, seg.b - seg.a).abs().grow(reach), BLOCK if tool == Tool.OUTPOST else ROAD)
 	if tool != Tool.HMG and Terraces.on and Terraces.cur != null:
 		_rocks(Terraces.cur, rock_pad)
 	var runs: TrenchRuns = game.trench.runs
