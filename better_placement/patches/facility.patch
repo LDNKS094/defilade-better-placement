@@ -15,8 +15,8 @@
 
 @id pad_fob
 @target Facility.shed_ground_error
-@match (f as Fob).traffic_rect().grow(1.0).intersects(foot)
-@replace (g.get_meta("bp_facility_turn").against(at,foot,f,(f as Fob).traffic_rect().grow(1.0)) if g.has_meta("bp_facility_turn") else $original)
+@match base_ground(f).grow(1.0).intersects(foot)
+@replace (g.get_meta("bp_facility_turn").against(at,foot,f,base_ground(f).grow(1.0)) if g.has_meta("bp_facility_turn") else $original)
 
 @id pad_trench
 @target Facility.shed_ground_error

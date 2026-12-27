@@ -130,7 +130,7 @@ func _facility(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 	if factory:
 		_start_factory(lane)
 	if Facility.shed_ground_on:
-		_r._trenches(g.trench, foot.grow(1.0))
+		_r._trenches(g.trench, foot.grow(1.0), mask._ranges)
 		if factory:
 			for k in _flags.size():
 				if _flags[k] != 0:
@@ -159,7 +159,7 @@ func _facility(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 		var at := base.global_position
 		if base.team == team and base.built and base.hp > 0 and host_area.has_point(Vector2(at.x, at.z)) and SupplyNet.counts_for(int(base.force), force_id):
 			hosts.append(base)
-		var rect := base.traffic_rect()
+		var rect := Facility.base_ground(base)
 		var dp := base.delivery_point()
 		if factory:
 			_factory_obstacle(base, rect, checks, h, Facility.shed_ground_on and base.hp > 0)
@@ -172,7 +172,7 @@ func _facility(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 				_r._block(rect.grow(1.0), foot)
 			_r._point(Vector2(dp.x, dp.z), clear)
 			if doors:
-				var blocked := rect.grow(2.0)
+				var blocked := base.traffic_rect().grow(2.0)
 				blocked.position.y -= h + 4.0
 				grid._rectangle(blocked)
 	if factory:

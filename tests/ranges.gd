@@ -481,6 +481,8 @@ func check_batch(c, b):
 	var tr = c.trench
 	var line = c.tool in [Tool.WIRE, Tool.HESCO, Tool.TANKTRAP]
 	var handler = tr.line_handler(c._line_job()) if line else null
+	if c.tool == Tool.TRENCH and c._bf_crossing_brush(c._brush_kind):
+		handler = OutpostLink.Ground.new(g, Rect2(Vector2.ONE * -tr.half, Vector2.ONE * (2.0 * tr.half)))
 	var mismatches = 0
 	if c.tool in b._ranges.LARGE:
 		g.arena.plan.batch_begin()
@@ -515,7 +517,12 @@ func reference_sample(c, b, tr, handler, p):
 			ok = (c._can_place(cell) and c._open_nest_ok(cell)) if site.is_empty() else site.ok
 		Tool.TRENCH:
 			var r := TrenchBrush.width_of(c._brush_kind) * 0.5 + 0.15
-			ok = maxf(absf(p.x), absf(p.y)) <= tr.half - TrenchBrush.EDGE and not tr.blocked_at(Vector3(p.x, 0, p.y), r)
+			var at := Vector3(p.x, 0, p.y)
+			if maxf(absf(p.x), absf(p.y)) > tr.half - TrenchBrush.EDGE:
+				return false
+			if handler != null and tr._on_way(at, r - TrenchNet.WAY_SHOULDER):
+				return not handler.shut(p, r) and g.arena.building_at(at) == null
+			ok = not tr.blocked_at(at, r)
 		Tool.WIRE:
 			ok = handler.check(PackedVector2Array([p]), c.team)[0] == 0
 		Tool.TANKTRAP:

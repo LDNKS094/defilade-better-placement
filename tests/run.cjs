@@ -4,6 +4,39 @@ const read = file => fs.readFileSync(file, 'utf8');
 const write = fs.writeFileSync;
 let work;
 
+const probes = new Map([
+  ['--save', 'save.gd'],
+  ['--save-factory', 'save.gd'],
+  ['--save-four-way', 'save.gd'],
+  ['--save-routes', 'save_routes.gd'],
+  ['--angles', 'angles.gd'],
+  ['--native-edge', 'native_edge.gd'],
+  ['--background', 'background.gd'],
+  ['--outpost', 'outpost.gd'],
+  ['--road-planks', 'road_planks.gd'],
+  ['--crossings', 'crossings.gd'],
+  ['--inflight', 'inflight.gd'],
+  ['--bridges', 'bridges.gd'],
+  ['--join', 'join.gd'],
+  ['--upstream', 'upstream.gd'],
+  ['--routes', 'routes.gd'],
+  ['--merge', 'merge.gd'],
+  ['--follow', 'follow.gd'],
+  ['--diagnostics', 'diagnostics.gd'],
+  ['--slopes', 'slopes.gd'],
+  ['--rocks', 'rocks.gd'],
+  ['--workers', 'workers.gd'],
+  ['--nest', 'nest.gd'],
+  ['--houses', 'houses.gd'],
+]);
+const modifiers = new Map([
+  ['--static', null],
+  ['--keep', null],
+  ['--no-fade', '--follow'],
+  ['--edits', '--follow'],
+  ['--vanilla', '--bridges'],
+]);
+
 function checkFiles(game) {
   const mod = path.resolve(__dirname, '../better_placement');
   const manifest = JSON.parse(read(path.join(mod, 'mod.json')));
@@ -22,6 +55,7 @@ function checkFiles(game) {
   check('patches/pit.patch');
   check('patches/nest.patch');
   check('patches/crossings.patch');
+  check('patches/supply_line.patch');
   for (const file of files) {
     const source = read(path.join(mod,file));
     for (const [, name] of source.matchAll(/"([\w/]+\.gd)"/g)) check(name);
@@ -33,37 +67,30 @@ function checkFiles(game) {
 }
 
 function main(args) {
+  const flags = new Set(args);
+  const selected = [...flags].filter(flag => probes.has(flag));
+  for (const flag of flags) {
+    if (!probes.has(flag) && !modifiers.has(flag)) throw Error('Unknown option: ' + flag);
+  }
+  if (selected.length > 1) throw Error('Choose one probe: ' + selected.join(', '));
+  const [selection] = selected;
+  for (const [flag, requiredProbe] of modifiers) {
+    if (requiredProbe && flags.has(flag) && selection !== requiredProbe)
+      throw Error(flag + ' requires the ' + requiredProbe + ' probe');
+  }
   const game = path.resolve(__dirname, '../../../..');
   checkFiles(game);
-  const keep = args.includes('--keep');
-  const factoryOnly = args.includes('--save-factory');
-  const fourWay = args.includes('--save-four-way');
-  const routeSave = args.includes('--save-routes');
-  const save = routeSave || factoryOnly || fourWay || args.includes('--save');
-  const probe = routeSave ? 'save_routes.gd' : save ? 'save.gd' : args.includes('--angles') ? 'angles.gd'
-    : args.includes('--native-edge') ? 'native_edge.gd'
-    : args.includes('--background') ? 'background.gd'
-    : args.includes('--outpost') ? 'outpost.gd'
-    : args.includes('--road-planks') ? 'road_planks.gd'
-    : args.includes('--crossings') ? 'crossings.gd'
-    : args.includes('--inflight') ? 'inflight.gd'
-    : args.includes('--bridges') ? 'bridges.gd'
-    : args.includes('--join') ? 'join.gd'
-    : args.includes('--upstream') ? 'upstream.gd'
-    : args.includes('--routes') ? 'routes.gd'
-    : args.includes('--merge') ? 'merge.gd'
-    : args.includes('--follow') ? 'follow.gd'
-    : args.includes('--diagnostics') ? 'diagnostics.gd'
-    : args.includes('--slopes') ? 'slopes.gd'
-    : args.includes('--rocks') ? 'rocks.gd'
-    : args.includes('--workers') ? 'workers.gd'
-    : args.includes('--nest') ? 'nest.gd'
-    : args.includes('--houses') ? 'houses.gd' : 'placement.gd';
+  if (flags.has('--static')) return;
+  const keep = flags.has('--keep');
+  const factoryOnly = selection === '--save-factory';
+  const fourWay = selection === '--save-four-way';
+  const routeSave = selection === '--save-routes';
+  const probe = probes.get(selection) ?? 'placement.gd';
+  const save = routeSave || probe === 'save.gd';
   const bridges = probe === 'bridges.gd';
   const inflight = probe === 'inflight.gd';
-  const edits = args.includes('--edits');
-  if (edits && probe !== 'follow.gd') throw Error('--edits requires the --follow probe');
-  if (args.includes('--static')) return;
+  const edits = flags.has('--edits');
+  const vanilla = flags.has('--vanilla');
   const body = read(path.join(__dirname, probe))
     .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
@@ -84,7 +111,7 @@ function main(args) {
     recursive: true, dereference: true, filter: f => !f.endsWith('.log')
   });
   copy(path.join(game, 'mods/DefiladeSE'), 'mods/DefiladeSE');
-  copy(path.join(__dirname,'../better_placement'), 'mods/better_placement');
+  if (!vanilla) copy(path.join(__dirname,'../better_placement'), 'mods/better_placement');
   if (probe === 'follow.gd') {
     const command = local('mods/better_placement/placement/command.gd');
     fs.appendFileSync(command, [
@@ -110,7 +137,7 @@ function main(args) {
   for (const phase of save ? ['save', 'restore'] : ['test']) {
     write(path.join(profile,'defiladese_config.json'),JSON.stringify({mod_settings:{better_placement:{
       free_rotation: factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
-      building_ghost:phase !== 'restore', placement_range:true, range_fade:!args.includes('--native-edge') && (probe !== 'follow.gd' || !args.includes('--no-fade'))
+      building_ghost:phase !== 'restore', placement_range:true, range_fade:selection !== '--native-edge' && (probe !== 'follow.gd' || !flags.has('--no-fade'))
     }}}));
     const log = local(phase + '.log');
     const run = cp.spawnSync(local('Defilade.exe'), [
@@ -119,7 +146,8 @@ function main(args) {
       '--quit-after', inflight || bridges ? '11000' : '4600', '--log-file', log,
       ...(inflight || bridges ? ['--mapseed=173547560'] : [])
     ], {cwd: work, windowsHide: true, timeout: 235000, stdio: 'ignore',
-      env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700'}});
+      env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700',
+        BP_BRIDGES_VANILLA: vanilla ? '1' : '0'}});
     if (run.error) throw run.error;
     if (!fs.existsSync(log)) throw Error('No engine log, exit=' + run.status);
     const rows = read(log).split(/\r?\n/);

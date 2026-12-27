@@ -29,9 +29,9 @@ other.footprint_rect().intersects(lane)
 @id base
 @target Facility.lane_error
 @match
-(f as Fob).traffic_rect().intersects(lane)
+base_ground(f).intersects(lane)
 @replace
-(g.get_meta("bp_facility_turn").against(at,lane,f,(f as Fob).traffic_rect()) if g.has_meta("bp_facility_turn") else $original)
+(g.get_meta("bp_facility_turn").against(at,lane,f,base_ground(f)) if g.has_meta("bp_facility_turn") else $original)
 
 @id building
 @target Facility.lane_error
