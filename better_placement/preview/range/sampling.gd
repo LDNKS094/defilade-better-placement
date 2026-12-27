@@ -205,6 +205,16 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 		if mask.game.supply._on_trench(Rect2(p.x - r, p.y - r, r * 2, r * 2)):
 			return GroundResult.BLOCKED
 		flags &= ~_batch.CHECK_DUG
+	if flags & _batch.ROCK and Terraces.on and Terraces.cur != null:
+		var supply: SupplyNet = mask.game.supply
+		var at := Vector3(p.x, 0, p.y)
+		if supply.ground_y(at) > 0.1:
+			return GroundResult.BLOCKED
+		var rocks = _batch.rock_index(mask)
+		for pt: Vector2 in supply._ring_points(at, OutpostPlan.PIT_MAX - 0.6):
+			if rocks.near(pt, Terraces.FOOT + 0.6):
+				return GroundResult.BLOCKED
+		flags &= ~_batch.ROCK
 	if flags != 0:
 		return GroundResult.NATIVE
 	var water: WaterNet = mask.game.arena.water
@@ -213,22 +223,24 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 		return GroundResult.NATIVE
 	return GroundResult.CLEAR
 
-func outpost_clear(c: CommandLayer, cache, at: Vector3, reachable_checked := false) -> bool:
+func outpost_clear(c: CommandLayer, cache, at: Vector3, ground_screened := false) -> bool:
 	var ui = c.op_place()
 	var p: Vector3 = ui.snap(at)
 	# Keep native eligibility for ruins and explicit links outside the cached candidates.
 	if (cache.selected == 0 or cache.links.has(cache.selected)) and Outpost.ruin_at(c.game, at, c.team) == null:
-		if not (reachable_checked and p == at) and not cache.reachable(p):
+		if not (ground_screened and p == at) and not cache.reachable(p):
 			return false
 		if OutpostLink.pit_blocked(c.game, p):
 			return false
-		_outpost_ring_at = p
+		# Only the automatic ground pass has already screened the rock ring.
+		if ground_screened or not (Terraces.on and Terraces.cur != null):
+			_outpost_ring_at = p
 	var clear: bool = ui.why(p) in ["", "NOT ENOUGH SUPPLY"]
 	_outpost_ring_at = Vector3.INF
 	return clear
 
 func outpost_needs_ring(game: Node, at: Vector3) -> bool:
-	if at != _outpost_ring_at or (Terraces.on and Terraces.cur != null):
+	if at != _outpost_ring_at:
 		return true
 	var trench: TrenchNet = game.trench
 	const REACH := OutpostPlan.PIT_MAX + 0.01

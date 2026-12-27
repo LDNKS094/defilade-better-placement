@@ -25,6 +25,12 @@ var _stamp := -1
 var _line_rocks
 var _axis := PackedInt32Array()
 
+func rock_index(mask: BuildMask):
+	if _line_rocks == null and Terraces.on and Terraces.cur != null:
+		# Share candidates across query radii. Each test keeps its own radius.
+		_line_rocks = mask.command._bf_placement._range_terrain.RockIndex.new(Terraces.cur, Terraces.FOOT + BuildMask.CELL_M)
+	return _line_rocks
+
 func _window(start: Vector2, step: float, size: Vector2i) -> void:
 	_origin = start
 	_step = step
@@ -62,7 +68,8 @@ func outpost_clearance(game: Node, origin: Vector2, step: float, size: Vector2i,
 	var net: SupplyNet = game.supply
 	var tr: TrenchNet = game.trench
 	const REACH := OutpostPlan.PIT_MAX + 2.0
-	_obstacles(game, REACH, REACH, REACH, Tool.OUTPOST, cache)
+	var rock_pad := maxf(REACH, OutpostPlan.PIT_MAX + Terraces.FOOT)
+	_obstacles(game, REACH, REACH, rock_pad, Tool.OUTPOST, cache)
 	for cell in nearby_cells(tr, tr.cells, _bounds.grow(REACH + TrenchNet.CELL)):
 		var at := tr.centre_of(cell)
 		_mark(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(REACH + TrenchNet.CELL), RUN)
@@ -375,9 +382,7 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 		_ground(tr, radius, mask._tool)
 		_line_ground(tr, channel, mask._ranges)
 		_lines(tr, handler, mask._tool, mask._ranges._lines)
-	if _line_rocks == null and Terraces.on and Terraces.cur != null:
-		# Share candidates across line widths. Exact tests keep the tool radius.
-		_line_rocks = mask.command._bf_placement._range_terrain.RockIndex.new(Terraces.cur, Terraces.FOOT + BuildMask.CELL_M)
+	var rocks = rock_index(mask)
 	var road_pad := radius - TrenchNet.WAY_SHOULDER
 	var water: WaterNet = mask.game.arena.water if hesco else null
 	for k in pending:
@@ -394,7 +399,7 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 			if ok and flags & ROAD and tr._on_way(w, road_pad):
 				ok = crossing and not crossing_window.shut(tr.game, p, radius)
 			if ok and flags & ROCK:
-				ok = not _line_rocks.near(p, radius + Terraces.FOOT)
+				ok = not rocks.near(p, radius + Terraces.FOOT)
 			if ok and stamp:
 				var dist: float = tr.runs.sdf(p.x, p.y)
 				ok = dist >= stamp_r + TrenchBrush.EARTH or dist < stamp_r - 0.4

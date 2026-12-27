@@ -13,6 +13,7 @@ const probes = new Map([
   ['--native-edge', 'native_edge.gd'],
   ['--background', 'background.gd'],
   ['--outpost', 'outpost.gd'],
+  ['--outpost-rocks', 'outpost.gd'],
   ['--road-planks', 'road_planks.gd'],
   ['--crossings', 'crossings.gd'],
   ['--inflight', 'inflight.gd'],
@@ -91,13 +92,15 @@ function main(args) {
   const inflight = probe === 'inflight.gd';
   const edits = flags.has('--edits');
   const vanilla = flags.has('--vanilla');
+  const outpostRocks = selection === '--outpost-rocks';
   const body = read(path.join(__dirname, probe))
+    .replace('const OUTPOST_ROCKS := false', () => 'const OUTPOST_ROCKS := ' + outpostRocks)
     .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')))
     .replace('# Include join_rejoin.gd', () => read(path.join(__dirname, 'join_rejoin.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
   const fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
-    .replaceAll('SOVIET CITY', bridges ? 'DESERT RIVER' : ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
+    .replaceAll('SOVIET CITY', bridges ? 'DESERT RIVER' : outpostRocks || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
     throw Error('Close Defilade before starting the isolated match');
   const dev = fs.realpathSync(path.join(game, 'dev'));

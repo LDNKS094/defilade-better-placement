@@ -343,11 +343,57 @@ func outpost_dense_trenches(c, b, bp) -> void:
 		outpost_failures.append("Insufficient allowed cells or dug-trench coverage in the dense Outpost window")
 
 
+const OUTPOST_ROCKS := false
+
+func outpost_rocks(c, bp) -> String:
+	var b = c.build_mask
+	var hills: TerraceSet = Terraces.cur
+	if hills == null or hills.ramps.is_empty():
+		return "Missing desert ramp"
+	var dug := 0
+	for index in mini(hills.ramps.size(), 5):
+		var ramp: TerraceSet.Ramp = hills.ramps[index]
+		var centre: Vector2 = ramp.head + ramp.n_out * (ramp.run_perp + 4)
+		var base: Vector2 = centre + ramp.n_out * 82
+		outpost_build_fob(c, bp, Vector3(base.x, 0, base.y))
+		c.build_mode = true
+		c.tool = Tool.OUTPOST
+		c._op_base = null
+		b.tick(0.31)
+		b._cursor = centre
+		b._key = b._key_now()
+		b._new_round(false)
+		c.op_place()._why_frame = -1
+		outpost_case(b, "ramp%d" % index, func():
+			b._asked.fill(0)
+			b._move_region(b._sample_disc(b._disc())))
+		if not b._sampling._outpost_auto or not outpost_nearest.is_finite():
+			return "No automatic Outpost coverage at ramp %d" % index
+		if index != 0:
+			continue
+		var step: Vector2 = ramp.n_out.orthogonal() * 12
+		for i in range(-2, 2):
+			var start := centre + step * i
+			var line := PackedVector2Array([start, start + step])
+			var id: int = c.trench.plan_stroke(line, 0, Vector2.DOWN, c.team)
+			if not c.trench.strokes.has(id):
+				continue
+			c.trench.dig_stroke_now(id)
+			if c.trench.strokes[id].dug_count() > 0:
+				dug += 1
+				c.op_place()._why_frame = -1
+				outpost_case(b, "slope%d" % dug, outpost_refresh.bind(b))
+	if dug == 0:
+		return "No trench dug along desert ramp"
+	return ", ".join(outpost_failures)
+
 func probe():
 	var c = g.command
 	var bp = c.get("_bf_placement")
 	if not is_instance_valid(bp):
 		return "Missing Better Placement command layer"
+	if OUTPOST_ROCKS:
+		return outpost_rocks(c, bp)
 	var fob := outpost_build_fob(c, bp, Vector3(-80, 0, -25))
 
 	c.build_mode = true
