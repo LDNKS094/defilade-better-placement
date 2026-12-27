@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Updated facility placement for Defilade EA 0.1.277.
+- Fixed a shutdown issue with DefiladeSE 1.3.0.
 - Join supply routes and edit shared sections and junctions from either FOB.
 - Choose an upstream FOB or connect directly to the supply entrance.
 - Drag a completed FOB’s supply route to add or move waypoints. Preview delivery estimates while dragging. Right-click a waypoint to remove it.

@@ -421,7 +421,8 @@ func _sync_route_editor() -> void:
 		return
 	if _route_editor != null and not is_same(_route_editor.command, command):
 		_clear_route_editor()
-	if _route_editor != null or not is_instance_valid(supply):
+	if (_route_editor != null or not is_instance_valid(supply)
+			or not "_bf_route_network" in supply or supply.get("_bf_route_search") == null):
 		return
 	var marks: Control = command.get("_overlay")
 	if not is_instance_valid(marks):
@@ -435,8 +436,7 @@ func _sync_route_editor() -> void:
 				solver, _api.load_script("routes/constraints.gd"), _api.load_script("routes/records.gd"))
 		_route_network.grading = _api.load_script("routes/grading.gd").new()
 		_route_network.restore_records(supply)
-		if "_bf_route_network" in _route_supply:
-			_route_supply.set("_bf_route_network", _route_network)
+		supply.set("_bf_route_network", _route_network)
 	var overlay: Control = _api.load_script("routes/overlay.gd").new()
 	overlay.set("readout", _api.load_script("routes/readout.gd").new())
 	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE

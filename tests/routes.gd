@@ -456,10 +456,42 @@ func routes_clearance_cycles(network, f: Fob, points: PackedVector2Array, witnes
 	return ""
 
 
+func routes_editor_startup(bp) -> String:
+	var supply: SupplyNet = g.supply
+	var search = supply.get("_bf_route_search")
+	var original = bp._route_network
+	if original == null or bp._route_editor == null or search == null:
+		return "Need an active route editor to test supply changes"
+
+	var native := SupplyNet.new()
+	g.supply = native
+	bp._sync_route_editor()
+	var blocked_native: bool = bp._route_network == null and bp._route_editor == null
+
+	g.supply = supply
+	supply.set("_bf_route_search", null)
+	bp._sync_route_editor()
+	var blocked_no_search: bool = (bp._route_network == null and bp._route_editor == null
+		and supply.get("_bf_route_network") == null)
+	supply.set("_bf_route_search", search)
+	bp._sync_route_editor()
+	native.free()
+
+	if not blocked_native or not blocked_no_search:
+		return "Route network or editor started without the supply extension or search"
+	if (bp._route_network == null or bp._route_network == original or bp._route_editor == null
+			or supply.get("_bf_route_network") != bp._route_network):
+		return "Route editor did not start on the ready supply"
+	return ""
+
+
 func probe() -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null:
 		return "Better Placement is missing from the fixture"
+	var startup_problem := routes_editor_startup(bp)
+	if not startup_problem.is_empty():
+		return startup_problem
 	var network = bp._route_network
 	if network == null:
 		return "Missing active Better Placement route network"

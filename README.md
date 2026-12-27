@@ -7,6 +7,7 @@ Adds building rotation, translucent model previews and a placement range indicat
 ## Features
 
 - Draw trenches across roads. Crews lay planks as they dig.
+- Reroute supply lorries, share roads between FOBs, and preview delivery estimates before committing.
 - Drag to rotate buildings and point factory exits in the direction you want.
 - See the building model before you place it, instead of just a colored footprint.
 - Green highlights show where you can build nearby, taking the guesswork out of placement.
@@ -28,6 +29,15 @@ Adds building rotation, translucent model previews and a placement range indicat
 
 - Hold the left mouse button and drag to choose a direction. Release to place the building.
 - With **Free rotation** enabled, hold **Ctrl** while dragging to rotate freely.
+
+### Supply routes
+
+Select a completed friendly FOB to highlight its supply route.
+
+- Drag the route to add a waypoint, or drag a waypoint to move it. Release to confirm. Right-click while dragging to cancel.
+- Right-click a waypoint to remove it.
+- Drag onto another supply route to join it. Both FOBs can edit the shared blue section. Removing the junction separates the routes.
+- Choose **Reselect Supply Base**, then click a friendly base or the supply entrance at the map edge.
 
 ## Settings
 
