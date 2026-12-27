@@ -42,6 +42,8 @@ func state(net: SupplyNet, normalize: bool = true) -> Dictionary:
 
 
 func visible_edit(net: SupplyNet, record: Dictionary) -> Dictionary:
+	if record.is_empty():
+		return {}
 	var edit := record.duplicate()
 	var owner: int = edit.owner
 	if owner != 0:

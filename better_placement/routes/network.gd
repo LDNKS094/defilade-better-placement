@@ -45,11 +45,10 @@ func point_state(f: Fob) -> Dictionary:
 	var roads: Array = link.get("roads", [])
 	if roads.is_empty():
 		return {}
-	var edit: Dictionary = _constraints.edit_for(f, link)
+	var edit: Dictionary = _constraints.visible_edit(net, _constraints.edit_for(f, link))
 	var count := maxi(0, _solver.editable_count(link, roads, edit))
 	if edit.is_empty():
 		return _point_result({}, count, 0)
-	edit = _constraints.visible_edit(net, edit)
 	return _point_result(edit, count, edit.owner)
 
 
@@ -330,22 +329,23 @@ func _build_route(net: SupplyNet, tx: Dictionary, id: int, seen: Dictionary,
 			return false
 	if tx.dirty.has(id):
 		var target := {}
+		var installed: Dictionary = _constraints.visible_edit(net, _constraints.edit_for(f, link))
+		var detached: bool = _solver.detached_spur(link, installed)
 		if owner != 0:
 			target = _constraints.join_target(net, f, owner, edit.join, edit.points[-1], tx)
 			if target.is_empty():
 				_solver.fail_route(f, _solver.xz(f.delivery_point()), edit.points[-1], "shared anchor or host path unavailable")
 				return false
-		elif not ending.is_empty():
+		elif not ending.is_empty() or detached:
 			var at: Vector3 = _constraints.gate_at(net, f) if upstream == null else upstream.delivery_point()
 			if not at.is_finite():
 				return false
 			target = {"at": at, "to": upstream}
-		var installed: Dictionary = _constraints.edit_for(f, link)
 		var route := {}
 		var keep_first: bool = losing_fob and not tx.loss_edits.has(id)
 		if keep_first:
 			route = _solver.retain_branch(net, f, link, installed, target, tx.links)
-		if tx.pins.has(id):
+		if tx.pins.has(id) and not detached:
 			route = _solver.pin_route(net, f, link, installed, target, tx.links, tx.pins[id])
 		if route.is_empty():
 			route = _solver.prepare(net, f, link, installed, edit.points, target, tx.links)

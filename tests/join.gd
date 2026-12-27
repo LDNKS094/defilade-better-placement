@@ -536,10 +536,81 @@ func join_dependency_matrix(bp, network, net: SupplyNet, b: Fob, c: Fob, d: Fob)
 	return ""
 
 
-func join_native_host_replan(network, net: SupplyNet, branch: Fob, host: Fob,
+func join_edit_replanned_tail(network, shared, net: SupplyNet, branch: Fob, host: Fob,
+		old_count: int, prefix: PackedVector2Array) -> String:
+	var id := branch.get_instance_id()
+	var link: Dictionary = net.links[id]
+	var installed_roads: Array = link.roads
+	var route: Dictionary = shared.current(branch)
+	var tail: Array = route.roads.slice(old_count)
+	if (prefix.is_empty() or tail.is_empty() or not link.has("spur") or route.local_count != route.roads.size()
+			or route.shared_from != route.roads.size() or route.points != prefix):
+		return "Native host replan kept the old tail locked or lost the branch's independent point"
+
+	var restored = network.get_script().new(network._solver,
+			network._constraints.get_script(), network._records.get_script())
+	var native: Dictionary = restored.current(branch)
+	var native_preview: Dictionary = restored.preview(branch, prefix)
+	if (restored.is_manual(branch) or native.editable_count != old_count or native_preview.is_empty()
+			or join_road_shape(native_preview.roads.slice(native_preview.editable_count)) != join_road_shape(tail)):
+		return "An unmarked native spur did not keep its automatic tail"
+
+	var fobs: Array[Fob] = [branch, host]
+	var before := join_dependency_state(network, net, fobs)
+	var meta: Dictionary = branch.get_meta(&"bp_route_edit", {})
+	restored.restore_records(net)
+	if join_snapshot(restored, net, branch) != join_snapshot(network, net, branch):
+		return "The detached tail was not editable after restoring its saved record"
+
+	var candidate := {}
+	var at := Vector2.INF
+	for road: TownPlan.Road in tail:
+		if road.a.distance_to(road.b) < 2.0:
+			continue
+		at = road.a.lerp(road.b, 0.5)
+		candidate = shared.preview_insert(branch, route, prefix.size(), at)
+		if not candidate.is_empty():
+			break
+	if candidate.is_empty():
+		return "Could not insert an independent point on the old shared tail"
+	var points := prefix.duplicate()
+	points.append(at)
+	var upstream = link.get("to")
+	var finish: Vector3 = net.gates[branch.team] if upstream == null else upstream.delivery_point()
+	var restored_preview: Dictionary = restored.preview(branch, points)
+	if (candidate.points != points or candidate.editable_count != candidate.roads.size()
+			or candidate.roads.back().b.distance_to(Vector2(finish.x, finish.z)) > JOIN_TEST_EPSILON
+			or restored_preview.get("path") != candidate.path
+			or not network._solver.same_roads(restored_preview.get("roads", []), candidate.roads)):
+		return "Tail preview did not replan to the original supply source consistently after restore"
+	if (before != join_dependency_state(network, net, fobs) or not is_same(net.links[id].roads, installed_roads)
+			or branch.get_meta(&"bp_route_edit", {}) != meta):
+		return "Preview or record restore changed the installed transport or edit record"
+
+	var host_before := join_snapshot(network, net, host)
+	if (not shared.apply(branch, candidate) or not join_detached(network, net, branch, upstream, points)
+			or net.haul_path(branch) != candidate.path or join_snapshot(network, net, host) != host_before):
+		return "Tail edit did not replace the spur while preserving the branch points and host route"
+	var restored_after_commit = network.get_script().new(network._solver,
+			network._constraints.get_script(), network._records.get_script())
+	restored_after_commit.restore_records(net)
+	var restored_route: Dictionary = restored_after_commit.current(branch)
+	if (not join_detached(restored_after_commit, net, branch, upstream, points)
+			or restored_route.get("editable_count") != candidate.roads.size()
+			or restored_route.get("path") != candidate.path
+			or not network._solver.same_roads(restored_route.get("roads", []), candidate.roads)):
+		return "Restoring the committed record did not preserve the independent route"
+	return ""
+
+
+func join_native_host_replan(network, shared, net: SupplyNet, branch: Fob, host: Fob,
 		host_points: PackedVector2Array) -> String:
 	var host_id := host.get_instance_id()
 	var branch_id := branch.get_instance_id()
+	var joined_branch: Dictionary = network.current(branch)
+	var branch_points: PackedVector2Array = joined_branch.points
+	branch_points = branch_points.slice(0, branch_points.size() - 1)
+	var old_count: int = joined_branch.editable_count
 	var revision: int = network._revision
 	var replacement: Dictionary = net.links[host_id].duplicate()
 	var roads: Array = replacement.roads.duplicate()
@@ -560,7 +631,13 @@ func join_native_host_replan(network, net: SupplyNet, branch: Fob, host: Fob,
 	if (installed != expected or not is_same(installed.get("roads"), roads)
 			or join_road_shape(roads) != shape or not net.is_live(host) or not net.is_live(branch)):
 		return "Native host replanning rewrote the replacement link or broke a live route"
+	var tail_error := join_edit_replanned_tail(network, shared, net, branch, host, old_count, branch_points)
+	if not tail_error.is_empty():
+		return tail_error
 
+	# Clear the two independent points introduced by the tail-edit case.
+	if not network.apply(branch, network.preview(branch, PackedVector2Array())):
+		return "Could not clear the independent points after the tail edit"
 	# Recreate the manual upstream as well as its waypoints for the next case.
 	if not network.apply(host, network.preview_upstream(host, installed.get("to"))):
 		return "Could not reselect the host supply source after native replanning"
@@ -947,13 +1024,13 @@ func probe() -> String:
 	if not join_detached(network, net, owner, joined_upstream, ordinary):
 		return "Releasing the last branch removed the owner's original waypoint"
 
-	var next_join := join_preview_midway(network, f, owner, network.current(owner).roads)
+	var next_join := join_preview_midway(network, f, owner, network.current(owner).roads, prefix)
 	if (next_join.is_empty() or at.distance_to(next_join.at) <= JOIN_TEST_EPSILON
 			or not network.apply(f, next_join.candidate)
 			or not join_shared_route(network.current(owner), next_join.at, ordinary)
-			or not join_matches(network, net, f, owner, next_join.at, empty)):
+			or not join_matches(network, net, f, owner, next_join.at, prefix)):
 		return "Released branch could not rejoin at a new junction with a valid spur and haul path"
-	var host_replan_error := await join_native_host_replan(network, net, f, owner, ordinary)
+	var host_replan_error := await join_native_host_replan(network, editor.shared, net, f, owner, ordinary)
 	if not host_replan_error.is_empty():
 		return host_replan_error
 	var replan_error := await join_native_replan(network, net, f, owner, native_branch, ordinary)

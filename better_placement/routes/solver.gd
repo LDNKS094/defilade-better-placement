@@ -132,7 +132,8 @@ func prepare(net: SupplyNet, f: Fob, link: Dictionary, edit: Dictionary,
 	var search := _search_leg.bind(net, search_state, obstacles, half)
 	var upstream = path_link.get("to")
 	var can_reuse: bool = old_count > 0 and old_count <= roads.size() and not link.get("wet", false)
-	var can_arrive: bool = (can_reuse and not link.has("spur") and not path_link.has("spur")
+	var can_arrive: bool = (can_reuse and not path_link.has("spur")
+		and (not link.has("spur") or detached_spur(link, edit))
 		and is_instance_valid(upstream) and upstream == link.get("to")
 		and xz(upstream.delivery_point()).distance_to(finish) <= JOIN_EPSILON)
 	var branch: Array = []
@@ -294,11 +295,16 @@ func _candidate(net: SupplyNet, f: Fob, link: Dictionary, roads: Array,
 
 
 func editable_count(link: Dictionary, roads: Array, edit: Dictionary) -> int:
-	if not link.has("spur"):
+	if not link.has("spur") or detached_spur(link, edit):
 		return roads.size()
 	if edit.has("editable_count"):
 		return edit.editable_count
 	return _spur_split(roads, link.spur)
+
+
+func detached_spur(link: Dictionary, edit: Dictionary) -> bool:
+	# A manual spur without its join group still carries traffic on the copied tail.
+	return link.has("spur") and edit.get("manual", false) and edit.get("join", 0) == 0
 
 
 func _spur_split(roads: Array, join: Vector2) -> int:
