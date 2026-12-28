@@ -10,6 +10,20 @@ func _commit_area() -> void:
 		if is_finite(yaw) and not is_zero_approx(sin(yaw)) and not is_zero_approx(cos(yaw)):
 			_bf_facility_owner._pit.commit(self, yaw, _bf_facility_owner._pit, _bf_facility_owner._collision.solid_boxes)
 			return
+	if (tool == Tool.TOWER and net_mouse != null and is_instance_valid(_bf_facility_owner)
+			and _bf_facility_owner._placement_role() == _bf_facility_owner.Role.BATTLE
+			and _pit_face.is_finite() and not Vector2(_pit_face.x, _pit_face.z).is_zero_approx()):
+		var yaw := atan2(_pit_face.x, _pit_face.z)
+		var added: Array[Tower] = []
+		var capture := _capture_split_tower.bind(added, yaw)
+		get_tree().node_added.connect(capture)
+		super._commit_area()
+		get_tree().node_added.disconnect(capture)
+		for tower in added:
+			if is_instance_valid(tower):
+				tower.remove_meta("bp_split_tower_yaw")
+				_bf_facility_owner._apply_tower_yaw(tower, yaw)
+		return
 	var base := tool in [Tool.FOB, Tool.BUNKER_FORT]
 	if (net_mouse == null or not is_instance_valid(_bf_facility_owner)
 			or (not base and tool not in _bf_facility_owner._tools.SPLIT_FACILITY_TOOLS)
@@ -33,3 +47,8 @@ func _commit_area() -> void:
 		get_tree().node_added.disconnect(added)
 	if scoped:
 		game.remove_meta("bp_facility_turn")
+
+func _capture_split_tower(node: Node, added: Array[Tower], yaw: float) -> void:
+	if node is Tower and node.get_parent() == game:
+		node.set_meta("bp_split_tower_yaw", yaw)
+		added.append(node)

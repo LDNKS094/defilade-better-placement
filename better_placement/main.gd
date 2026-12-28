@@ -230,6 +230,7 @@ func _attach_split_world(node: Node, role: Role) -> void:
 			node.set_meta("bp_receive_facility", _receive_split_facility.bind(node))
 			node.set_meta("bp_receive_fob", _receive_split_fob.bind(node))
 			node.set_meta("bp_receive_pit", _receive_split_pit)
+			node.set_meta("bp_receive_tower", _receive_split_tower.bind(node))
 		else:
 			node.set_meta("bp_send_facility", true)
 			node.set_meta("bp_send_fob", true)
@@ -240,6 +241,19 @@ func _attach_split_world(node: Node, role: Role) -> void:
 		_extensions.attach_script(node, "world/trench.gd")
 	elif (node is CoverSystem or node is TacticalMap) and _restore.free_rotation():
 		_attach_geometry(node)
+
+func _receive_split_tower(tower: Tower, event: Array, supply: SupplyNet) -> Tower:
+	if (_placement_role() != Role.WINDOW or supply != tower.game.get("supply")
+			or event.size() != 6 or not event[4] is Dictionary or not event.back() is PackedInt32Array):
+		return tower
+	var yaw = event[4].get("bp_yaw")
+	if yaw is float and is_finite(yaw):
+		_apply_tower_yaw(tower, yaw)
+	return tower
+
+func _apply_tower_yaw(tower: Node3D, yaw: float) -> void:
+	tower.rotation.y = yaw
+	tower.set_meta("_bf_work_site", true)
 
 func _receive_split_pit(yaw: float) -> TankPit:
 	if (_placement_role() == Role.WINDOW and is_instance_valid(_pit) and is_finite(yaw)
@@ -393,7 +407,7 @@ func _input(event: InputEvent) -> void:
 		var game: Node = _api.get_game()
 		var command = game.get("command") if is_instance_valid(game) else null
 		if (_placement_role() != Role.WINDOW or not is_instance_valid(command)
-				or (command.tool != Tool.TANKPIT and not _tools.is_base(command.tool)
+				or (command.tool not in [Tool.TANKPIT, Tool.TOWER] and not _tools.is_base(command.tool)
 					and command.tool not in _tools.SPLIT_FACILITY_TOOLS)):
 			return
 	var _timing = _measure(&"input")
@@ -515,8 +529,7 @@ func _commit() -> void:
 			if after != before and after.has("node"):
 				var building: Node3D = after.node.get_ref()
 				if is_instance_valid(building):
-					building.rotation.y = atan2(axis.x, axis.z)
-					building.set_meta("_bf_work_site", true)
+					_apply_tower_yaw(building, atan2(axis.x, axis.z))
 		Tool.OUTPOST, Tool.TANKPIT:
 			_command.set("_pit_face", _direction)
 			_submit()

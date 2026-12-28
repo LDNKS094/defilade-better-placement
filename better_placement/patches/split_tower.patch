@@ -1,0 +1,6 @@
+@id receive_tower_yaw
+@target NetWorks._put_tower
+@before game.towers.append(
+@match t
+@after )
+@replace (game.supply.get_meta("bp_receive_tower").call(t,ev) if is_instance_valid(game.supply) and game.supply.has_meta("bp_receive_tower") and game.supply.get_meta("bp_receive_tower").is_valid() else $original)

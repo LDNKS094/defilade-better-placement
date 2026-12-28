@@ -1,7 +1,7 @@
 @id send_fob_yaw
 @target NetWorks._finish_ev
 @match append(made)
-@replace append_array([{"bp_yaw":r.rotation.y},made] if int(ev[0])==Ev.FOB and r is Fob and r.has_meta("bp_split_fob") and r.get_parent().has_meta("bp_send_fob") else [made])
+@replace append_array([{"bp_yaw":r.rotation.y},made] if int(ev[0])==Ev.FOB and r is Fob and r.has_meta("bp_split_fob") and r.get_parent().has_meta("bp_send_fob") else [{"bp_yaw":r.get_meta("bp_split_tower_yaw")},made] if int(ev[0])==Ev.TOWER and r is Tower and r.has_meta("bp_split_tower_yaw") else [made])
 
 @id receive_fob_yaw
 @target NetWorks._put_fob
