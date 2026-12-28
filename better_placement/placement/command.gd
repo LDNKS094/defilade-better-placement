@@ -1,10 +1,5 @@
-extends CommandLayer
-var _bf_placement: Node
-var _bf_free_rotation: bool
+# Appended to preview/command.gd for local play before the optional preview layers.
 var _bf_route_overlay: Control
-
-func _bf_local_input() -> bool:
-	return net_mouse == null and net_says == null and is_instance_valid(_bf_placement)
 
 func _bf_hide_supply_line(f: Fob) -> bool:
 	if (not is_instance_valid(_bf_route_overlay) or not _bf_local_input()
@@ -12,16 +7,6 @@ func _bf_hide_supply_line(f: Fob) -> bool:
 			or game.view_below or spectating or out_watching):
 		return false
 	return _bf_route_overlay.call(&"replaces_supply_line", selected_fob, f)
-
-func _bf_preview_active() -> bool:
-	return not (_dragging and _erasing) and _bf_local_input()
-
-func _bf_placing() -> bool:
-	return build_mode and _unstake_press == Vector2.INF and _bf_preview_active()
-
-func _bf_crossing_brush(kind: int) -> bool:
-	return (_bf_local_input() and brush_active() and not _erasing
-		and TrenchBrush.is_line(kind) and trench.has_method("_bf_crossing_window"))
 
 func _remake_brush(preview := true) -> void:
 	if _brush_raw.size() < 2 or not _bf_crossing_brush(_brush_kind):
@@ -51,10 +36,6 @@ func _ghost_brush(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorA
 	super._ghost_brush(v, n, cl)
 	trench._bf_crossing_context = previous
 
-func _bf_has_anchor() -> bool:
-	return (_bf_local_input() and _bf_placement._command == self
-		and tool == _bf_placement._tool and _bf_placement._anchor.is_finite())
-
 func ground_error(t: int, at: Vector3, side: int) -> String:
 	if t != tool or game.has_meta("bp_mask_buildings") or not _bf_placing() or not _bf_placement._checks.begin(self):
 		return super.ground_error(t, at, side)
@@ -83,33 +64,7 @@ func _take_input(event: InputEvent) -> void:
 		return
 	super._take_input(event)
 
-# The rotated base rebuilds its footprint, including spacing, after _ghost_area.
-var _bf_replacing_base := false
-
-func _ghost_spacing(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray) -> void:
-	if not _bf_replacing_base:
-		super._ghost_spacing(v, n, cl)
-
-# Modify the native buffers before CommandLayer uploads its mesh.
-func _ghost_area(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray) -> void:
-	var _timing = _bf_placement._measure(&"area_preview") if _bf_local_input() else null
-	var managed: bool = _bf_placing() and _bf_placement._sync() and _bf_placement._command == self
-	if managed:
-		_bf_placement._prepare_area()
-		_bf_replacing_base = _bf_placement._tools.is_base(tool)
-	_bf_read_pit_preview = true
-	var _super_timing = _bf_placement._measure(&"area_super") if _timing != null else null
-	super._ghost_area(v, n, cl)
-	_super_timing = null
-	_bf_read_pit_preview = false
-	if managed:
-		_bf_replacing_base = false
-		_bf_placement._preview.draw(_bf_placement, v, n, cl)
-	elif not cl.is_empty() and _bf_local_input() and has_method("_bf_draw_site") and _bf_placement._tools.uses_site(tool):
-		call("_bf_draw_site", v, n, cl)
-
 # Only the ghost and the tooltip may reuse the current frame's verdict.
-var _bf_read_pit_preview := false
 var _bf_pit_key := []
 var _bf_pit_why := ""
 

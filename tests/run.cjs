@@ -121,14 +121,15 @@ function main(args) {
   if (split) {
     // The window can have a current camera before the initial world replay.
     fixture = fixture.replace('g = api.get_game()', 'if split_setup(api): return\n\tg = api.get_game()')
+      .replace('func press(label):\n\tfor i in 100:', 'func press(label):\n\tfor i in (600 if label == "SINGLE PLAYER" else 100):')
       .replace('for i in 500:', 'for i in 5400:')
       .replace('return "" if units.size() else "No soldiers"', 'return ""');
     const entry = local('mods/better_placement/main.gd');
     write(entry, read(entry).replace('func _on_layer_added(node: Node) -> void:',
       'func _on_layer_added(node: Node) -> void:\n\tif node is CommandLayer or node is TacticalMap or node is SupplyNet or node is Arena:\n\t\tnode.set_meta("test_role", Role.keys()[_placement_role()])'));
   }
-  if (probe === 'follow.gd' || probe === 'placement.gd') {
-    const command = local('mods/better_placement/placement/command.gd');
+  if (split || probe === 'follow.gd' || probe === 'placement.gd') {
+    const command = local('mods/better_placement/preview/command.gd');
     fs.appendFileSync(command, [
       '', 'var _test_ground := Vector3.INF', '',
       'func _ground_under_mouse() -> Vector3:',

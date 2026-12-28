@@ -294,7 +294,8 @@ func draw(placement: Node, vertices: PackedVector3Array, normals: PackedVector3A
 		else:
 			reach = _rotate_preview(command, tool, vertices, normals, colours, at, axis) + 0.6
 			tone = colours[0]
-		_add_arrow(command, vertices, normals, colours, at, axis, held, reach, tone)
+		if not command._bf_window_preview:
+			_add_arrow(command, vertices, normals, colours, at, axis, held, reach, tone)
 
 func _draw_model(command: Node, tool: int, at: Vector3, axis: Vector3,
 		v: PackedVector3Array, n: PackedVector3Array, c: PackedColorArray) -> float:

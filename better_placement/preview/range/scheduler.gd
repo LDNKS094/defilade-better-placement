@@ -162,6 +162,9 @@ func begin_tick(c: CommandLayer, delta: float) -> bool:
 	var tr: TrenchNet = game.trench
 	var arena: Arena = game.arena
 	var supply: SupplyNet = game.supply
+	# The departing mask can still tick after the game releases its supply.
+	if not is_instance_valid(supply):
+		return false
 	var plan = arena.plan
 	var mark: Array[int] = [tr.rebuild_count, tr.strokes.size(), tr.cells.size(),
 		arena.boxes.size(), arena.shape_changes, supply.fobs.size(), supply.posts.size(),

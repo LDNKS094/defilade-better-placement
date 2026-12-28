@@ -8,6 +8,8 @@ const Tool = CommandLayer.Tool
 const RANGE_PREVIEW := "preview/range/mask.gd"
 
 var _api
+var _command_role := Role.DISABLED
+var _role_command_id := 0
 var _diagnostics
 var _tools: GDScript
 var _facility: GDScript
@@ -114,18 +116,26 @@ func _single_process_game() -> bool:
 
 func _on_layer_added(node: Node) -> void:
 	if node is CommandLayer and not node.has_method("_bf_local_input"):
-		if not _single_process_game():
-			return
-		_attach_command(node)
-		_api.get_game().set_meta(_restore.MODE, node.get("_bf_free_rotation"))
+		_command_role = _placement_role()
+		_role_command_id = node.get_instance_id()
+		node.tree_exited.connect(_on_command_exited.bind(_role_command_id), CONNECT_ONE_SHOT)
+		if _command_role != Role.LOCAL:
+			_clear_route_editor()
+			_clear_route_network()
+		if _command_role in [Role.LOCAL, Role.WINDOW]:
+			_attach_command(node, _command_role == Role.WINDOW)
+		if _command_role == Role.LOCAL:
+			_api.get_game().set_meta(_restore.MODE, node.get("_bf_free_rotation"))
 	elif node is Arena and not node.has_signal("_bf_box_changed"):
-		if _single_process_game() and _api.get_setting("placement_range", true):
+		if _placement_role() in [Role.LOCAL, Role.WINDOW] and _api.get_setting("placement_range", true):
 			_extensions.attach_script(node, "preview/range/obstacles.gd")
 	elif node is TankPit or node is Vehicle:
 		_restore.unit.call_deferred(node)
 	elif (node is Facility or node is Fob) and node.get_parent() is SupplyNet:
 		_restore.building.call_deferred(node)
 	elif node is BuildMask and node.command != null and node.command.get("_bf_placement") == self:
+		if node.command.get("_bf_window_preview") and not "_bf_sampling" in node.command:
+			return
 		var extra := ""
 		if "_bf_sampling" in node.command:
 			extra = _extensions.methods(RANGE_PREVIEW)
@@ -137,6 +147,11 @@ func _on_layer_added(node: Node) -> void:
 		if _single_process_game():
 			_attach_world(node)
 
+func _on_command_exited(command_id: int) -> void:
+	if command_id == _role_command_id:
+		_role_command_id = 0
+		_command_role = Role.DISABLED
+
 func _preallocate_range_mask(mask: BuildMask) -> void:
 	if not is_instance_valid(mask) or not mask.is_inside_tree() or mask._n > 0:
 		return
@@ -147,12 +162,21 @@ func _preallocate_range_mask(mask: BuildMask) -> void:
 	mask._alloc()
 	mask._pass.visible = false
 
-func _attach_command(command: CommandLayer) -> void:
+func _attach_command(command: CommandLayer, window_preview := false) -> void:
 	var _timing = _measure(&"setup")
 	var models: bool = _api.get_setting("building_ghost", true)
 	var ranges: bool = _api.get_setting("placement_range", true)
+	if window_preview and not (models or ranges):
+		return
+	var methods: String = _extensions.methods("preview/command.gd")
+	if not window_preview:
+		var local := FileAccess.get_file_as_string(_api.resolve_path("placement/command.gd"))
+		if local.is_empty():
+			_api.log_error("Missing local placement commands")
+			return
+		methods += "\n" + local
 	var extra := ""
-	var free_rotation: bool = _restore.free_rotation()
+	var free_rotation: bool = not window_preview and _restore.free_rotation()
 	if free_rotation:
 		_pit = _extensions.persistent_script("buildings/pit.gd")
 		extra += _pit.COMMAND
@@ -177,7 +201,8 @@ func _attach_command(command: CommandLayer) -> void:
 		_range_batch = _extensions.script_for("preview/range/batch.gd")
 		_coverage = _extensions.script_for("preview/range/factory_coverage.gd")
 		extra += _extensions.script_for(RANGE_PREVIEW).COMMAND_RANGE
-	if _extensions.attach_script(command, "placement/command.gd", extra) != null:
+	if _extensions.attach(command, methods, extra) != null:
+		command.set("_bf_window_preview", window_preview)
 		command.set("_bf_placement", self)
 		command.set("_bf_free_rotation", free_rotation)
 		if ranges:
@@ -286,6 +311,8 @@ func _sync() -> bool:
 	return tool >= 0
 
 func _input(event: InputEvent) -> void:
+	if _command_role != Role.LOCAL:
+		return
 	var _timing = _measure(&"input")
 	if _route_editor != null and _route_editor.take_captured(event):
 		get_viewport().set_input_as_handled()
@@ -480,10 +507,11 @@ func _clear_route_editor() -> void:
 
 func _process(_delta: float) -> void:
 	var _timing = _measure(&"update")
-	_radar.update()
-	_sync_route_editor()
-	if _route_editor != null:
-		_route_editor.update()
+	if _command_role == Role.LOCAL:
+		_radar.update()
+		_sync_route_editor()
+		if _route_editor != null:
+			_route_editor.update()
 	# No area callback when the player leaves placement or switches to a brush.
 	if (not is_instance_valid(_command) or not _command.is_inside_tree()
 			or (_tool >= 0 and (_command.tool != _tool or not _command._bf_placing()))):
