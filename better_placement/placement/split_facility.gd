@@ -4,7 +4,7 @@ var _bf_facility_owner: Node
 var _bf_free_rotation: bool
 
 func _commit_area() -> void:
-	var base := tool == Tool.FOB
+	var base := tool in [Tool.FOB, Tool.BUNKER_FORT]
 	if (net_mouse == null or not is_instance_valid(_bf_facility_owner)
 			or (not base and tool not in _bf_facility_owner._tools.SPLIT_FACILITY_TOOLS)
 			or _bf_facility_owner._placement_role() != _bf_facility_owner.Role.BATTLE):
@@ -18,8 +18,8 @@ func _commit_area() -> void:
 	if steered:
 		if not base:
 			added = _bf_facility_owner._on_split_facility_added.bind(game.supply, tool, axis)
-		elif FobHouse.site_of(game, _area_at()) == null:
-			added = _bf_facility_owner._on_split_fob_added.bind(game.supply, axis)
+		elif tool == Tool.BUNKER_FORT or FobHouse.site_of(game, _area_at()) == null:
+			added = _bf_facility_owner._on_split_fob_added.bind(game.supply, tool, axis)
 	if added.is_valid():
 		get_tree().node_added.connect(added)
 	super._commit_area()

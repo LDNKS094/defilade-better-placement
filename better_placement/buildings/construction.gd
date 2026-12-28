@@ -1,15 +1,19 @@
 extends WorkFootprint
 
+var _bf_native_pits := false
+
 func _collect(t: TrenchNet, who: int, cell: Vector2i, seen: Dictionary,
 		fills: Array[Callable], edges: Array[Callable]) -> void:
 	var meta: Dictionary = t.works[cell].get("meta", {})
-	if meta.has("pit"):
+	if not _bf_native_pits and meta.has("pit"):
 		meta["bare"] = true
 		return
 	var first := fills.size()
 	var border := edges.size()
 	super._collect(t, who, cell, seen, fills, edges)
 	if fills.size() == first:
+		return
+	if meta.has("pit"):
 		return
 	var site := _site_node(meta) as Node3D
 	if site == null or not (site.has_method("_bf_begin_setup") or site.has_meta("_bf_work_site") or meta.has("tower")):
@@ -38,6 +42,8 @@ func _draw_all(t: TrenchNet, who: int) -> void:
 	_bf_pits(t, who)
 
 func _bf_pits(t: TrenchNet, who: int) -> void:
+	if _bf_native_pits:
+		return
 	var seen := {}
 	for cell: Vector2i in t.works:
 		var work: Dictionary = t.works[cell]
