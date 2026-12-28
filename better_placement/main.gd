@@ -2,6 +2,8 @@ extends Node
 
 signal stop_range_jobs
 
+enum Role { DISABLED, LOCAL, WINDOW, BATTLE }
+
 const Tool = CommandLayer.Tool
 const RANGE_PREVIEW := "preview/range/mask.gd"
 
@@ -96,8 +98,19 @@ func _set_diagnostics(enabled: bool) -> void:
 func _measure(category: StringName):
 	return _diagnostics.measure(category) if _diagnostics != null else null
 
+# The menu and the local battle can run in different roles within one process.
+func _placement_role() -> Role:
+	if _api.is_online_mp():
+		return Role.DISABLED
+	if not _api.is_solo_split_active():
+		return Role.LOCAL
+	match _api.where():
+		"window": return Role.WINDOW
+		"battle": return Role.BATTLE
+	return Role.DISABLED
+
 func _single_process_game() -> bool:
-	return not _api.is_online_mp() and not _api.is_solo_split_active()
+	return _placement_role() == Role.LOCAL
 
 func _on_layer_added(node: Node) -> void:
 	if node is CommandLayer and not node.has_method("_bf_local_input"):

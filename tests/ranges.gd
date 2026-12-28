@@ -189,6 +189,7 @@ func range_cache(c):
 	b.tick(0.016)
 
 func resume_fob(c):
+	c._test_ground = c._ground_under_mouse()
 	var b = c.build_mask
 	c.build_mode = true
 	c.tool = Tool.FOB
@@ -293,6 +294,7 @@ func resume_fob(c):
 	b._cover_pointer()
 	check(b._discs.size() == 1 and b._discs[0] == sampled, "free FOB moved sample radius")
 	check(b._mat.get_shader_parameter("bp_circle") == circle, "free FOB moved display radius")
+	c._test_ground = Vector3.INF
 	c.build_mode = false
 	b.tick(0.016)
 

@@ -12,6 +12,7 @@ const probes = new Map([
   ['--angles', 'angles.gd'],
   ['--native-edge', 'native_edge.gd'],
   ['--background', 'background.gd'],
+  ['--split', 'split.gd'],
   ['--outpost', 'outpost.gd'],
   ['--outpost-rocks', 'outpost.gd'],
   ['--road-planks', 'road_planks.gd'],
@@ -99,7 +100,8 @@ function main(args) {
     .replace('# Include join_rejoin.gd', () => read(path.join(__dirname, 'join_rejoin.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
-  const fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
+  const split = probe === 'split.gd';
+  let fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
     .replaceAll('SOVIET CITY', bridges ? 'DESERT RIVER' : outpostRocks || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
     throw Error('Close Defilade before starting the isolated match');
@@ -116,7 +118,16 @@ function main(args) {
   });
   copy(path.join(game, 'mods/DefiladeSE'), 'mods/DefiladeSE');
   if (!vanilla) copy(path.join(__dirname,'../better_placement'), 'mods/better_placement');
-  if (probe === 'follow.gd') {
+  if (split) {
+    // The window can have a current camera before the initial world replay.
+    fixture = fixture.replace('g = api.get_game()', 'if split_setup(api): return\n\tg = api.get_game()')
+      .replace('for i in 500:', 'for i in 5400:')
+      .replace('return "" if units.size() else "No soldiers"', 'return ""');
+    const entry = local('mods/better_placement/main.gd');
+    write(entry, read(entry).replace('func _on_layer_added(node: Node) -> void:',
+      'func _on_layer_added(node: Node) -> void:\n\tif node is CommandLayer or node is TacticalMap or node is SupplyNet or node is Arena:\n\t\tnode.set_meta("test_role", Role.keys()[_placement_role()])'));
+  }
+  if (probe === 'follow.gd' || probe === 'placement.gd') {
     const command = local('mods/better_placement/placement/command.gd');
     fs.appendFileSync(command, [
       '', 'var _test_ground := Vector3.INF', '',
@@ -139,7 +150,7 @@ function main(args) {
   }));
   write(local('mods/ai_test/main.gd'), fixture + '\n' + body);
   for (const phase of save ? ['save', 'restore'] : ['test']) {
-    write(path.join(profile,'defiladese_config.json'),JSON.stringify({mod_settings:{better_placement:{
+    write(path.join(profile,'defiladese_config.json'),JSON.stringify({battle_process: split ? 'two' : undefined, mod_settings:{better_placement:{
       free_rotation: factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
       building_ghost:phase !== 'restore', placement_range:true, range_fade:selection !== '--native-edge' && (probe !== 'follow.gd' || !flags.has('--no-fade'))
     }}}));
@@ -147,7 +158,7 @@ function main(args) {
     const run = cp.spawnSync(local('Defilade.exe'), [
       '--windowed', '--position', '-2500,-2500', '--resolution', '1280x720',
       '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
-      '--quit-after', inflight || bridges ? '11000' : '4600', '--log-file', log,
+      '--quit-after', split || inflight || bridges ? '11000' : '4600', '--log-file', log,
       ...(inflight || bridges ? ['--mapseed=173547560'] : [])
     ], {cwd: work, windowsHide: true, timeout: 235000, stdio: 'ignore',
       env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700',
@@ -155,7 +166,8 @@ function main(args) {
     if (run.error) throw run.error;
     if (!fs.existsSync(log)) throw Error('No engine log, exit=' + run.status);
     const rows = read(log).split(/\r?\n/);
-    const errors = rows.filter(line => /ERROR:|Parse Error|\[ERROR\]|^EA_TEST FAIL/.test(line)
+    const battleRows = split ? read(path.join(profile, 'logs/battle.log')).split(/\r?\n/) : [];
+    const errors = rows.concat(battleRows).filter(line => /ERROR:|Parse Error|\[ERROR\]|^EA_TEST FAIL/.test(line)
       && !line.startsWith('ERROR: Sentry: Failed to locate crash handler (crashpad) - backend disabled'));
     console.log(rows.filter(line => /^(\[version\]|EA_TEST |PROBE )/.test(line)).slice(-24).join('\n'));
     if (run.status !== 0 || errors.length || !rows.includes('EA_TEST PASS'))

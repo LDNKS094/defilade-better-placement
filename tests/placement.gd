@@ -107,6 +107,8 @@ func previews(c):
 	b._move_region(b._sample_disc(Vector3(house.x, house.y, 54.0)))
 	check_batch(c, b)
 	check(b._active and b._tool == Tool.HESCO and b._asked.has(1), "HESCO cursor mask")
+	# The second brush tick must observe the same pointer as the first.
+	c._test_ground = c._ground_under_mouse()
 	for t in [Tool.WIRE, Tool.TRENCH, Tool.HESCO]:
 		c.tool = t
 		c._bf_brush_at = Vector3(9999, 0, 9999)
@@ -115,6 +117,7 @@ func previews(c):
 		check(c._bf_brush_at == c._ground_under_mouse(), "brush missed motion " + str(t))
 		c._brush_tick(1.0 / 60)
 		check(c._brush_t < CommandLayer.BRUSH_REMAKE, "brush redrew at rest " + str(t))
+	c._test_ground = Vector3.INF
 	c.tool = Tool.TRENCH
 	b.tick(0.31)
 	check(not b._walking, "trench missed first frame")
