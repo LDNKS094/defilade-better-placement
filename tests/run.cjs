@@ -122,6 +122,16 @@ function main(args) {
     .replace('const FACTORY_PREVIEWS := true', () => 'const FACTORY_PREVIEWS := ' + previews)
     .replace('const OUTPOST_ROCKS := false', () => 'const OUTPOST_ROCKS := ' + outpostRocks)
     .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')))
+    .replace('# Include split join helpers', () => {
+      const source = read(path.join(__dirname, 'join.gd'));
+      const names = ['join_preview_midway', 'join_waypoint_segment', 'join_tail_matches',
+        'join_dependency_state', 'join_world', 'join_road_shape', 'join_snapshot'];
+      const methods = source.split(/(?=^func )/m);
+      const helpers = names.map(name => methods.find(method => method.startsWith('func ' + name + '(')));
+      if (helpers.some(method => !method)) throw Error('Missing join regression helper');
+      const rejoin = read(path.join(__dirname, 'join_rejoin.gd')).split('func join_rejoin_matrix')[0];
+      return 'const JOIN_TEST_EPSILON := 0.05\n' + helpers.join('\n') + rejoin;
+    })
     .replace('# Include join_rejoin.gd', () => read(path.join(__dirname, 'join_rejoin.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');

@@ -555,7 +555,7 @@ func _update_candidate(cursor: Vector2, recheck: bool = false) -> void:
 	_last_view = view
 	var target := _ground() + _offset
 	_candidate = {}
-	if _snap and not _network.split_mode and is_instance_valid(camera):
+	if _snap and is_instance_valid(camera):
 		var current_points: PackedVector2Array = _current.points
 		var points := current_points.slice(0, int(_current.local_size))
 		if _insert:

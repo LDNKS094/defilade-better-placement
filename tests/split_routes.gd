@@ -1,4 +1,5 @@
 var routes_api
+# Include split join helpers
 
 func split_setup(api) -> bool:
 	routes_api = api
@@ -11,9 +12,11 @@ func _route_fixture(request: Dictionary) -> void:
 	var from: Vector3 = request.get("at", Vector3(-300, 0, 0))
 	var net: SupplyNet = world.supply
 	var team: int = world.command.team
+	if request.has("at"):
+		net.credit(team, 1000.0)
 	var f: Fob
 	if request.has("at"):
-		for distance: float in [62.0, 78.0, 100.0, 124.0, 150.0]:
+		for distance: float in [0.0, 62.0, 78.0, 100.0, 124.0, 150.0, 185.0, 220.0]:
 			for i in 16:
 				var at := from + Vector3(cos(i * TAU / 16.0), 0, sin(i * TAU / 16.0)) * distance
 				if net.can_place(at, team):
@@ -53,7 +56,7 @@ func _route_snapshot(request: Dictionary) -> void:
 func _route_state(world: Node, f: Fob) -> Dictionary:
 	var net: SupplyNet = world.supply
 	var network = net._bf_route_network
-	return {"stamp": network.split_stamp(f), "points": network.current(f).points,
+	return {"stamp": network.split_stamp(f), "group": network._next_group, "points": network.current(f).points,
 		"haul": net.haul_path(f), "way": world.arena.way.segs.size(), "paint": world.arena.plan.roads.size()}
 
 func _compare(f: Fob, step: int, count: int, expected_reason := "") -> bool:
@@ -218,7 +221,7 @@ func _upstream_case(network, channel, f: Fob, points: PackedVector2Array) -> Str
 	if not await _compare(f, 7, 7, refusal) or _route_state(g, f) != before:
 		return "Reverse-loop rejection changed the installed route"
 	var intent := {"seq": channel._latest + 1, "id": g.net_game.id_of(f),
-		"stamp": network.split_stamp(f), "request": {"kind": "upstream", "to_id": 2147483647}}
+		"stamp": network.split_graph_stamp(g.supply), "request": {"kind": "upstream", "to_id": 2147483647}}
 	channel._latest = intent.seq
 	channel._pending = intent
 	channel._deadline = Time.get_ticks_msec() + channel.TIMEOUT_MS
@@ -238,7 +241,10 @@ func _upstream_case(network, channel, f: Fob, points: PackedVector2Array) -> Str
 		return "Friendly parent recovery failed after rejection"
 	print("PROBE upstream chain child=", g.net_game.id_of(child), " source=", g.net_game.id_of(f),
 		" parent=", g.net_game.id_of(parent), " cleared_points=", points.size(), " refusal=", refusal)
-	return await _timeout_case(channel, f)
+	var timeout_error := await _timeout_case(channel, f)
+	if not timeout_error.is_empty():
+		return timeout_error
+	return await _shared_case(network, channel, f, parent, child)
 
 func _timeout_case(channel, f: Fob) -> String:
 	var source := {"kind": "points", "points": PackedVector2Array([Vector2(99999, 99999)])}
@@ -260,4 +266,119 @@ func _timeout_case(channel, f: Fob) -> String:
 			or not await _compare(f, 13, 13, "Route changed or the edit is unavailable.") or _route_state(g, f) != before):
 		return "Third request did not recover from simulated timeouts"
 	print("PROBE timeout control first reply displaced after two timeouts and third request; third request completed")
+	return ""
+
+func _shared_compare(fobs: Array[Fob], step: int, count: int) -> bool:
+	for i in fobs.size():
+		if not await _compare(fobs[i], step * 10 + i, count):
+			return false
+	return true
+
+func _shared_case(network, channel, b: Fob, a: Fob, c: Fob) -> String:
+	var net: SupplyNet = g.supply
+	var d := await _build_route_fob(Vector3(-420, 0, -220))
+	if d == null:
+		return "Missing shared route fixtures"
+	var fobs: Array[Fob] = [a, b, c, d]
+	var shared = g.command._bf_placement._route_editor.shared
+	for branch: Fob in [d, b, c]:
+		if not await _commit_upstream(network, channel, branch, a):
+			return "Shared fixture could not reset to common upstream"
+	var anchor_error := await _anchor_only_case(network, channel, b, c, a)
+	if not anchor_error.is_empty():
+		return anchor_error
+	var count := 18
+	var host: Dictionary = network.current(c)
+	var initial := join_preview_midway(network, b, c, host.roads, PackedVector2Array(), d, int(host.editable_count * 0.5))
+	if initial.is_empty() or not network.apply(b, initial.candidate) or not await _wait_reply(channel):
+		return "Initial shared route failed"
+	count += 1
+	var x: Vector2 = initial.at
+	host = network.current(c)
+	var segment := join_waypoint_segment(network, host, join_rejoin_slot(host, x, true))
+	var third: Dictionary = network.preview_join(d, PackedVector2Array([x]), 0, c, x, segment)
+	if (not join_rejoin_routes(network, net, b, c, a, x) or third.is_empty()
+			or not network.apply(d, third) or not await _wait_reply(channel)):
+		return "Third branch could not use X"
+	count += 1
+	var rejoined := join_rejoin_preview(network, b, c, x)
+	if rejoined.is_empty() or not network.apply(b, rejoined.candidate) or not await _wait_reply(channel):
+		return "Could not establish Y before X"
+	count += 1
+	var y: Vector2 = rejoined.at
+	for source: Fob in [b, c]:
+		if (not join_rejoin_routes(network, net, b, c, a, y) or not join_rejoin_routes(network, net, d, c, a, x)
+				or not await _shared_compare(fobs, count, count)):
+			return "Y or third branch did not replay"
+		var moved := join_rejoin_move(shared, network, net, source, y, rejoined.side, fobs)
+		if not moved.is_finite() or not await _wait_reply(channel):
+			return "Could not move the shared anchor from " + source.name
+		y = moved
+		count += 1
+	if not join_rejoin_routes(network, net, b, c, a, y) or not await _shared_compare(fobs, count, count):
+		return "Shared anchor move did not replay"
+	var view: Dictionary = shared.current(b)
+	var deletion: Dictionary = shared.preview_delete(b, view, join_rejoin_slot(view, y, true))
+	if deletion.is_empty() or not shared.apply(b, deletion) or not await _wait_reply(channel):
+		return "Could not delete the shared Y anchor"
+	count += 1
+	if (is_instance_valid(network.current(b).join_owner) or _upstream(b) != a
+			or not join_rejoin_routes(network, net, d, c, a, x) or not await _shared_compare(fobs, count, count)):
+		return "Deleting Y disturbed the remaining X branch"
+	var detached: Dictionary = network.preview_upstream(c, d)
+	if (detached.is_empty() or detached._source.detach != d.get_instance_id()
+			or not network.apply(c, detached) or not await _wait_reply(channel)):
+		return "Could not detach the shared-only dependency when reselecting"
+	count += 1
+	if (_upstream(c) != d or _upstream(d) != a or is_instance_valid(network.current(d).join_owner)
+			or join_rejoin_slot(network.current(c), x, true) >= 0
+			or not network.preview_upstream(d, c).is_empty() or not await _shared_compare(fobs, count, count)):
+		return "Detach did not release the last user or preserve transport loop rejection"
+	var ordinary := _candidate(network, c, 0.5, 7.0)
+	if ordinary.is_empty() or not network.apply(c, ordinary) or not await _wait_reply(channel):
+		return "Old host could not edit after detach"
+	count += 1
+	if network.current(c).points != ordinary.points or not await _shared_compare(fobs, count, count):
+		return "Ordinary edit after detach did not replay"
+	print("PROBE split shared Y, both editors, third branch, deletion, detach and loop refusal passed")
+	return ""
+
+func _anchor_only_case(network, channel, b: Fob, host: Fob, upstream: Fob) -> String:
+	var route: Dictionary = network.current(host)
+	var count: int = route.editable_count
+	var joined := {}
+	var at := Vector2.INF
+	for i in range(int(count / 2), count - 1):
+		at = route.roads[i].b
+		joined = network.preview_join(b, PackedVector2Array([at]), 0, host, at, i)
+		if not joined.is_empty():
+			break
+	if joined.is_empty():
+		return "No existing host vertex for anchor-only replay"
+	var net: SupplyNet = g.supply
+	var observed := []
+	var original: Callable = net.get_meta("bp_receive_route_points")
+	net.set_meta("bp_receive_route_points", func(reply: Dictionary):
+		if reply.has("state") and reply.state.rows.size() > 1:
+			var malformed: Dictionary = reply.state.duplicate(true)
+			malformed.rows.back()["base"] = "invalid late row"
+			var before: String = network.split_graph_stamp(net)
+			observed.append(not network.split_install(net, b, malformed)
+				and before == network.split_graph_stamp(net))
+		original.call(reply))
+	var submitted: bool = network.apply(b, joined)
+	var replied := await _wait_reply(channel) if submitted else false
+	net.set_meta("bp_receive_route_points", original)
+	if not replied or observed != [true]:
+		return "Invalid final row was not rejected atomically"
+	var after: Dictionary = network.current(host)
+	if (not join_rejoin_routes(network, net, b, host, upstream, at)
+			or not network._solver.same_roads(route.roads, after.roads)
+			or not await _compare(host, 160, 17) or not await _compare(b, 161, 17)):
+		return "Anchor-only host change failed to replay"
+	if (not await _commit_upstream(network, channel, b, upstream)
+			or not network.current(host).shared_indices.is_empty()
+			or not await _compare(host, 162, 18) or not await _compare(b, 163, 18)):
+		return "Anchor-only host did not release its final user"
+	print("PROBE split anchor-only host, invalid final row atomic rejection and final user release passed")
 	return ""
