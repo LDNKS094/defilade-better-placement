@@ -17,6 +17,7 @@ const probes = new Map([
   ['--split-tower', 'split_tower.gd'],
   ['--split-fob', 'split_fob.gd'],
   ['--split-factory', 'split_factory.gd'],
+  ['--split-factory-natural', 'split_factory.gd'],
   ['--split-facilities', 'split_factory.gd'],
   ['--outpost', 'outpost.gd'],
   ['--outpost-rocks', 'outpost.gd'],
@@ -115,6 +116,7 @@ function main(args) {
     .replace('const CHECK_ORDINARY := false', () => 'const CHECK_ORDINARY := ' + (selection === '--split-facilities'))
     .replace('const TOWER_FOUR_WAY := false', () => 'const TOWER_FOUR_WAY := ' + towerFourWay)
     .replace('const FOUR_WAY_FOB := false', () => 'const FOUR_WAY_FOB := ' + fobFourWay)
+    .replace('const FACTORY_NATURAL := false', () => 'const FACTORY_NATURAL := ' + (selection === '--split-factory-natural'))
     .replace('const FACTORY_FREE := true', () => 'const FACTORY_FREE := ' + factoryFree)
     .replace('const FACTORY_PREVIEWS := true', () => 'const FACTORY_PREVIEWS := ' + previews)
     .replace('const OUTPOST_ROCKS := false', () => 'const OUTPOST_ROCKS := ' + outpostRocks)
@@ -169,15 +171,23 @@ function main(args) {
   if (splitFactory) {
     const battle = local('mods/better_placement/placement/split_facility.gd');
     const entry = local('mods/better_placement/main.gd');
-    write(battle, read(battle)
-      .replace('\tvar added := Callable()', [
-        '\tvar count: int = game.supply.facilities.size()',
-        '\tvar reason := Facility.placement_error(game, _area_at(), team, CommandLayer.TOOL_FACILITY[tool])',
-        '\tvar added := Callable()',
-      ].join('\n')) + [
-      '', '\tif Engine.has_meta("test_factory_commit"):',
-      '\t\tEngine.get_meta("test_factory_commit").call(game, axis, reason, count)', '',
-    ].join('\n'));
+    const source = read(battle);
+    const setup = '\tvar added := Callable()';
+    const cleanup = '\t\tgame.remove_meta("bp_facility_turn")';
+    if (source.split(setup).length !== 2 || source.split(cleanup).length !== 2)
+      throw Error('Missing or ambiguous split factory commit instrumentation anchors');
+    write(battle, source
+      .replace(setup, [
+        '\tvar capture_facility := not base and Engine.has_meta("test_factory_commit")',
+        '\tvar count: int = game.supply.facilities.size() if capture_facility else 0',
+        '\tvar reason := Facility.placement_error(game, _area_at(), team, CommandLayer.TOOL_FACILITY[tool]) if capture_facility else ""',
+        setup,
+      ].join('\n'))
+      .replace(cleanup, [
+        cleanup,
+        '\tif capture_facility:',
+        '\t\tEngine.get_meta("test_factory_commit").call(game, axis, reason, count)',
+      ].join('\n')));
     const receive = 'func _receive_split_facility(facility: Facility, event: Array, supply: SupplyNet) -> Facility:';
     write(entry, read(entry).replace(receive, receive +
       '\n\tfacility.set_meta("test_fac_event", [event.size(), event.size() == 8 and event[6] is Dictionary and event[6].has("bp_yaw"), event.back() is PackedInt32Array])'));
