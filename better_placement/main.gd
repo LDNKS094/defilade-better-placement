@@ -218,10 +218,14 @@ func _attach_split_facility_command(command: CommandLayer) -> void:
 
 func _attach_split_world(node: Node, role: Role) -> void:
 	if node is SupplyNet:
+		if _extensions.attach_script(node, "world/roads.gd") != null:
+			node.set("_bf_slice", _collision.solid_boxes)
 		if role == Role.WINDOW:
 			node.set_meta("bp_receive_facility", _receive_split_facility.bind(node))
+			node.set_meta("bp_receive_fob", _receive_split_fob.bind(node))
 		else:
 			node.set_meta("bp_send_facility", true)
+			node.set_meta("bp_send_fob", true)
 	elif (node is CoverSystem or node is TacticalMap) and _restore.free_rotation():
 		_attach_geometry(node)
 
@@ -235,6 +239,22 @@ func _receive_split_facility(facility: Facility, event: Array, supply: SupplyNet
 	if tool >= 0 and yaw is float and is_finite(yaw):
 		_attach_building(facility, tool, Basis(Vector3.UP, yaw).z, false)
 	return facility
+
+func _receive_split_fob(fob: Fob, event: Array, supply: SupplyNet) -> Fob:
+	if (_placement_role() != Role.WINDOW or supply != _api.get_game().get("supply")
+			or event.size() != 8 or not event[6] is Dictionary or not event.back() is PackedInt32Array):
+		return fob
+	# The native post and outpost bits identify different setup paths.
+	if (int(event[5]) & 6) != 0 or FobHouse.site_of(_api.get_game(), event[1]) != null:
+		return fob
+	var yaw = event[6].get("bp_yaw")
+	if yaw is float and is_finite(yaw):
+		_attach_building(fob, Tool.FOB, Basis(Vector3.UP, yaw).z)
+	return fob
+
+func _on_split_fob_added(node: Node, supply: SupplyNet, axis: Vector3) -> void:
+	if node is Fob and node.get_parent() == supply and not node.post and _attach_building(node, Tool.FOB, axis):
+		node.set_meta("bp_split_fob", true)
 
 func _on_split_facility_added(node: Node, supply: SupplyNet, tool: int, axis: Vector3) -> void:
 	if node is Facility and node.get_parent() == supply and _attach_building(node, tool, axis):
@@ -349,7 +369,7 @@ func _input(event: InputEvent) -> void:
 		var game: Node = _api.get_game()
 		var command = game.get("command") if is_instance_valid(game) else null
 		if (_placement_role() != Role.WINDOW or not is_instance_valid(command)
-				or command.tool not in _tools.SPLIT_FACILITY_TOOLS):
+				or (command.tool != Tool.FOB and command.tool not in _tools.SPLIT_FACILITY_TOOLS)):
 			return
 	var _timing = _measure(&"input")
 	if _route_editor != null and _route_editor.take_captured(event):

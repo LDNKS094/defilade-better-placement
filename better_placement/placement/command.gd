@@ -43,11 +43,6 @@ func ground_error(t: int, at: Vector3, side: int) -> String:
 	game.remove_meta("bp_facility_turn")
 	return why
 
-func _area_at() -> Vector3:
-	if tool not in [Tool.TANKPIT, Tool.OUTPOST] and build_mode and not (_dragging and _erasing) and _bf_has_anchor():
-		return _bf_placement._anchor
-	return super._area_at()
-
 func _unhandled_input(event: InputEvent) -> void:
 	if _bf_local_input():
 		var editor = _bf_placement._route_editor
@@ -319,20 +314,3 @@ func _dashed_square(im: ImmediateMesh, at: Vector3, h: float, col: Color) -> voi
 				im.surface_add_vertex(a.lerp(b, (i + 1) / 8.0))
 		return
 	super._dashed_square(im, at, h, col)
-
-# Keep the native link marker's size, colour and geometry.
-class BaseMarker extends OUTPOST_PLACE:
-	func _mark_base(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray,
-			f: Fob, col: Color) -> void:
-		var first := v.size()
-		super._mark_base(v, n, cl, f, col)
-		if f.has_method("_bf_spacing"):
-			var centre := f.global_position
-			var turn := f.global_basis
-			for i in range(first, v.size()):
-				v[i] = centre + turn * (v[i] - centre)
-
-func op_place():
-	if _op_place == null:
-		_op_place = BaseMarker.new(self)
-	return _op_place

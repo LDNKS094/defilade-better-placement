@@ -20,6 +20,13 @@ func _bf_has_anchor() -> bool:
 	return (_bf_local_input() and _bf_placement._command == self
 		and tool == _bf_placement._tool and _bf_placement._anchor.is_finite())
 
+func _area_at() -> Vector3:
+	if (_bf_window_preview and tool != Tool.FOB) or tool in [Tool.TANKPIT, Tool.OUTPOST]:
+		return super._area_at()
+	if build_mode and not (_dragging and _erasing) and _bf_has_anchor():
+		return _bf_placement._anchor
+	return super._area_at()
+
 # The rotated base rebuilds its footprint, including spacing, after _ghost_area.
 var _bf_read_pit_preview := false
 var _bf_replacing_base := false
@@ -34,7 +41,7 @@ func _ghost_area(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorAr
 	var managed: bool = _bf_placing() and _bf_placement._sync() and _bf_placement._command == self
 	if _bf_window_preview:
 		managed = managed and has_method("_bf_clear_models") and tool != Tool.TANKPIT
-		if managed and tool in _bf_placement._tools.SPLIT_FACILITY_TOOLS:
+		if managed and (tool == Tool.FOB or tool in _bf_placement._tools.SPLIT_FACILITY_TOOLS):
 			_bf_placement._prepare_area()
 	elif managed:
 		_bf_placement._prepare_area()
@@ -49,3 +56,20 @@ func _ghost_area(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorAr
 		_bf_placement._preview.draw(_bf_placement, v, n, cl)
 	elif not cl.is_empty() and _bf_local_input() and has_method("_bf_draw_site") and _bf_placement._tools.uses_site(tool):
 		call("_bf_draw_site", v, n, cl)
+
+# Keep the native link marker's size, colour and geometry.
+class BaseMarker extends OUTPOST_PLACE:
+	func _mark_base(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorArray,
+			f: Fob, col: Color) -> void:
+		var first := v.size()
+		super._mark_base(v, n, cl, f, col)
+		if f.has_method("_bf_spacing"):
+			var centre := f.global_position
+			var turn := f.global_basis
+			for i in range(first, v.size()):
+				v[i] = centre + turn * (v[i] - centre)
+
+func op_place():
+	if _op_place == null:
+		_op_place = BaseMarker.new(self)
+	return _op_place

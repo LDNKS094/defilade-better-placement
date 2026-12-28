@@ -1,0 +1,11 @@
+@id send_fob_yaw
+@target NetWorks._finish_ev
+@match append(made)
+@replace append_array([{"bp_yaw":r.rotation.y},made] if int(ev[0])==Ev.FOB and r is Fob and r.has_meta("bp_split_fob") and r.get_parent().has_meta("bp_send_fob") else [made])
+
+@id receive_fob_yaw
+@target NetWorks._put_fob
+@before sn.add_child(
+@match f
+@after )
+@replace (sn.get_meta("bp_receive_fob").call(f,ev) if sn.has_meta("bp_receive_fob") and sn.get_meta("bp_receive_fob").is_valid() else $original)
