@@ -213,7 +213,8 @@ func _selected_fob() -> Fob:
 	if not command.can_process() and (not command.get_tree().paused
 			or command.process_mode == Node.PROCESS_MODE_DISABLED):
 		return null
-	if not command.call(&"_bf_local_input") or command.build_mode or command.placing_order():
+	if (not (_network.split_mode or command.call(&"_bf_local_input"))
+			or command.build_mode or command.placing_order()):
 		return null
 	var game = command.game
 	if not is_instance_valid(game) or not is_instance_valid(game.supply):
@@ -225,7 +226,8 @@ func _selected_fob() -> Fob:
 	var f = command.selected_fob
 	if (is_instance_valid(f) and f.is_inside_tree() and f.built and f.hp > 0
 			and f.team == command.team and command._ally_owns(f)):
-		return f
+		if not _network.split_mode or _network.split_editable(game.supply, f):
+			return f
 	return null
 
 # The native link chain can change even when a different FOB is rebuilt.
@@ -553,7 +555,7 @@ func _update_candidate(cursor: Vector2, recheck: bool = false) -> void:
 	_last_view = view
 	var target := _ground() + _offset
 	_candidate = {}
-	if _snap and is_instance_valid(camera):
+	if _snap and not _network.split_mode and is_instance_valid(camera):
 		var current_points: PackedVector2Array = _current.points
 		var points := current_points.slice(0, int(_current.local_size))
 		if _insert:

@@ -1,6 +1,8 @@
 extends RefCounted
 
 var grading
+var split_mode := false
+var split_request: Callable
 
 var _solver
 var _constraints
@@ -179,7 +181,7 @@ func preview_for(f: Fob, candidate: Dictionary) -> Dictionary:
 
 func apply(f: Fob, candidate: Dictionary) -> bool:
 	var net: SupplyNet = _constraints.supply_for(f)
-	if net == null or Net.puppet():
+	if net == null or (Net.puppet() and not split_request.is_valid()):
 		return false
 	var id := f.get_instance_id()
 	var source = candidate.get("_source")
@@ -214,11 +216,15 @@ func apply(f: Fob, candidate: Dictionary) -> bool:
 				or after.target.get("at") != before.target.get("at") or after.route.path != before.route.path
 				or not _solver.same_roads(after.route.roads, before.route.roads)):
 			return false
+	if split_request.is_valid():
+		return split_request.call(f, source.request)
 	_commit(net, tx)
 	return true
 
 
 func _plan(net: SupplyNet, f: Fob, request: Dictionary) -> Dictionary:
+	if split_mode and (request.get("kind") != "points" or not split_editable(net, f)):
+		return {}
 	var tx := _transaction(net)
 	var id := f.get_instance_id()
 	var edit: Dictionary = _constraints.draft(tx, id)
@@ -607,3 +613,72 @@ func _recover(net: SupplyNet, f: Fob) -> void:
 func waypoint_ends(roads: Array, points: PackedVector2Array, count: int,
 		shared_indices: PackedInt32Array = PackedInt32Array(), branch: bool = false) -> PackedInt32Array:
 	return _solver.waypoint_ends(roads, points, count, shared_indices, branch)
+
+# Split edits are limited to an independent branch and ordinary points.
+func split_editable(net: SupplyNet, f: Fob) -> bool:
+	if _constraints.supply_for(f) != net or not net.is_live(f):
+		return false
+	var link: Dictionary = _solver.link_at(net, f.get_instance_id(), {})
+	if link.get("spur") != null or link.get("wet", false) or link.get("roads", []).is_empty():
+		return false
+	var edit: Dictionary = _constraints.edit_for(f, link)
+	if edit.get("join", 0) != 0 or not edit.get("anchors", {}).is_empty():
+		return false
+	for marker: int in edit.get("markers", []):
+		if marker != 0:
+			return false
+	for child: Fob in net.fobs:
+		if is_instance_valid(child) and _solver.link_at(net, child.get_instance_id(), {}).get("to") == f:
+			return false
+	return true
+
+
+func split_stamp(f: Fob) -> String:
+	var net: SupplyNet = _constraints.supply_for(f)
+	if not is_instance_valid(net):
+		return ""
+	var link: Dictionary = _solver.link_at(net, f.get_instance_id(), {})
+	var edit: Dictionary = _constraints.edit_for(f, link)
+	var data := [_records._signature(link), _wire_roads(link.get("roads", [])), link.get("wet", false),
+		edit.get("points", PackedVector2Array()), edit.get("manual", false)]
+	return var_to_bytes(data).hex_encode().sha256_text()
+
+
+func split_commit(net: SupplyNet, f: Fob, points: PackedVector2Array) -> Dictionary:
+	if not split_editable(net, f):
+		return {}
+	var tx := _plan(net, f, {"kind": "points", "points": points})
+	var id := f.get_instance_id()
+	if tx.is_empty() or tx.plans.size() != 1 or not tx.plans.has(id) or not tx.plans[id].target.is_empty():
+		return {}
+	var route: Dictionary = tx.plans[id].route
+	if route.roads.size() > 2048 or route.fresh.size() > 2048:
+		return {}
+	_commit(net, tx)
+	var edit: Dictionary = tx.state[id]
+	return {"roads": _wire_roads(route.roads), "fresh": _wire_roads(route.fresh), "end": route.end,
+		"edit": {"points": edit.points, "markers": edit.markers, "anchors": edit.anchors,
+			"join": edit.join, "manual": edit.manual, "editable_count": edit.editable_count}}
+
+
+func split_install(net: SupplyNet, f: Fob, result: Dictionary) -> void:
+	var id := f.get_instance_id()
+	var route := {"roads": _unwire_roads(result.roads), "fresh": _unwire_roads(result.fresh),
+		"end": result.end, "editable_count": result.edit.editable_count}
+	var updated := _route_link(_solver.link_at(net, id, {}), route, {})
+	_commit(net, {"plans": {id: {"route": route}}, "state": {id: result.edit},
+		"links": {id: updated}, "owners": {id: 0}, "next_group": _next_group})
+
+
+func _wire_roads(roads: Array) -> Array:
+	var rows := []
+	for road: TownPlan.Road in roads:
+		rows.append(_records._road_key(road) + [road.highway])
+	return rows
+
+
+func _unwire_roads(rows: Array) -> Array:
+	var roads := []
+	for row: Array in rows:
+		roads.append(TownPlan.Road.new(row[0], row[1], row[2], row[5], row[4], row[3]))
+	return roads

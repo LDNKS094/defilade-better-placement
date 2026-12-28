@@ -1,0 +1,4 @@
+@id receive_route_points
+@target NetWorks._apply
+@match sn.on_crossings_changed()
+@replace ((sn.get_meta("bp_receive_route_points").call(ev[2]) if sn.has_meta("bp_receive_route_points") and ev[2] is Dictionary else null) if ev.size()==4 and ev[1]=="bp_route_points_v1" and ev[3] is PackedInt32Array else $original)

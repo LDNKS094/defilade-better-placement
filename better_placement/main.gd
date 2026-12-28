@@ -26,6 +26,7 @@ var _command: Node
 var _route_supply: SupplyNet
 var _route_network
 var _route_editor
+var _split_routes
 var _tool := -1
 var _anchor := Vector3.INF
 var _direction := Vector3.ZERO
@@ -50,6 +51,8 @@ var _nest_range: GDScript
 
 func _mod_init(api) -> void:
 	_api = api
+	_split_routes = api.load_script("routes/split.gd").new(api, self)
+	api.register_battle_action(_split_routes.ACTION, _split_routes.battle_request)
 	_extensions = api.load_script("extensions.gd").new(api)
 	_restore = api.load_script("world/restore.gd").new(self)
 	_tools = api.load_script("tools.gd")
@@ -156,6 +159,8 @@ func _on_command_exited(command_id: int) -> void:
 	if command_id == _role_command_id:
 		_role_command_id = 0
 		_command_role = Role.DISABLED
+		_clear_route_editor()
+		_clear_route_network()
 
 func _preallocate_range_mask(mask: BuildMask) -> void:
 	if not is_instance_valid(mask) or not mask.is_inside_tree() or mask._n > 0:
@@ -172,6 +177,7 @@ func _attach_command(command: CommandLayer, window_preview := false) -> void:
 	var models: bool = _api.get_setting("building_ghost", true)
 	var ranges: bool = _api.get_setting("placement_range", true)
 	var methods: String = _extensions.methods("preview/command.gd")
+	methods += "\n" + FileAccess.get_file_as_string(_api.resolve_path("placement/route_input.gd"))
 	if window_preview:
 		methods += "\n" + FileAccess.get_file_as_string(_api.resolve_path("placement/window_pit.gd"))
 	else:
@@ -226,8 +232,10 @@ func _attach_split_world(node: Node, role: Role) -> void:
 	if node is SupplyNet:
 		if _extensions.attach_script(node, "world/roads.gd") != null:
 			node.set("_bf_slice", _collision.solid_boxes)
+			node.set("_bf_route_search", _extensions.script_for("routes/pathfinding.gd").new())
 		if role == Role.WINDOW:
 			node.set_meta("bp_receive_facility", _receive_split_facility.bind(node))
+			node.set_meta("bp_receive_route_points", _split_routes.receive.bind(node))
 			node.set_meta("bp_receive_fob", _receive_split_fob.bind(node))
 			node.set_meta("bp_receive_pit", _receive_split_pit)
 			node.set_meta("bp_receive_tower", _receive_split_tower.bind(node))
@@ -403,6 +411,9 @@ func _sync() -> bool:
 func _input(event: InputEvent) -> void:
 	if _command_role != Role.LOCAL and _command_role != Role.WINDOW:
 		return
+	if _route_editor != null and _route_editor.take_captured(event):
+		get_viewport().set_input_as_handled()
+		return
 	if _command_role == Role.WINDOW:
 		var game: Node = _api.get_game()
 		var command = game.get("command") if is_instance_valid(game) else null
@@ -411,9 +422,6 @@ func _input(event: InputEvent) -> void:
 					and command.tool not in _tools.SPLIT_FACILITY_TOOLS)):
 			return
 	var _timing = _measure(&"input")
-	if _route_editor != null and _route_editor.take_captured(event):
-		get_viewport().set_input_as_handled()
-		return
 	if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		_cancel()
 		return
@@ -558,17 +566,8 @@ func _sync_route_editor() -> void:
 		_clear_route_editor()
 		_clear_route_network()
 		_route_supply = supply if is_instance_valid(supply) else null
-	if (not is_instance_valid(command) or not command.is_inside_tree()
-			or not command.has_method("_bf_local_input") or command.get("_bf_placement") != self):
-		_clear_route_editor()
-		return
-	if _route_editor != null and not is_same(_route_editor.command, command):
-		_clear_route_editor()
-	if (_route_editor != null or not is_instance_valid(supply)
-			or not "_bf_route_network" in supply or supply.get("_bf_route_search") == null):
-		return
-	var marks: Control = command.get("_overlay")
-	if not is_instance_valid(marks):
+	if (not is_instance_valid(supply) or not "_bf_route_network" in supply
+			or supply.get("_bf_route_search") == null):
 		return
 	if _route_network == null:
 		if (not SaveGame.pending.is_empty() or game.arena == null
@@ -578,8 +577,24 @@ func _sync_route_editor() -> void:
 		_route_network = _api.load_script("routes/network.gd").new(
 				solver, _api.load_script("routes/constraints.gd"), _api.load_script("routes/records.gd"))
 		_route_network.grading = _api.load_script("routes/grading.gd").new()
-		_route_network.restore_records(supply)
+		if _command_role == Role.LOCAL:
+			_route_network.restore_records(supply)
+		else:
+			_route_network.split_mode = true
+			if _command_role == Role.WINDOW:
+				_route_network.split_request = _split_routes.request
 		supply.set("_bf_route_network", _route_network)
+	if (not is_instance_valid(command) or not command.is_inside_tree()
+			or not command.has_method("_bf_local_input") or command.get("_bf_placement") != self):
+		_clear_route_editor()
+		return
+	if _route_editor != null and not is_same(_route_editor.command, command):
+		_clear_route_editor()
+	if _route_editor != null:
+		return
+	var marks: Control = command.get("_overlay")
+	if not is_instance_valid(marks):
+		return
 	var overlay: Control = _api.load_script("routes/overlay.gd").new()
 	overlay.set("readout", _api.load_script("routes/readout.gd").new())
 	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -588,9 +603,12 @@ func _sync_route_editor() -> void:
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_route_editor = _api.load_script("routes/editor.gd").new(command, _route_network, overlay)
 	_route_editor.shared = _api.load_script("routes/shared.gd").new(_route_network)
-	_route_editor.menu = _api.load_script("routes/menu.gd").new()
+	if _command_role == Role.LOCAL:
+		_route_editor.menu = _api.load_script("routes/menu.gd").new()
 
 func _clear_route_network() -> void:
+	if _split_routes != null:
+		_split_routes.clear()
 	if is_instance_valid(_route_supply) and "_bf_route_network" in _route_supply:
 		_route_supply.set("_bf_route_network", null)
 	_route_network = null
@@ -612,7 +630,9 @@ func _process(_delta: float) -> void:
 	var _timing = _measure(&"update")
 	if _command_role == Role.LOCAL:
 		_radar.update()
+	if _command_role in [Role.LOCAL, Role.WINDOW, Role.BATTLE] and _placement_role() == _command_role:
 		_sync_route_editor()
+		_split_routes.update()
 		if _route_editor != null:
 			_route_editor.update()
 	# No area callback when the player leaves placement or switches to a brush.

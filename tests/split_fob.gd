@@ -28,8 +28,8 @@ func _xz(point: Vector3) -> Vector2:
 	return Vector2(point.x, point.z)
 
 func _isolation(game: Node) -> bool:
-	return (game.supply._bf_slice.is_valid() and game.supply._bf_route_search == null
-		and game.supply._bf_route_network == null and not game.supply.has_method("_bf_publish_route_changes"))
+	return (game.supply._bf_slice.is_valid() and game.supply._bf_route_search != null
+		and not game.supply.has_method("_bf_publish_route_changes"))
 
 func _snapshot(game: Node, fob: Fob) -> Dictionary:
 	var link: Dictionary = game.supply.links.get(fob.get_instance_id(), {})
@@ -172,7 +172,7 @@ func probe():
 		return "Missing initial FOB replay"
 	var c = g.command
 	var bp = c._bf_placement
-	if not _isolation(g) or bp._route_editor != null or c._bf_free_rotation == FOUR_WAY_FOB:
+	if not _isolation(g) or bp._route_editor == null or c._bf_free_rotation == FOUR_WAY_FOB:
 		return "Unexpected window rotation or route state"
 	var known := {}
 	var centre := Vector3.INF

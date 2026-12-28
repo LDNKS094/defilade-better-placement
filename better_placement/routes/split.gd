@@ -1,0 +1,112 @@
+extends RefCounted
+
+const ACTION := "route_points"
+const TAG := "bp_route_points_v1"
+const TIMEOUT_MS := 6000
+
+var _api
+var _owner: Node
+var _pending := {}
+var _late := {}
+var _deadline := 0
+var _latest := 0
+
+func _init(api, owner: Node) -> void:
+	_api = api
+	_owner = owner
+
+func clear() -> void:
+	_pending.clear()
+	_late.clear()
+	_deadline = 0
+
+func update() -> void:
+	if _deadline > 0 and Time.get_ticks_msec() >= _deadline:
+		_deadline = 0
+		_api.show_toast("Supply route confirmation timed out.", "warn")
+
+func request(f: Fob, source: Dictionary) -> bool:
+	update()
+	var net := f.net as SupplyNet
+	var world: Node = _api.get_game()
+	if (_owner._placement_role() != _owner.Role.WINDOW or _deadline != 0
+			or net != _owner._route_supply or not Net.puppet()):
+		return false
+	var id: int = world.net_game.id_of(f)
+	var points = source.get("points")
+	if id <= 0 or not _valid_points(points):
+		return false
+	_latest = maxi(_latest + 1, Time.get_ticks_usec())
+	var intent := {"seq": _latest, "id": id, "points": points,
+		"stamp": _owner._route_network.split_stamp(f)}
+	if not _api.in_battle(ACTION, intent):
+		_api.show_toast("Could not send supply route edit.", "warn")
+		return false
+	if not _pending.is_empty():
+		_late = _pending
+	_pending = intent
+	_deadline = Time.get_ticks_msec() + TIMEOUT_MS
+	return true
+
+func battle_request(intent: Dictionary) -> void:
+	if _owner._placement_role() != _owner.Role.BATTLE:
+		return
+	var world: Node = _api.get_game()
+	var net := world.get("supply") as SupplyNet
+	var layer := world.get("command") as CommandLayer
+	if not is_instance_valid(net) or not NetWorks.outer(world):
+		return
+	var seq = intent.get("seq")
+	if not seq is int or seq <= int(net.get_meta("bp_route_last_request", 0)):
+		return
+	net.set_meta("bp_route_last_request", seq)
+	var id = intent.get("id")
+	var f := world.net_game.obj(id) as Fob if id is int and id > 0 else null
+	var network = _owner._route_network
+	var result := {}
+	if (network != null and net == _owner._route_supply and is_instance_valid(layer)
+			and not world.match_over and is_instance_valid(f) and f.net == net
+			and f.team == layer.team and layer._ally_owns(f) and _valid_points(intent.get("points"))
+			and intent.get("stamp") == network.split_stamp(f)):
+		result = network.split_commit(net, f, intent.points)
+	var reply := {"seq": seq, "reason": "Route changed or the edit is unavailable."}
+	if not result.is_empty():
+		reply = {"seq": seq, "id": id, "state": result}
+	NetWorks.root(world, func(): return null, [NetWorks.Ev.CROSSINGS, TAG, reply])
+
+func receive(reply: Dictionary, net: SupplyNet) -> void:
+	if (_owner._placement_role() != _owner.Role.WINDOW or not Net.puppet()
+			or net != _owner._route_supply or not reply.get("seq") is int or reply.seq <= 0):
+		return
+	var seq: int = reply.seq
+	var intent: Dictionary
+	if seq == _pending.get("seq", 0):
+		intent = _pending
+		_pending = {}
+		_deadline = 0
+	elif seq == _late.get("seq", 0):
+		# A late commit may still bring the window up to date. It cannot
+		# release the current request, and it must match the installed base.
+		intent = _late
+		_late = {}
+	else:
+		return
+	if reply.has("reason"):
+		_api.show_toast(reply.reason, "warn")
+		return
+	var f := net.game.net_game.obj(intent.id) as Fob
+	var network = _owner._route_network
+	if (reply.get("id") != intent.id or not is_instance_valid(f) or f.net != net
+			or network == null or not network.split_editable(net, f)
+			or network.split_stamp(f) != intent.stamp):
+		_api.show_toast("Supply route changed before confirmation.", "warn")
+		return
+	network.split_install(net, f, reply.state)
+
+func _valid_points(points: Variant) -> bool:
+	if not points is PackedVector2Array or points.size() > 64:
+		return false
+	for point: Vector2 in points:
+		if not point.is_finite():
+			return false
+	return true

@@ -1,13 +1,4 @@
 # Appended to preview/command.gd for local play before the optional preview layers.
-var _bf_route_overlay: Control
-
-func _bf_hide_supply_line(f: Fob) -> bool:
-	if (not is_instance_valid(_bf_route_overlay) or not _bf_local_input()
-			or build_mode or placing_order() or game._noinput or game.match_over
-			or game.view_below or spectating or out_watching):
-		return false
-	return _bf_route_overlay.call(&"replaces_supply_line", selected_fob, f)
-
 func _remake_brush(preview := true) -> void:
 	if _brush_raw.size() < 2 or not _bf_crossing_brush(_brush_kind):
 		super._remake_brush(preview)
@@ -42,14 +33,6 @@ func ground_error(t: int, at: Vector3, side: int) -> String:
 	var why := super.ground_error(t, at, side)
 	game.remove_meta("bp_facility_turn")
 	return why
-
-func _unhandled_input(event: InputEvent) -> void:
-	if _bf_local_input():
-		var editor = _bf_placement._route_editor
-		if editor != null and editor.command == self and editor.take_unhandled(event):
-			get_viewport().set_input_as_handled()
-			return
-	super._unhandled_input(event)
 
 func _take_input(event: InputEvent) -> void:
 	if (event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT

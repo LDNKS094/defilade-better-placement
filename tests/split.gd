@@ -17,8 +17,9 @@ func _role_error(game, expected: String) -> String:
 			return "%s entered as %s, expected %s" % [node.name, role, expected]
 	if expected == "battle" and (game.command.has_method("_bf_placing") or game.arena.has_signal("_bf_box_changed")):
 		return "Preview hooks on battle process"
-	if game.supply.get("_bf_route_search") != null:
-		return "Route editing enabled in split mode"
+	if (game.supply.get("_bf_route_search") == null
+			or game.supply.has_method("_bf_publish_route_changes")):
+		return "Unexpected split route or trench hooks"
 	return ""
 
 func _battle_role(_request: Dictionary) -> void:
@@ -62,7 +63,7 @@ func _preview_case() -> String:
 	if not c.has_method("_bf_draw_models") or c.has_method("_bf_managed") or not c.get("_bf_window_preview"):
 		return "Window command hooks"
 	var bp = c._bf_placement
-	if bp._route_editor != null or not g.arena.has_signal("_bf_box_changed"):
+	if bp._route_editor == null or not g.arena.has_signal("_bf_box_changed"):
 		return "Window overlay dependencies"
 	c._test_ground = g.supply.fobs[0].global_position + Vector3(0, 0, -85)
 	c.build_mode = true
