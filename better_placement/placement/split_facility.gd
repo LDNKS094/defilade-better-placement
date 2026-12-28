@@ -4,6 +4,12 @@ var _bf_facility_owner: Node
 var _bf_free_rotation: bool
 
 func _commit_area() -> void:
+	if (tool == Tool.TANKPIT and _bf_free_rotation and net_mouse != null
+			and is_instance_valid(_bf_facility_owner) and _bf_facility_owner._placement_role() == _bf_facility_owner.Role.BATTLE):
+		var yaw := atan2(_pit_face.x, _pit_face.z)
+		if is_finite(yaw) and not is_zero_approx(sin(yaw)) and not is_zero_approx(cos(yaw)):
+			_bf_facility_owner._pit.commit(self, yaw, _bf_facility_owner._pit, _bf_facility_owner._collision.solid_boxes)
+			return
 	var base := tool in [Tool.FOB, Tool.BUNKER_FORT]
 	if (net_mouse == null or not is_instance_valid(_bf_facility_owner)
 			or (not base and tool not in _bf_facility_owner._tools.SPLIT_FACILITY_TOOLS)

@@ -40,6 +40,8 @@ func _ghost_area(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorAr
 	var _timing = _bf_placement._measure(&"area_preview") if _bf_local_input() else null
 	var managed: bool = _bf_placing() and _bf_placement._sync() and _bf_placement._command == self
 	if _bf_window_preview:
+		if managed and tool == Tool.TANKPIT:
+			_bf_placement._prepare_area()
 		managed = managed and has_method("_bf_clear_models") and tool != Tool.TANKPIT
 		if managed and (_bf_placement._tools.is_base(tool) or tool in _bf_placement._tools.SPLIT_FACILITY_TOOLS):
 			_bf_placement._prepare_area()

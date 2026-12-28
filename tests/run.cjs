@@ -13,6 +13,7 @@ const probes = new Map([
   ['--native-edge', 'native_edge.gd'],
   ['--background', 'background.gd'],
   ['--split', 'split.gd'],
+  ['--split-pit', 'split_pit.gd'],
   ['--split-fob', 'split_fob.gd'],
   ['--split-factory', 'split_factory.gd'],
   ['--split-facilities', 'split_factory.gd'],
@@ -116,7 +117,7 @@ function main(args) {
     .replace('# Include join_rejoin.gd', () => read(path.join(__dirname, 'join_rejoin.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
-  const split = probe === 'split.gd' || splitFactory || splitFob;
+  const split = probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob;
   let fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
     .replaceAll('SOVIET CITY', bridges ? 'DESERT RIVER' : outpostRocks || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))

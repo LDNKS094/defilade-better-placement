@@ -1,0 +1,4 @@
+@id receive_pit_geometry
+@target NetWorks._put_pit
+@match TankPit.new()
+@replace (game.supply.get_meta("bp_receive_pit").call(float(ev[3])) if is_instance_valid(game.supply) and game.supply.has_meta("bp_receive_pit") and game.supply.get_meta("bp_receive_pit").is_valid() else $original) as TankPit

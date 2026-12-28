@@ -172,7 +172,9 @@ func _attach_command(command: CommandLayer, window_preview := false) -> void:
 	var models: bool = _api.get_setting("building_ghost", true)
 	var ranges: bool = _api.get_setting("placement_range", true)
 	var methods: String = _extensions.methods("preview/command.gd")
-	if not window_preview:
+	if window_preview:
+		methods += "\n" + FileAccess.get_file_as_string(_api.resolve_path("placement/window_pit.gd"))
+	else:
 		var local := FileAccess.get_file_as_string(_api.resolve_path("placement/command.gd"))
 		if local.is_empty():
 			_api.log_error("Missing local placement commands")
@@ -180,9 +182,10 @@ func _attach_command(command: CommandLayer, window_preview := false) -> void:
 		methods += "\n" + local
 	var extra := ""
 	var free_rotation: bool = _restore.free_rotation()
-	if free_rotation and not window_preview:
+	if free_rotation:
 		_pit = _extensions.persistent_script("buildings/pit.gd")
-		extra += _pit.COMMAND
+		if not window_preview:
+			extra += _pit.COMMAND
 	if models or ranges:
 		extra += _extensions.methods("preview/grid.gd")
 	if models:
@@ -214,7 +217,10 @@ func _attach_command(command: CommandLayer, window_preview := false) -> void:
 func _attach_split_facility_command(command: CommandLayer) -> void:
 	if _extensions.attach_script(command, "placement/split_facility.gd") != null:
 		command.set("_bf_facility_owner", self)
-		command.set("_bf_free_rotation", _restore.free_rotation())
+		var free_rotation: bool = _restore.free_rotation()
+		command.set("_bf_free_rotation", free_rotation)
+		if free_rotation:
+			_pit = _extensions.persistent_script("buildings/pit.gd")
 
 func _attach_split_world(node: Node, role: Role) -> void:
 	if node is SupplyNet:
@@ -223,14 +229,26 @@ func _attach_split_world(node: Node, role: Role) -> void:
 		if role == Role.WINDOW:
 			node.set_meta("bp_receive_facility", _receive_split_facility.bind(node))
 			node.set_meta("bp_receive_fob", _receive_split_fob.bind(node))
+			node.set_meta("bp_receive_pit", _receive_split_pit)
 		else:
 			node.set_meta("bp_send_facility", true)
 			node.set_meta("bp_send_fob", true)
 	elif role == Role.WINDOW and node is WorkFootprint and not node.has_method("_bf_pits"):
 		if not _preview.is_outline(node) and _extensions.attach_script(node, "buildings/construction.gd") != null:
 			node.set("_bf_native_pits", true)
+	elif node is TrenchNet and _restore.free_rotation():
+		_extensions.attach_script(node, "world/trench.gd")
 	elif (node is CoverSystem or node is TacticalMap) and _restore.free_rotation():
 		_attach_geometry(node)
+
+func _receive_split_pit(yaw: float) -> TankPit:
+	if (_placement_role() == Role.WINDOW and is_instance_valid(_pit) and is_finite(yaw)
+			and not is_zero_approx(sin(yaw)) and not is_zero_approx(cos(yaw))):
+		var pit: TankPit = _pit.new()
+		pit.set("_bf_yaw", yaw)
+		pit.set("_bf_slice", _collision.solid_boxes)
+		return pit
+	return TankPit.new()
 
 func _receive_split_facility(facility: Facility, event: Array, supply: SupplyNet) -> Facility:
 	if (_placement_role() != Role.WINDOW or supply != _api.get_game().get("supply")
@@ -375,7 +393,8 @@ func _input(event: InputEvent) -> void:
 		var game: Node = _api.get_game()
 		var command = game.get("command") if is_instance_valid(game) else null
 		if (_placement_role() != Role.WINDOW or not is_instance_valid(command)
-				or (not _tools.is_base(command.tool) and command.tool not in _tools.SPLIT_FACILITY_TOOLS)):
+				or (command.tool != Tool.TANKPIT and not _tools.is_base(command.tool)
+					and command.tool not in _tools.SPLIT_FACILITY_TOOLS)):
 			return
 	var _timing = _measure(&"input")
 	if _route_editor != null and _route_editor.take_captured(event):

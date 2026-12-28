@@ -5,7 +5,7 @@ var _bf_native_pits := false
 func _collect(t: TrenchNet, who: int, cell: Vector2i, seen: Dictionary,
 		fills: Array[Callable], edges: Array[Callable]) -> void:
 	var meta: Dictionary = t.works[cell].get("meta", {})
-	if not _bf_native_pits and meta.has("pit"):
+	if _bf_draw_pit(meta):
 		meta["bare"] = true
 		return
 	var first := fills.size()
@@ -41,14 +41,19 @@ func _draw_all(t: TrenchNet, who: int) -> void:
 	super._draw_all(t, who)
 	_bf_pits(t, who)
 
+func _bf_draw_pit(meta: Dictionary) -> bool:
+	if not meta.has("pit"):
+		return false
+	if not _bf_native_pits:
+		return true
+	return is_instance_id_valid(meta.pit) and instance_from_id(meta.pit).has_method("_bf_opening")
+
 func _bf_pits(t: TrenchNet, who: int) -> void:
-	if _bf_native_pits:
-		return
 	var seen := {}
 	for cell: Vector2i in t.works:
 		var work: Dictionary = t.works[cell]
 		var meta: Dictionary = work.get("meta", {})
-		if not meta.has("pit") or meta.has("repair") or seen.has(meta.pit):
+		if not _bf_draw_pit(meta) or meta.has("repair") or seen.has(meta.pit):
 			continue
 		var team := int(work.get("team", 0))
 		if who >= 0 and team != who:

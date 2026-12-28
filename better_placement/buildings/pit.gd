@@ -10,24 +10,27 @@ func _commit_area() -> void:
 	if not _bf_oblique_pit(yaw):
 		super._commit_area()
 		return
-	var at := _area_at()
-	_pit_press = Vector3.INF
-	_pit_face = Vector3.ZERO
-	if at.is_finite() and not _erasing:
-		var why := _area_error(at, yaw)
-		if why.is_empty():
-			var before := budget()
-			var pit: TankPit = _bf_placement._pit.new().place(game, team, at, yaw, _bf_placement._collision.solid_boxes)
-			charge(int(RtsSettings.cost(tool)))
-			pit.set_meta("paid", float(before - budget()))
-			_last_click = {"node": weakref(pit), "t": Time.get_ticks_msec()}
-			build_mode = false
-			_dragging = false
-			PlayLog.note("SITED", "%s at %.0f,%.0f  %d supply" % [TOOL_NAME[tool], at.x, at.z, before - budget()])
-		else:
-			PlayLog.note("REFUSED", "%s at %.0f,%.0f  %s" % [TOOL_NAME[tool], at.x, at.z, why])
-	_refresh_ghost()
+	_bf_placement._pit.commit(self, yaw, _bf_placement._pit, _bf_placement._collision.solid_boxes)
 """
+
+static func commit(command: CommandLayer, yaw: float, script: GDScript, slices: Callable) -> void:
+	var at := command._area_at()
+	command._pit_press = Vector3.INF
+	command._pit_face = Vector3.ZERO
+	if at.is_finite() and not command._erasing:
+		var why := check_site(command, at, yaw, slices)
+		if why.is_empty():
+			var before := command.budget()
+			var pit: TankPit = script.new().place(command.game, command.team, at, yaw, slices)
+			command.charge(int(RtsSettings.cost(command.tool)))
+			pit.set_meta("paid", float(before - command.budget()))
+			command._last_click = {"node": weakref(pit), "t": Time.get_ticks_msec()}
+			command.build_mode = false
+			command._dragging = false
+			PlayLog.note("SITED", "%s at %.0f,%.0f  %d supply" % [CommandLayer.TOOL_NAME[command.tool], at.x, at.z, before - command.budget()])
+		else:
+			PlayLog.note("REFUSED", "%s at %.0f,%.0f  %s" % [CommandLayer.TOOL_NAME[command.tool], at.x, at.z, why])
+	command._refresh_ghost()
 
 # Only local oblique placements enter here. Keep TankPit.setup, _stake and construction.
 static func check_site(c: CommandLayer, at: Vector3, yaw: float, slices: Callable) -> String:
