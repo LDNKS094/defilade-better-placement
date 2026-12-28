@@ -13,6 +13,7 @@ const probes = new Map([
   ['--native-edge', 'native_edge.gd'],
   ['--background', 'background.gd'],
   ['--split', 'split.gd'],
+  ['--split-factory', 'split_factory.gd'],
   ['--outpost', 'outpost.gd'],
   ['--outpost-rocks', 'outpost.gd'],
   ['--road-planks', 'road_planks.gd'],
@@ -35,6 +36,8 @@ const modifiers = new Map([
   ['--static', null],
   ['--keep', null],
   ['--no-fade', '--follow'],
+  ['--factory-four-way', '--split-factory'],
+  ['--no-previews', '--split-factory'],
   ['--edits', '--follow'],
   ['--vanilla', '--bridges'],
 ]);
@@ -94,13 +97,18 @@ function main(args) {
   const edits = flags.has('--edits');
   const vanilla = flags.has('--vanilla');
   const outpostRocks = selection === '--outpost-rocks';
+  const splitFactory = probe === 'split_factory.gd';
+  const factoryFree = !flags.has('--factory-four-way');
+  const previews = !flags.has('--no-previews');
   const body = read(path.join(__dirname, probe))
+    .replace('const FACTORY_FREE := true', () => 'const FACTORY_FREE := ' + factoryFree)
+    .replace('const FACTORY_PREVIEWS := true', () => 'const FACTORY_PREVIEWS := ' + previews)
     .replace('const OUTPOST_ROCKS := false', () => 'const OUTPOST_ROCKS := ' + outpostRocks)
     .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')))
     .replace('# Include join_rejoin.gd', () => read(path.join(__dirname, 'join_rejoin.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
-  const split = probe === 'split.gd';
+  const split = probe === 'split.gd' || splitFactory;
   let fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
     .replaceAll('SOVIET CITY', bridges ? 'DESERT RIVER' : outpostRocks || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
@@ -128,6 +136,22 @@ function main(args) {
     write(entry, read(entry).replace('func _on_layer_added(node: Node) -> void:',
       'func _on_layer_added(node: Node) -> void:\n\tif node is CommandLayer or node is TacticalMap or node is SupplyNet or node is Arena:\n\t\tnode.set_meta("test_role", Role.keys()[_placement_role()])'));
   }
+  if (splitFactory) {
+    const battle = local('mods/better_placement/placement/split_factory.gd');
+    const entry = local('mods/better_placement/main.gd');
+    write(battle, read(battle)
+      .replace('\tvar added := Callable()', [
+        '\tvar count: int = game.supply.facilities.size()',
+        '\tvar reason := Facility.placement_error(game, _area_at(), team, Facility.Kind.FACTORY)',
+        '\tvar added := Callable()',
+      ].join('\n')) + [
+      '', '\tif Engine.has_meta("test_factory_commit"):',
+      '\t\tEngine.get_meta("test_factory_commit").call(game, axis, reason, count)', '',
+    ].join('\n'));
+    const receive = 'func _receive_split_factory(factory: Facility, event: Array, supply: SupplyNet) -> Facility:';
+    write(entry, read(entry).replace(receive, receive +
+      '\n\tfactory.set_meta("test_fac_event", [event.size(), event.size() == 8 and event[6] is Dictionary and event[6].has("bp_yaw"), event.back() is PackedInt32Array])'));
+  }
   if (split || probe === 'follow.gd' || probe === 'placement.gd') {
     const command = local('mods/better_placement/preview/command.gd');
     fs.appendFileSync(command, [
@@ -152,8 +176,8 @@ function main(args) {
   write(local('mods/ai_test/main.gd'), fixture + '\n' + body);
   for (const phase of save ? ['save', 'restore'] : ['test']) {
     write(path.join(profile,'defiladese_config.json'),JSON.stringify({battle_process: split ? 'two' : undefined, mod_settings:{better_placement:{
-      free_rotation: factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
-      building_ghost:phase !== 'restore', placement_range:true, range_fade:selection !== '--native-edge' && (probe !== 'follow.gd' || !flags.has('--no-fade'))
+      free_rotation: splitFactory ? factoryFree : factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
+      building_ghost:previews && phase !== 'restore', placement_range:previews, range_fade:selection !== '--native-edge' && (probe !== 'follow.gd' || !flags.has('--no-fade'))
     }}}));
     const log = local(phase + '.log');
     const run = cp.spawnSync(local('Defilade.exe'), [

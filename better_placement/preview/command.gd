@@ -34,6 +34,8 @@ func _ghost_area(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorAr
 	var managed: bool = _bf_placing() and _bf_placement._sync() and _bf_placement._command == self
 	if _bf_window_preview:
 		managed = managed and has_method("_bf_clear_models") and tool != Tool.TANKPIT
+		if managed and tool == Tool.FACTORY:
+			_bf_placement._prepare_area()
 	elif managed:
 		_bf_placement._prepare_area()
 	_bf_replacing_base = managed and _bf_placement._tools.is_base(tool)

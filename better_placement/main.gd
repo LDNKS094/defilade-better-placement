@@ -124,6 +124,8 @@ func _on_layer_added(node: Node) -> void:
 			_clear_route_network()
 		if _command_role in [Role.LOCAL, Role.WINDOW]:
 			_attach_command(node, _command_role == Role.WINDOW)
+		elif _command_role == Role.BATTLE:
+			_attach_factory_command(node)
 		if _command_role == Role.LOCAL:
 			_api.get_game().set_meta(_restore.MODE, node.get("_bf_free_rotation"))
 	elif node is Arena and not node.has_signal("_bf_box_changed"):
@@ -144,8 +146,11 @@ func _on_layer_added(node: Node) -> void:
 			# Let native setup finish assigning the foreground mask before allocating its render pass.
 			_preallocate_range_mask.call_deferred(node)
 	elif node is WorkFootprint or node is CoverSystem or node is TacticalMap or node is TrenchNet or node is SupplyNet:
-		if _single_process_game():
+		var role := _placement_role()
+		if role == Role.LOCAL:
 			_attach_world(node)
+		elif role in [Role.WINDOW, Role.BATTLE]:
+			_attach_split_world(node, role)
 
 func _on_command_exited(command_id: int) -> void:
 	if command_id == _role_command_id:
@@ -166,8 +171,6 @@ func _attach_command(command: CommandLayer, window_preview := false) -> void:
 	var _timing = _measure(&"setup")
 	var models: bool = _api.get_setting("building_ghost", true)
 	var ranges: bool = _api.get_setting("placement_range", true)
-	if window_preview and not (models or ranges):
-		return
 	var methods: String = _extensions.methods("preview/command.gd")
 	if not window_preview:
 		var local := FileAccess.get_file_as_string(_api.resolve_path("placement/command.gd"))
@@ -176,8 +179,8 @@ func _attach_command(command: CommandLayer, window_preview := false) -> void:
 			return
 		methods += "\n" + local
 	var extra := ""
-	var free_rotation: bool = not window_preview and _restore.free_rotation()
-	if free_rotation:
+	var free_rotation: bool = _restore.free_rotation()
+	if free_rotation and not window_preview:
 		_pit = _extensions.persistent_script("buildings/pit.gd")
 		extra += _pit.COMMAND
 	if models or ranges:
@@ -207,6 +210,34 @@ func _attach_command(command: CommandLayer, window_preview := false) -> void:
 		command.set("_bf_free_rotation", free_rotation)
 		if ranges:
 			command.set("_bf_range_fade", _api.get_setting("range_fade", true))
+
+func _attach_factory_command(command: CommandLayer) -> void:
+	if _extensions.attach_script(command, "placement/split_factory.gd") != null:
+		command.set("_bf_factory_owner", self)
+		command.set("_bf_free_rotation", _restore.free_rotation())
+
+func _attach_split_world(node: Node, role: Role) -> void:
+	if node is SupplyNet:
+		if role == Role.WINDOW:
+			node.set_meta("bp_receive_factory", _receive_split_factory.bind(node))
+		else:
+			node.set_meta("bp_send_factory", true)
+	elif (node is CoverSystem or node is TacticalMap) and _restore.free_rotation():
+		_attach_geometry(node)
+
+func _receive_split_factory(factory: Facility, event: Array, supply: SupplyNet) -> Facility:
+	if (_placement_role() != Role.WINDOW or supply != _api.get_game().get("supply")
+			or event.size() != 8 or event[3] != Facility.Kind.FACTORY
+			or not event.back() is PackedInt32Array or not event[6] is Dictionary):
+		return factory
+	var yaw = event[6].get("bp_yaw")
+	if yaw is float and is_finite(yaw):
+		_attach_building(factory, Tool.FACTORY, Basis(Vector3.UP, yaw).z)
+	return factory
+
+func _on_split_factory_added(node: Node, supply: SupplyNet, axis: Vector3) -> void:
+	if node is Facility and node.get_parent() == supply and _attach_building(node, Tool.FACTORY, axis):
+		node.set_meta("bp_split_factory", true)
 
 func _attach_world(node: Node) -> void:
 	if node is WorkFootprint and not node.has_method("_bf_pits"):
@@ -311,8 +342,14 @@ func _sync() -> bool:
 	return tool >= 0
 
 func _input(event: InputEvent) -> void:
-	if _command_role != Role.LOCAL:
+	if _command_role != Role.LOCAL and _command_role != Role.WINDOW:
 		return
+	if _command_role == Role.WINDOW:
+		var game: Node = _api.get_game()
+		var command = game.get("command") if is_instance_valid(game) else null
+		if (_placement_role() != Role.WINDOW or not is_instance_valid(command)
+				or command.tool != Tool.FACTORY):
+			return
 	var _timing = _measure(&"input")
 	if _route_editor != null and _route_editor.take_captured(event):
 		get_viewport().set_input_as_handled()
@@ -410,6 +447,11 @@ func _register_vehicle(factory: Facility, unit: Vehicle) -> void:
 	unit.call("_bf_align", factory)
 
 func _commit() -> void:
+	if _command_role == Role.WINDOW:
+		_command.set("_pit_face", _direction)
+		_submit()
+		_command.call("_refresh_ghost")
+		return
 	# Offline setup supplies the direction. Do not also submit a native grid turn.
 	if _tool not in [Tool.TANKPIT, Tool.OUTPOST]:
 		_command.set("_pit_face", Vector3.ZERO)
