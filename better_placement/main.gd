@@ -603,8 +603,7 @@ func _sync_route_editor() -> void:
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_route_editor = _api.load_script("routes/editor.gd").new(command, _route_network, overlay)
 	_route_editor.shared = _api.load_script("routes/shared.gd").new(_route_network)
-	if _command_role == Role.LOCAL:
-		_route_editor.menu = _api.load_script("routes/menu.gd").new()
+	_route_editor.menu = _api.load_script("routes/menu.gd").new()
 
 func _clear_route_network() -> void:
 	if _split_routes != null:

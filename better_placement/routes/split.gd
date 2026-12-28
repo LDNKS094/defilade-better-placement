@@ -33,11 +33,11 @@ func request(f: Fob, source: Dictionary) -> bool:
 			or net != _owner._route_supply or not Net.puppet()):
 		return false
 	var id: int = world.net_game.id_of(f)
-	var points = source.get("points")
-	if id <= 0 or not _valid_points(points):
+	var request := _encode_request(world, source)
+	if id <= 0 or request.is_empty():
 		return false
 	_latest = maxi(_latest + 1, Time.get_ticks_usec())
-	var intent := {"seq": _latest, "id": id, "points": points,
+	var intent := {"seq": _latest, "id": id, "request": request,
 		"stamp": _owner._route_network.split_stamp(f)}
 	if not _api.in_battle(ACTION, intent):
 		_api.show_toast("Could not send supply route edit.", "warn")
@@ -63,15 +63,21 @@ func battle_request(intent: Dictionary) -> void:
 	var id = intent.get("id")
 	var f := world.net_game.obj(id) as Fob if id is int and id > 0 else null
 	var network = _owner._route_network
+	var request := _decode_request(world, net, intent.get("request", {}))
 	var result := {}
+	var reason := "Route changed or the edit is unavailable."
 	if (network != null and net == _owner._route_supply and is_instance_valid(layer)
 			and not world.match_over and is_instance_valid(f) and f.net == net
-			and f.team == layer.team and layer._ally_owns(f) and _valid_points(intent.get("points"))
+			and f.team == layer.team and layer._ally_owns(f) and not request.is_empty()
 			and intent.get("stamp") == network.split_stamp(f)):
-		result = network.split_commit(net, f, intent.points)
-	var reply := {"seq": seq, "reason": "Route changed or the edit is unavailable."}
+		result = network.split_commit(net, f, request)
+		if result.is_empty() and request.kind == "upstream":
+			reason = network.split_upstream_refusal(net, f, request.to, reason)
+	var reply := {"seq": seq, "reason": reason}
 	if not result.is_empty():
 		reply = {"seq": seq, "id": id, "state": result}
+		if request.kind == "upstream":
+			reply["to_id"] = intent.request.to_id
 	NetWorks.root(world, func(): return null, [NetWorks.Ev.CROSSINGS, TAG, reply])
 
 func receive(reply: Dictionary, net: SupplyNet) -> void:
@@ -101,7 +107,47 @@ func receive(reply: Dictionary, net: SupplyNet) -> void:
 			or network.split_stamp(f) != intent.stamp):
 		_api.show_toast("Supply route changed before confirmation.", "warn")
 		return
-	network.split_install(net, f, reply.state)
+	var request := _decode_request(net.game, net, intent.request)
+	if (request.is_empty() or reply.get("to_id") != intent.request.get("to_id")
+			or (request.kind == "upstream" and not network.split_upstream_refusal(net, f, request.to, "").is_empty())):
+		_api.show_toast("Supply route target changed before confirmation.", "warn")
+		return
+	var target := {"to": request.to} if request.kind == "upstream" else {}
+	network.split_install(net, f, reply.state, target)
+
+func _encode_request(world: Node, source: Dictionary) -> Dictionary:
+	match source.get("kind", "points"):
+		"points":
+			if _valid_points(source.get("points")):
+				return {"kind": "points", "points": source.points}
+		"upstream":
+			if not source.has("to"):
+				return {}
+			if typeof(source.to) == TYPE_NIL:
+				return {"kind": "upstream", "to_id": 0}
+			if is_instance_valid(source.to):
+				var id: int = world.net_game.id_of(source.to)
+				if id > 0:
+					return {"kind": "upstream", "to_id": id}
+	return {}
+
+func _decode_request(world: Node, net: SupplyNet, wire: Variant) -> Dictionary:
+	if not wire is Dictionary:
+		return {}
+	match wire.get("kind"):
+		"points":
+			if _valid_points(wire.get("points")):
+				return wire
+		"upstream":
+			var id = wire.get("to_id")
+			if not id is int or id < 0:
+				return {}
+			if id == 0:
+				return {"kind": "upstream", "to": null}
+			var to := world.net_game.obj(id) as Fob
+			if is_instance_valid(to) and not to.is_queued_for_deletion() and net.fobs.has(to) and world.net_game.id_of(to) == id:
+				return {"kind": "upstream", "to": to}
+	return {}
 
 func _valid_points(points: Variant) -> bool:
 	if not points is PackedVector2Array or points.size() > 64:

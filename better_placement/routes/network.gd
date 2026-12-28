@@ -101,6 +101,8 @@ func _upstream_targets(f: Fob, include_refusals: bool) -> Array[Dictionary]:
 		if not is_instance_valid(to) or to.team != f.team or not to.built or to.hp <= 0:
 			continue
 		var target: Dictionary = _constraints.upstream_target(net, f, to, owners)
+		if split_mode and not target.has("refusal") and not _split_chain(net, to):
+			target = {"at": Vector3.INF, "to": to, "refusal": "SHARED ROUTE UNAVAILABLE"}
 		if not target.has("refusal") or include_refusals:
 			result.append(target)
 	return result
@@ -223,7 +225,7 @@ func apply(f: Fob, candidate: Dictionary) -> bool:
 
 
 func _plan(net: SupplyNet, f: Fob, request: Dictionary) -> Dictionary:
-	if split_mode and (request.get("kind") != "points" or not split_editable(net, f)):
+	if split_mode and (request.get("kind") not in ["points", "upstream"] or not split_editable(net, f)):
 		return {}
 	var tx := _transaction(net)
 	var id := f.get_instance_id()
@@ -241,7 +243,7 @@ func _plan(net: SupplyNet, f: Fob, request: Dictionary) -> Dictionary:
 		"upstream":
 			var to = request.get("to")
 			var target: Dictionary = _constraints.upstream_target(net, f, to, _constraints.state_owners(tx.state))
-			if target.has("refusal"):
+			if target.has("refusal") or (split_mode and (target.has("detach") or not _split_chain(net, to))):
 				return {}
 			var detach: int = target.get("detach", 0)
 			if detach != 0:
@@ -279,7 +281,11 @@ func _plan(net: SupplyNet, f: Fob, request: Dictionary) -> Dictionary:
 				return {}
 		_:
 			return {}
-	return tx if _build_transaction(net, tx) else {}
+	if not _build_transaction(net, tx):
+		return {}
+	if split_mode and not _split_plans(net, f, tx):
+		return {}
+	return tx
 
 
 func _transaction(net: SupplyNet, normalize: bool = true) -> Dictionary:
@@ -614,8 +620,8 @@ func waypoint_ends(roads: Array, points: PackedVector2Array, count: int,
 		shared_indices: PackedInt32Array = PackedInt32Array(), branch: bool = false) -> PackedInt32Array:
 	return _solver.waypoint_ends(roads, points, count, shared_indices, branch)
 
-# Split edits are limited to an independent branch and ordinary points.
-func split_editable(net: SupplyNet, f: Fob) -> bool:
+# Split edits can change one branch. Native descendants derive their haul path from it.
+func _split_branch(net: SupplyNet, f: Fob) -> bool:
 	if _constraints.supply_for(f) != net or not net.is_live(f):
 		return false
 	var link: Dictionary = _solver.link_at(net, f.get_instance_id(), {})
@@ -627,8 +633,57 @@ func split_editable(net: SupplyNet, f: Fob) -> bool:
 	for marker: int in edit.get("markers", []):
 		if marker != 0:
 			return false
-	for child: Fob in net.fobs:
-		if is_instance_valid(child) and _solver.link_at(net, child.get_instance_id(), {}).get("to") == f:
+	return true
+
+
+func _split_chain(net: SupplyNet, upstream: Fob) -> bool:
+	var seen := {}
+	while upstream != null:
+		if not _split_branch(net, upstream) or seen.has(upstream):
+			return false
+		seen[upstream] = true
+		upstream = _solver.link_at(net, upstream.get_instance_id(), {}).get("to")
+	return true
+
+
+func split_upstream_refusal(net: SupplyNet, f: Fob, to: Fob, fallback: String) -> String:
+	var target: Dictionary = _constraints.upstream_target(net, f, to, {})
+	if target.has("refusal"):
+		return target.refusal
+	if target.has("detach") or not _split_chain(net, to):
+		return "SHARED ROUTE UNAVAILABLE"
+	return fallback
+
+
+func _split_descendants(net: SupplyNet, f: Fob) -> Array[Fob]:
+	var chain: Array[Fob] = [f]
+	var cursor := 0
+	while cursor < chain.size():
+		var parent: Fob = chain[cursor]
+		cursor += 1
+		for child: Fob in net.fobs:
+			if is_instance_valid(child) and child not in chain and net.links.get(child.get_instance_id(), {}).get("to") == parent:
+				chain.append(child)
+	return chain
+
+
+func split_editable(net: SupplyNet, f: Fob) -> bool:
+	if not _split_branch(net, f) or not _split_chain(net, net.links[f.get_instance_id()].get("to")):
+		return false
+	for child in _split_descendants(net, f).slice(1):
+		if not _split_branch(net, child):
+			return false
+	return true
+
+
+func _split_plans(net: SupplyNet, f: Fob, tx: Dictionary) -> bool:
+	var id := f.get_instance_id()
+	if tx.plans.size() != 1 or not tx.plans.has(id):
+		return false
+	for child in _split_descendants(net, f).slice(1):
+		var link: Dictionary = net.links[child.get_instance_id()]
+		var path: PackedVector3Array = _solver.full_path(net, child, link, link.roads, tx.links)
+		if path.is_empty() or net._route_cut(path):
 			return false
 	return true
 
@@ -639,17 +694,19 @@ func split_stamp(f: Fob) -> String:
 		return ""
 	var link: Dictionary = _solver.link_at(net, f.get_instance_id(), {})
 	var edit: Dictionary = _constraints.edit_for(f, link)
-	var data := [_records._signature(link), _wire_roads(link.get("roads", [])), link.get("wet", false),
+	var upstream: Fob = link.get("to")
+	var upstream_id: int = net.game.net_game.id_of(upstream) if is_instance_valid(upstream) else 0
+	var data := [upstream_id, _records._signature(link), _wire_roads(link.get("roads", [])), link.get("wet", false),
 		edit.get("points", PackedVector2Array()), edit.get("manual", false)]
 	return var_to_bytes(data).hex_encode().sha256_text()
 
 
-func split_commit(net: SupplyNet, f: Fob, points: PackedVector2Array) -> Dictionary:
+func split_commit(net: SupplyNet, f: Fob, request: Dictionary) -> Dictionary:
 	if not split_editable(net, f):
 		return {}
-	var tx := _plan(net, f, {"kind": "points", "points": points})
+	var tx := _plan(net, f, request)
 	var id := f.get_instance_id()
-	if tx.is_empty() or tx.plans.size() != 1 or not tx.plans.has(id) or not tx.plans[id].target.is_empty():
+	if tx.is_empty():
 		return {}
 	var route: Dictionary = tx.plans[id].route
 	if route.roads.size() > 2048 or route.fresh.size() > 2048:
@@ -661,11 +718,11 @@ func split_commit(net: SupplyNet, f: Fob, points: PackedVector2Array) -> Diction
 			"join": edit.join, "manual": edit.manual, "editable_count": edit.editable_count}}
 
 
-func split_install(net: SupplyNet, f: Fob, result: Dictionary) -> void:
+func split_install(net: SupplyNet, f: Fob, result: Dictionary, target: Dictionary) -> void:
 	var id := f.get_instance_id()
 	var route := {"roads": _unwire_roads(result.roads), "fresh": _unwire_roads(result.fresh),
 		"end": result.end, "editable_count": result.edit.editable_count}
-	var updated := _route_link(_solver.link_at(net, id, {}), route, {})
+	var updated := _route_link(_solver.link_at(net, id, {}), route, target)
 	_commit(net, {"plans": {id: {"route": route}}, "state": {id: result.edit},
 		"links": {id: updated}, "owners": {id: 0}, "next_group": _next_group})
 

@@ -160,6 +160,11 @@ func probe() -> String:
 	if waypoint.is_empty() or not network.apply(f, waypoint):
 		return "Could not add a waypoint before reselecting the supply entry"
 	var with_waypoint: Dictionary = net.links[id].duplicate(true)
+	if not network.preview_upstream(f, f).is_empty():
+		return "A FOB with a waypoint accepted itself as upstream"
+	if (network.current(f).points != waypoint.points or net.links[id] != with_waypoint
+			or net.haul_path(f) != waypoint.path):
+		return "Refusing upstream reselection discarded the existing waypoint"
 	var reselected: Dictionary = network.preview_upstream(f, null)
 	if reselected.is_empty() or not reselected.points.is_empty():
 		return "Reselecting the supply entry did not clear the old waypoint in preview"
@@ -173,5 +178,5 @@ func probe() -> String:
 			or reselected.path[0].distance_to(entry) > 1.0):
 		return "Reselecting the entry did not install its route without the old waypoint"
 
-	print("PROBE upstream entry selection, cycle rejection, waypoint removal and reselection passed")
+	print("PROBE upstream entry selection, cycle rejection, waypoint removal, refusal retaining points and successful reselection clearing points passed")
 	return ""
