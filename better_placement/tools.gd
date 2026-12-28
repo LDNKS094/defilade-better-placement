@@ -7,6 +7,14 @@ static func facility_kind(tool: int) -> int:
 		return -1
 	return CommandLayer.TOOL_FACILITY[tool]
 
+const SPLIT_FACILITY_TOOLS := [Tool.BARRACKS, Tool.FACTORY, Tool.RESEARCH, Tool.HELIPAD, Tool.MEDIC_TENT, Tool.SILO]
+
+static func split_facility_tool(kind: int) -> int:
+	for tool: int in SPLIT_FACILITY_TOOLS:
+		if facility_kind(tool) == kind:
+			return tool
+	return -1
+
 static func is_base(tool: int) -> bool:
 	return tool in [Tool.FOB, Tool.BUNKER_FORT]
 

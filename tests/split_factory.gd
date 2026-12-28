@@ -1,5 +1,6 @@
 const FACTORY_FREE := true
 const FACTORY_PREVIEWS := true
+const CHECK_ORDINARY := false
 const FACTORY_REPORT := "user://factory-"
 const Tool = CommandLayer.Tool
 var factory_api
@@ -10,6 +11,8 @@ func split_setup(api) -> bool:
 	api.register_battle_action("factory_mode", _battle_mode)
 	api.register_battle_action("factory_complete", _battle_complete)
 	api.register_battle_action("factory_plain", _battle_plain)
+	api.register_battle_action("prepare_facilities", _prepare_facilities)
+	api.register_battle_action("release_helipad", _battle_release_helipad)
 	if api.where() == "battle":
 		Engine.set_meta("test_factory_commit", _battle_commit)
 		return true
@@ -33,7 +36,7 @@ func _wait_report(name: String, frames := 300) -> Dictionary:
 func _battle_mode(_payload: Dictionary) -> void:
 	var game = factory_api.get_game()
 	_report("mode", {"role": factory_api.where(), "rotation": game.command.get("_bf_free_rotation"),
-		"geometry": game.map.has_method("_bf_solid"), "command": "_bf_factory_owner" in game.command})
+		"geometry": game.map.has_method("_bf_solid"), "command": "_bf_facility_owner" in game.command})
 
 func _battle_commit(game: Node, axis: Vector3, reason: String, count: int) -> void:
 	factory_attempt += 1
@@ -49,7 +52,7 @@ func _collision_state(factory: Facility, axis: Vector3) -> Dictionary:
 	for box in boxes:
 		if box.has("_bf_rects"):
 			roots += 1
-		if FACTORY_FREE and (not box.has("_bf_part") or not box._bf_part.basis.z.is_equal_approx(axis)):
+		if FACTORY_FREE and factory.kind != Facility.Kind.HELIPAD and (not box.has("_bf_part") or not box._bf_part.basis.z.is_equal_approx(axis)):
 			wrong += 1
 	return {"built": factory.built, "boxes": boxes.size(), "roots": roots, "wrong": wrong}
 
@@ -61,24 +64,27 @@ func _factory_by_id(game: Node, id: int) -> Facility:
 
 func _battle_complete(payload: Dictionary) -> void:
 	var game: Node = factory_api.get_game()
-	var factory := _factory_by_id(game, int(payload.id))
-	if factory == null or not factory.has_method("_bf_on_lane"):
-		_report("built", {"error": "Missing BP factory on battle process"})
+	var id := int(payload.id)
+	var name := "built-" + str(id)
+	var factory := _factory_by_id(game, id)
+	if factory == null or not factory.has_meta("bp_tool"):
+		_report(name, {"error": "Missing BP facility on battle process"})
 		return
 	var axis: Vector3 = payload.axis
-	var error := _exit_error(factory, axis)
 	var tr = game.trench
 	var keys: Array = [factory.site_cell]
 	if not tr.works.has(factory.site_cell) or not NetWorks.outer(game):
-		_report("built", {"error": "Missing completion context"})
+		_report(name, {"error": "Missing completion context"})
 		return
 	tr.works[factory.site_cell].done = true
 	NetWorks.root(game, tr.finish_works.bind(keys), [NetWorks.Ev.DONE, keys])
 	var state := _collision_state(factory, axis)
-	state["error"] = error
+	state["error"] = _facility_geometry_error(factory, axis, true)
+	state["tool"] = factory.get_meta("bp_tool", -1)
+	state["kind"] = factory.kind
 	state["yaw"] = factory.rotation.y
 	state["cells"] = _encode_cells(Array(factory.pad_cells))
-	_report("built", state)
+	_report(name, state)
 
 func _encode_cells(cells: Array) -> Array:
 	var encoded := []
@@ -102,17 +108,18 @@ func _same_cells(encoded: Variant, cells: Array) -> bool:
 
 func _battle_plain(payload: Dictionary) -> void:
 	var game: Node = factory_api.get_game()
+	var kind := int(payload.kind)
 	for z in range(-56, 57, 4):
 		for x in range(-56, 57, 4):
 			var at: Vector3 = payload.base + Vector3(x, 0, z)
-			if Facility.placement_error(game, at, payload.team, Facility.Kind.FACTORY) != "":
+			if Facility.placement_error(game, at, payload.team, kind) != "":
 				continue
-			var factory: Facility = game.supply.build_facility(at, payload.team, Facility.Kind.FACTORY)
+			var factory: Facility = game.supply.build_facility(at, payload.team, kind)
 			if is_instance_valid(factory):
 				_report("plain", {"id": game.net_game.id_of(factory), "cells": _encode_cells(Array(factory.pad_cells)),
 					"yaw": factory.rotation.y, "marked": factory.has_meta("bp_tool")})
 				return
-	_report("plain", {"error": "No legal original factory site"})
+	_report("plain", {"error": "No legal original facility site"})
 
 func _exit_error(factory: Facility, axis: Vector3) -> String:
 	if not factory.global_basis.z.is_equal_approx(axis):
@@ -169,6 +176,8 @@ func probe():
 			or mode.geometry != FACTORY_FREE or not mode.command):
 		return "Wrong battle factory mode: " + str(mode)
 	print("PROBE factory mode window=", c._bf_free_rotation, " battle=", mode.rotation, " previews=", FACTORY_PREVIEWS)
+	if CHECK_ORDINARY:
+		return await _ordinary_facilities(c, Vector3(1, 0, 1).normalized())
 	var bp = c._bf_placement
 	var base: Vector3 = g.supply.fobs[0].global_position
 	c.build_mode = true
@@ -222,7 +231,7 @@ func probe():
 		return "Window: " + error
 	if not factory_api.in_battle("factory_complete", {"id": int(allowed.id), "axis": axis}):
 		return "Could not request battle completion"
-	var built := await _wait_report("built")
+	var built := await _wait_report("built-" + str(int(allowed.id)))
 	if built.is_empty() or built.error != "":
 		return "Invalid battle result: " + str(built)
 	for frame in 300:
@@ -237,7 +246,10 @@ func probe():
 		return "Factory completion mismatch: %s / %s" % [window_built, built]
 	print("PROBE marked factory id=", allowed.id, " yaw=", rad_to_deg(factory.rotation.y),
 		" boxes=", window_built.boxes, " roots=", window_built.roots)
-	if not factory_api.in_battle("factory_plain", {"base": base, "team": c.team}):
+	return await _check_plain(c, base, Facility.Kind.FACTORY)
+
+func _check_plain(c: CommandLayer, base: Vector3, kind: int) -> String:
+	if not factory_api.in_battle("factory_plain", {"base": base, "team": c.team, "kind": kind}):
 		return "Could not request original FAC"
 	var plain := await _wait_report("plain")
 	if plain.is_empty() or plain.has("error") or plain.marked or not is_zero_approx(plain.yaw):
@@ -248,9 +260,11 @@ func probe():
 		native = _factory_by_id(g, int(plain.id))
 		if native != null:
 			break
-	if (native == null or native.has_meta("bp_tool") or native.has_method("_bf_on_lane")
+	if (native == null or native.kind != kind or native.has_meta("bp_tool") or native.has_method("_bf_on_lane")
 			or native.get_meta("test_fac_event", []) != [7, false, true]
 			or not is_zero_approx(native.rotation.y) or not _same_cells(plain.cells, Array(native.pad_cells))):
 		return "Original FAC receipt mismatch"
-	print("PROBE FAC 8 -> 7 with made last, original factory id=", plain.id)
+	print("PROBE FAC 8 -> 7 with made last, original kind=", kind, " id=", plain.id)
 	return ""
+
+# Include split_facilities.gd

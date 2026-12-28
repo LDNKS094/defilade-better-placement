@@ -157,7 +157,9 @@ func _step_factory_departure(delta: float) -> void:
 const BARRACKS_EXIT := """
 func spawn_point() -> Vector3:
 	return to_global(Vector3(0, 0, _hull_at().z + _hull().z * 0.5 + 1.0))
+"""
 
+const BARRACKS_ORDERS := """
 func tick(delta: float) -> void:
 	var first: int = game.soldiers.size()
 	super.tick(delta)

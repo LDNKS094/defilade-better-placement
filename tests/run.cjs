@@ -14,6 +14,7 @@ const probes = new Map([
   ['--background', 'background.gd'],
   ['--split', 'split.gd'],
   ['--split-factory', 'split_factory.gd'],
+  ['--split-facilities', 'split_factory.gd'],
   ['--outpost', 'outpost.gd'],
   ['--outpost-rocks', 'outpost.gd'],
   ['--road-planks', 'road_planks.gd'],
@@ -101,6 +102,8 @@ function main(args) {
   const factoryFree = !flags.has('--factory-four-way');
   const previews = !flags.has('--no-previews');
   const body = read(path.join(__dirname, probe))
+    .replace('# Include split_facilities.gd', () => read(path.join(__dirname, 'split_facilities.gd')))
+    .replace('const CHECK_ORDINARY := false', () => 'const CHECK_ORDINARY := ' + (selection === '--split-facilities'))
     .replace('const FACTORY_FREE := true', () => 'const FACTORY_FREE := ' + factoryFree)
     .replace('const FACTORY_PREVIEWS := true', () => 'const FACTORY_PREVIEWS := ' + previews)
     .replace('const OUTPOST_ROCKS := false', () => 'const OUTPOST_ROCKS := ' + outpostRocks)
@@ -137,20 +140,20 @@ function main(args) {
       'func _on_layer_added(node: Node) -> void:\n\tif node is CommandLayer or node is TacticalMap or node is SupplyNet or node is Arena:\n\t\tnode.set_meta("test_role", Role.keys()[_placement_role()])'));
   }
   if (splitFactory) {
-    const battle = local('mods/better_placement/placement/split_factory.gd');
+    const battle = local('mods/better_placement/placement/split_facility.gd');
     const entry = local('mods/better_placement/main.gd');
     write(battle, read(battle)
       .replace('\tvar added := Callable()', [
         '\tvar count: int = game.supply.facilities.size()',
-        '\tvar reason := Facility.placement_error(game, _area_at(), team, Facility.Kind.FACTORY)',
+        '\tvar reason := Facility.placement_error(game, _area_at(), team, CommandLayer.TOOL_FACILITY[tool])',
         '\tvar added := Callable()',
       ].join('\n')) + [
       '', '\tif Engine.has_meta("test_factory_commit"):',
       '\t\tEngine.get_meta("test_factory_commit").call(game, axis, reason, count)', '',
     ].join('\n'));
-    const receive = 'func _receive_split_factory(factory: Facility, event: Array, supply: SupplyNet) -> Facility:';
+    const receive = 'func _receive_split_facility(facility: Facility, event: Array, supply: SupplyNet) -> Facility:';
     write(entry, read(entry).replace(receive, receive +
-      '\n\tfactory.set_meta("test_fac_event", [event.size(), event.size() == 8 and event[6] is Dictionary and event[6].has("bp_yaw"), event.back() is PackedInt32Array])'));
+      '\n\tfacility.set_meta("test_fac_event", [event.size(), event.size() == 8 and event[6] is Dictionary and event[6].has("bp_yaw"), event.back() is PackedInt32Array])'));
   }
   if (split || probe === 'follow.gd' || probe === 'placement.gd') {
     const command = local('mods/better_placement/preview/command.gd');

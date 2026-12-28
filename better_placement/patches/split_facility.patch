@@ -1,0 +1,11 @@
+@id send_facility_yaw
+@target NetWorks._finish_ev
+@match append(fac.pad_cells.duplicate())
+@replace append_array([fac.pad_cells.duplicate(),{"bp_yaw":fac.rotation.y}] if fac.get_meta("bp_split_facility_kind",-1)==fac.kind and fac.get_parent().has_meta("bp_send_facility") else [fac.pad_cells.duplicate()])
+
+@id receive_facility_yaw
+@target NetWorks._put_facility
+@before sn.add_child(
+@match f
+@after )
+@replace (sn.get_meta("bp_receive_facility").call(f,ev) if sn.has_meta("bp_receive_facility") and sn.get_meta("bp_receive_facility").is_valid() else $original)
