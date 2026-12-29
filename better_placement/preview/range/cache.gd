@@ -51,6 +51,11 @@ var _bases := {}
 var _box_rects: Array[Rect2] = []
 var stone_rects := {}
 var stone_foot: Rect2
+var _fob_shut_foot: Rect2
+var _fob_point_foot: Rect2
+var shut_regions: Array[Rect2] = []
+var staked_regions := {}
+var _stakes_key := -1
 var _stone_revision := 0
 var _changed_boxes := {}
 var _occupied_key := -1
@@ -245,6 +250,38 @@ func _update_box(arena: Arena, index: int, dirty: Dictionary, stones: Dictionary
 		if rect != Rect2():
 			dirty[rect] = true
 
+# Capture only sections that the native StakedGround query considers.
+func _capture_stakes(tr: TrenchNet) -> void:
+	var sections := {}
+	var signature := []
+	for stroke: TrenchNet.Stroke in tr.strokes.values():
+		if stroke.line.is_empty():
+			continue
+		var keys := PackedInt32Array()
+		for i in stroke.spans.size():
+			if tr.works.has(TrenchNet.section_key(stroke.id, i)):
+				keys.append(i)
+		if not keys.is_empty():
+			sections[stroke] = keys
+			signature.append([stroke.id, stroke.kind, stroke.line, stroke.spans, keys])
+	var key := hash(signature)
+	if key == _stakes_key:
+		return
+	_stakes_key = key
+	staked_regions = {}
+	for stroke: TrenchNet.Stroke in sections:
+		var width := TrenchBrush.width_of(stroke.kind) * 0.5
+		if not TrenchBrush.is_line(stroke.kind):
+			if sections[stroke].has(0):
+				staked_regions[Rect2(stroke.mid(0), Vector2.ZERO).grow(width)] = true
+			continue
+		for i: int in sections[stroke]:
+			var span: Vector2 = stroke.spans[i]
+			var points := TrenchBrush.piece(stroke.line, stroke.arc, span.x, span.y)
+			for j in range(1, points.size()):
+				var piece := Rect2(points[j - 1], Vector2.ZERO).expand(points[j]).grow(width)
+				staked_regions[piece] = true
+
 func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]) -> void:
 	var reach: float = after.reach
 	if not is_same(before.works, after.works):
@@ -274,7 +311,17 @@ func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]
 		if foot.has_area():
 			regions.append(Rect2(rect.position - foot.end, rect.size + foot.size).grow(0.01))
 		else:
-			regions.append(rect.grow(reach))
+			regions.append(rect.grow(before.box_reach))
+	if before.shut != after.shut:
+		for rect: Rect2 in before.shut:
+			if rect.has_area() and not after.shut.has(rect):
+				for shut_foot: Rect2 in before.shut_feet:
+					regions.append(Rect2(rect.position - shut_foot.end, rect.size + shut_foot.size).grow(0.01))
+	if not is_same(before.stakes, after.stakes):
+		var staked_foot: Rect2 = before.staked_foot
+		for rect: Rect2 in before.stakes:
+			if not after.stakes.has(rect):
+				regions.append(Rect2(rect.position - staked_foot.end, rect.size + staked_foot.size).grow(0.01))
 	var at: Vector3 = before.failed_search
 	if at.is_finite() and at != after.failed_search:
 		regions.append(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(before.failed_reach))
@@ -333,10 +380,16 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 	stake_free = net.stake_free()
 	at_cap = net.at_base_cap(_team)
 	_main = HescoFob.main_now() or net.hq_due_now(_team)
-	if OldStones.on and (shared or tool == Tool.FOB):
+	if shared or tool == Tool.FOB:
+		_fob_shut_foot = net.base_ground(Vector3.ZERO, _team)
 		var h := Fob.foot_half(_main)
-		var square := Rect2(-Vector2.ONE * h, Vector2.ONE * h * 2.0)
-		stone_foot = (net.base_ground(Vector3.ZERO, _team) as Rect2).merge(square).grow(OldStones.ROOM)
+		_fob_point_foot = Rect2(-Vector2.ONE * h, Vector2.ONE * h * 2.0)
+		if OldStones.on:
+			stone_foot = _fob_shut_foot.merge(_fob_point_foot).grow(OldStones.ROOM)
+	if Facility.shed_ground_on and Facility.STAKED_GROUND.on and (shared or (tool >= 0 and tool != Tool.DOCKS and CommandLayer.TOOL_FACILITY[tool] >= 0)):
+		_capture_stakes(tr)
+	if shut_regions != CapturePoints.SHUT_GROUND._rects:
+		shut_regions = CapturePoints.SHUT_GROUND._rects.duplicate()
 	# Ignore unrelated work orders such as mines. Track dug geometry itself.
 	_force = net.ally_force(_team)
 	_gates = net.gates.hash()
@@ -465,6 +518,21 @@ func _within_link(at: Vector3, ring: Vector4) -> bool:
 func slot_for(tool: int, team: int) -> Vector2i:
 	return Vector2i(tool, -team - 1 if tool == Tool.OUTPOST and selected != 0 else team)
 
+func shut_feet(tool: int) -> Array[Rect2]:
+	if tool == Tool.FOB:
+		var feet: Array[Rect2] = [_fob_shut_foot]
+		# CapturePoints.ground_error checks a separate square before base_ground.
+		if not CapturePoints.laying_own and not _fob_shut_foot.encloses(_fob_point_foot):
+			feet.append(_fob_point_foot)
+		return feet
+	if tool in [Tool.OUTPOST, Tool.BUNKER_FORT]:
+		if SupplyNet.shut_posts:
+			var r := OUTPOST_FOOT_RADIUS if tool == Tool.OUTPOST else FobBunker.REACH + 0.4
+			return [Rect2(-r, -r, r * 2.0, r * 2.0)]
+	elif tool != Tool.DOCKS and CommandLayer.TOOL_FACILITY[tool] >= 0:
+		return [Facility.shed_ground(Vector3.ZERO, CommandLayer.TOOL_FACILITY[tool])]
+	return []
+
 func key(tool: int) -> int:
 	var outpost := tool == Tool.OUTPOST
 	var context := [_force]
@@ -483,7 +551,16 @@ func key(tool: int) -> int:
 	var lines := _lines if tool in QUICK else {}
 	var obstacles := hash([_road_blocks, _stone_revision]) if tool == Tool.FOB else _obstacles
 	var geometry := _fob_geometry if tool == Tool.FOB else _geometry
+	var shut_bounds := shut_feet(tool)
+	var shut: Array[Rect2] = []
+	if not shut_bounds.is_empty():
+		shut = shut_regions
+	var facility_kind: int = CommandLayer.TOOL_FACILITY[tool]
+	var checks_stakes := tool != Tool.DOCKS and facility_kind >= 0 and Facility.shed_ground_on and Facility.STAKED_GROUND.on
+	var stakes := staked_regions if checks_stakes else {}
 	var stamp := hash([_pending, _world if outpost else geometry, obstacles, pits, works, lines])
+	if not shut.is_empty() or not stakes.is_empty():
+		stamp = hash([stamp, shut, stakes])
 	var reach := _reach
 	var snap_margin := Outpost.RUIN_SNAP if outpost and not _ruins.is_empty() else 0.0
 	if outpost:
@@ -508,6 +585,13 @@ func key(tool: int) -> int:
 	var dug_reach := Fob.foot_half(_main) + SupplyNet.RUN_STEP if tool == Tool.FOB else reach
 	if outpost:
 		dug_reach = reach + SupplyNet.RUN_STEP
+	var box_reach := reach
+	if tool != Tool.DOCKS and CommandLayer.TOOL_FACILITY[tool] >= 0 and OldStones.on and Facility.shed_ground_on:
+		var kind: int = CommandLayer.TOOL_FACILITY[tool]
+		var half: float = Facility.PAD[kind] * 0.5
+		var stand := Facility.shed_ground(Vector3.ZERO, kind).merge(Rect2(-half, -half, half * 2.0, half * 2.0))
+		box_reach = maxf(reach, stand.position.abs().max(stand.end.abs()).length() + OldStones.ROOM)
+	var stake_half := float(Facility.PAD[facility_kind]) * 0.5 + 1.0 if checks_stakes else 0.0
 	_pending.append({
 		"dug_reach": dug_reach,
 		"failed_search": _failed_search if outpost else Vector3.INF,
@@ -515,6 +599,8 @@ func key(tool: int) -> int:
 		"road_blocks": _road_blocks if tool == Tool.FOB else {},
 		"terrain": _fob_terrain if tool == Tool.FOB else _terrain, "dug": _dug, "bases": _bases, "boxes": {},
 		"stone_foot": stone_foot if tool == Tool.FOB else Rect2(),
+		"shut": shut, "shut_feet": shut_bounds, "box_reach": box_reach,
+		"stakes": stakes, "staked_foot": Rect2(-stake_half, -stake_half, stake_half * 2.0, stake_half * 2.0),
 		"spacing": spacing, "reach": reach, "pits": pits, "works": works, "lines": lines,
 	})
 	return stamp
@@ -554,7 +640,7 @@ func changes(slot: Vector2i) -> Array[Rect2]:
 		# Before compaction, each added or removed span contributes one region.
 		# Net growth equals the total only if nothing was removed or changed elsewhere.
 		var growth: int = _pending[4].dug.size() - old[4].dug.size()
-		only_new_spans = growth == regions.size() and old[4].road_blocks == _pending[4].road_blocks
+		only_new_spans = growth == regions.size() and old[4].road_blocks == _pending[4].road_blocks and old[4].shut == _pending[4].shut
 	if slot.x in [Tool.OUTPOST, Tool.FOB] and regions.size() > 1:
 		# Adjacent trench cells often cover almost the same search window.
 		var compact: Array[Rect2] = []

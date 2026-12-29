@@ -148,6 +148,18 @@ func _facility(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 		elif Facility.shed_ground_on:
 			_r._block(house.rect.grow(1.0), foot)
 	_common(mask, h, SupplyNet.ROAD_CLEAR + h, reach)
+	var shed := Facility.shed_ground(Vector3.ZERO, kind)
+	for rect: Rect2 in mask._ranges.shut_regions:
+		if rect.has_area():
+			grid._mark(Rect2(rect.position - shed.end, rect.size + shed.size), TURN)
+	if OldStones.on and Facility.shed_ground_on:
+		var stand := foot.merge(shed).grow(OldStones.ROOM)
+		for rect: Rect2 in mask._ranges.stone_rects.values():
+			grid._mark(Rect2(rect.position - stand.end, rect.size + stand.size), TURN)
+	if Facility.shed_ground_on and Facility.STAKED_GROUND.on:
+		var stakes := foot.grow(1.0)
+		for rect: Rect2 in mask._ranges.staked_regions:
+			grid._mark(Rect2(rect.position - stakes.end, rect.size + stakes.size), TURN)
 	var force_id := net.ally_force(team)
 	var hosts: Array[Fob] = []
 	var host_area: Rect2 = _r._bounds.grow(Facility.NEAR_BASE + STEP)

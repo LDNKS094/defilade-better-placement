@@ -15,6 +15,7 @@ const probes = new Map([
   ['--native-edge', 'native_edge.gd'],
   ['--background', 'background.gd'],
   ['--range-jobs', 'range_jobs.gd'],
+  ['--range-obstacles', 'range_obstacles.gd'],
   ['--split', 'split.gd'],
   ['--split-pit', 'split_pit.gd'],
   ['--split-tower', 'split_tower.gd'],
@@ -112,7 +113,7 @@ function main(args) {
   const save = routeSave || probe === 'save.gd';
   const bridges = probe === 'bridges.gd';
   const inflight = probe === 'inflight.gd';
-  const rangeJobs = probe === 'range_jobs.gd';
+  const rangeJobs = ['range_jobs.gd', 'range_obstacles.gd'].includes(probe);
   const edits = flags.has('--edits');
   const vanilla = flags.has('--vanilla');
   const outpostRocks = selection === '--outpost-rocks';

@@ -24,6 +24,9 @@ var _surface := PackedByteArray()
 var _stamp := -1
 var _line_rocks
 var _axis := PackedInt32Array()
+var outpost_ring_water := PackedByteArray()
+var _outpost_water_regions: Array[Rect2] = []
+var _outpost_water_ready := false
 
 func rock_index(mask: BuildMask):
 	if _line_rocks == null and Terraces.on and Terraces.cur != null:
@@ -70,6 +73,10 @@ func outpost_clearance(game: Node, origin: Vector2, step: float, size: Vector2i,
 	const REACH := OutpostPlan.PIT_MAX + 2.0
 	var rock_pad := maxf(REACH, OutpostPlan.PIT_MAX + Terraces.FOOT)
 	_obstacles(game, REACH, REACH, rock_pad, Tool.OUTPOST, cache)
+	if SupplyNet.shut_posts:
+		for rect: Rect2 in cache.shut_regions:
+			if rect.has_area():
+				_mark(rect.grow(cache.OUTPOST_FOOT_RADIUS), RUN)
 	for cell in nearby_cells(tr, tr.cells, _bounds.grow(REACH + TrenchNet.CELL)):
 		var at := tr.centre_of(cell)
 		_mark(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(REACH + TrenchNet.CELL), RUN)
@@ -125,9 +132,28 @@ func outpost_clearance(game: Node, origin: Vector2, step: float, size: Vector2i,
 				if maxf(absf(origin.x + x * step), absf(z)) >= limit:
 					_flags[y * _width + x] |= BLOCK
 	var clearance := _flags
+	_capture_outpost_ring_water(game, REACH + TrenchNet.DRY, clearance.size())
 	_flags = PackedByteArray()
 	return clearance
 
+# Enclose the whole native trench ring, including the radius of each check.
+# A water candidate must use the live ring, even if the centre itself is dry.
+func _capture_outpost_ring_water(game: Node, reach: float, count: int) -> void:
+	if not _outpost_water_ready:
+		var foot := Rect2(-reach, -reach, reach * 2.0, reach * 2.0)
+		var terrain = game.command._bf_placement._range_terrain.new(null, false, foot)
+		_outpost_water_regions = terrain.capture_basin_water()
+		_outpost_water_ready = true
+	outpost_ring_water = PackedByteArray()
+	for region in _outpost_water_regions:
+		var q := _clip(region.grow(EPS))
+		if not q.has_area():
+			continue
+		if outpost_ring_water.is_empty():
+			outpost_ring_water.resize(count)
+		for y in range(q.position.y, q.end.y):
+			for k in range(y * _width + q.position.x, y * _width + q.end.x):
+				outpost_ring_water[k] = 1
 
 func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, tool: int, cache = null) -> void:
 	var arena: Arena = game.arena

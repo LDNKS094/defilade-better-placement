@@ -1,7 +1,7 @@
 extends RefCounted
 
 const Tool = CommandLayer.Tool
-enum GroundResult { NATIVE, CLEAR, BLOCKED }
+enum GroundResult { NATIVE, CLEAR, BLOCKED, WATER_RING }
 var _batch
 var _large
 var _outpost_ring_at := Vector3.INF
@@ -9,6 +9,7 @@ var _outpost_auto := false
 var _outpost_area := Rect2i()
 var _outpost_missing := Rect2i()
 var _outpost_flags := PackedByteArray()
+var _outpost_ring_water := PackedByteArray()
 var _crossing_frame := -1
 var _crossing_window
 
@@ -99,6 +100,8 @@ func query(mask, at: Vector3) -> bool:
 			match _open_ground(mask, p):
 				GroundResult.BLOCKED:
 					return false
+				GroundResult.WATER_RING:
+					return outpost_clear(c, mask._ranges, at, false, true)
 				GroundResult.CLEAR:
 					return (not CommandLayer.DEFEND_LINE.closed(c.game, at, c.team)
 							and OutpostLink.pick_why(c.game, at, c.team, null).is_empty())
@@ -190,15 +193,20 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 					_batch = mask.command._bf_placement._range_batch.new()
 				var origin := _point(mask, area.position.y * mask._n + area.position.x)
 				_outpost_flags = _batch.outpost_clearance(mask.game, origin, BuildMask.CELL_M, area.size, mask._ranges)
+				_outpost_ring_water = _batch.outpost_ring_water
 				_outpost_area = area
 				break
 		if not _outpost_area.has_point(cell):
 			return GroundResult.NATIVE
 	var local := cell - _outpost_area.position
-	var flags := _outpost_flags[local.y * _outpost_area.size.x + local.x]
+	var index := local.y * _outpost_area.size.x + local.x
+	var flags := _outpost_flags[index]
+	var water_ring := not _outpost_ring_water.is_empty() and _outpost_ring_water[index] != 0
 	if flags & _batch.OUTPOST_HOUSE:
 		var centre := _point(mask, cell.y * mask._n + cell.x)
-		return GroundResult.BLOCKED if p.distance_to(centre) < _batch.EPS * 0.5 else GroundResult.NATIVE
+		if p.distance_to(centre) < _batch.EPS * 0.5:
+			return GroundResult.BLOCKED
+		return GroundResult.WATER_RING if water_ring else GroundResult.NATIVE
 	var at := Vector3(p.x, 0, p.y)
 	if flags & _batch.ROAD:
 		var margin: float = SupplyNet.ROAD_CLEAR + mask._ranges.OUTPOST_FOOT_RADIUS * 0.75
@@ -220,6 +228,8 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 			if rocks.near(pt, Terraces.FOOT + 0.6):
 				return GroundResult.BLOCKED
 		flags &= ~_batch.ROCK
+	if water_ring:
+		return GroundResult.WATER_RING
 	if flags != 0:
 		return GroundResult.NATIVE
 	var water: WaterNet = mask.game.arena.water
@@ -228,7 +238,7 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 		return GroundResult.NATIVE
 	return GroundResult.CLEAR
 
-func outpost_clear(c: CommandLayer, cache, at: Vector3, ground_screened := false) -> bool:
+func outpost_clear(c: CommandLayer, cache, at: Vector3, ground_screened := false, full_ring := false) -> bool:
 	var ui = c.op_place()
 	var p: Vector3 = ui.snap(at)
 	# Keep native eligibility for ruins and explicit links outside the cached candidates.
@@ -238,7 +248,7 @@ func outpost_clear(c: CommandLayer, cache, at: Vector3, ground_screened := false
 		if OutpostLink.pit_blocked(c.game, p):
 			return false
 		# Only the automatic ground pass has already screened the rock ring.
-		if ground_screened or not (Terraces.on and Terraces.cur != null):
+		if not full_ring and (ground_screened or not (Terraces.on and Terraces.cur != null)):
 			_outpost_ring_at = p
 	var clear: bool = ui.why(p) in ["", "NOT ENOUGH SUPPLY"]
 	_outpost_ring_at = Vector3.INF

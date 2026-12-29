@@ -90,6 +90,10 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, 
 	var r := FobBunker.REACH + 0.4
 	var foot := Rect2(-r, -r, r * 2, r * 2)
 	_mark_fort_water(mask, foot)
+	if SupplyNet.shut_posts:
+		for rect: Rect2 in mask._ranges.shut_regions:
+			if rect.has_area():
+				_block(rect, foot)
 	if OldStones.on:
 		var stone_foot := foot.grow(OldStones.ROOM)
 		for index: int in arena.box_indices_in(_bounds.grow(r + OldStones.ROOM)):
