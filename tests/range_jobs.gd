@@ -269,7 +269,10 @@ func probe():
 	error = _pool_shore_case(b)
 	if error != "":
 		return error
-	return await _fort_creek_case(c)
+	error = await _fort_creek_case(c)
+	if error != "":
+		return error
+	return await _fob_tops_case(c)
 
 func _cell_index(b: BuildMask, p: Vector3) -> int:
 	var cell := Vector2i(((Vector2(p.x, p.z) - b._origin) / BuildMask.CELL_M).floor())
@@ -400,7 +403,7 @@ func _stream_case(c) -> String:
 		return "FOB stream witness changed: " + str(rows)
 	return await _check_water_upload(c, points, rows, "stream")
 
-func _check_water_upload(c, points: Array[Vector3], rows: Array, name: String, tool := FOB) -> String:
+func _check_water_upload(c, points: Array[Vector3], rows: Array, name: String, tool := FOB, verify_battle := true) -> String:
 	var b: BuildMask = c.build_mask
 	g.look_at_ground(points[0])
 	c.tool = tool
@@ -425,7 +428,7 @@ func _check_water_upload(c, points: Array[Vector3], rows: Array, name: String, t
 		coverage.append(displayed)
 		if displayed != (255 if rows[i][0] == "" else 0):
 			return "Water upload differs from native: %s %s" % [point, displayed]
-	if range_api.where() == "window":
+	if verify_battle and range_api.where() == "window":
 		if not range_api.in_battle("range_shore", {"points": points, "team": c.team, "name": name}):
 			return "Battle shore request rejected"
 		for frame in 420:
@@ -473,6 +476,66 @@ func _fort_creek_case(c) -> String:
 	var points: Array[Vector3] = [rock, wet, dry]
 	var rows := [[rock_why, OasisPool.in_way(_fort_foot(rock), 0.5)], ["IN THE WATER", true], ["", false]]
 	return await _check_water_upload(c, points, rows, "fort", FORT)
+
+func _fob_tops_case(c) -> String:
+	var cliff_pair: Array[Vector3] = [Vector3(-573.4, 0, -185.4), Vector3(-571.4, 0, -219.4)]
+	var error := await _fob_witnesses(c, cliff_pair, ["", "TOO NEAR THE CLIFF EDGE"], "tops")
+	if error != "":
+		return error
+	var ramp: Array[Vector3] = [Vector3(-471.4, 0, 190.6)]
+	error = await _fob_witnesses(c, ramp, ["BLOCKS THE WAY UP"], "ramp")
+	if error != "":
+		return error
+	var house: Array[Vector3] = [Vector3(16.6, 0, -391.4)]
+	if FobHouse.site_of(g, house[0]) == null:
+		return "FOB house conversion witness missing"
+	error = await _fob_witnesses(c, house, [""], "house")
+	if error != "":
+		return error
+	return await _fob_stone_case(c)
+
+func _fob_witnesses(c, points: Array[Vector3], expected: Array, label: String, verify_battle := true) -> String:
+	var rows := []
+	for i in points.size():
+		var row := _shore_verdict(g, points[i], c.team)
+		if row[0] != expected[i]:
+			return "FOB %s preflight at %s changed: %s" % [label, points[i], row[0]]
+		rows.append(row)
+	return await _check_water_upload(c, points, rows, label, FOB, verify_battle)
+
+func _fob_stone_case(c) -> String:
+	var point := Vector3(-601.4, 0, -637.4)
+	var stone: Array[Vector3] = [point]
+	var error := await _fob_witnesses(c, stone, ["ON OLD RUINS"], "stone")
+	if error != "":
+		return error
+	var b: BuildMask = c.build_mask
+	var foot: Rect2 = b._ranges.stone_foot
+	foot.position += Vector2(point.x, point.z)
+	var boxes := []
+	for index: int in g.arena.box_indices_in(foot):
+		var box: Dictionary = g.arena.boxes[index]
+		if OldStones.is_stone(box):
+			var size := Vector2(box.size.x, box.size.z)
+			var centre := Vector2(box.center.x, box.center.z)
+			if foot.intersects(Rect2(centre - size * 0.5, size)):
+				boxes.append(box)
+	if boxes.is_empty():
+		return "FOB stone footprint has no live stone boxes"
+	# Controlled local deletion at the end of the probe. Battle keeps its original world.
+	var key: int = b._key
+	for box: Dictionary in boxes:
+		g.arena._kill_box(box)
+	for frame in 240:
+		if b._key != key:
+			break
+		await wait_frames(1)
+	if b._key == key:
+		return "Stone deletion did not invalidate the FOB range"
+	for box: Dictionary in boxes:
+		if b._ranges.stone_rects.has(box.id):
+			return "Dead stone persisted in the FOB snapshot"
+	return await _fob_witnesses(c, stone, [""], "stone_removed", false)
 
 func _pool_shore_case(b: BuildMask) -> String:
 	var terrain = b.command._bf_placement._range_terrain.new(b, false)

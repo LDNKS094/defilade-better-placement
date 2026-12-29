@@ -29,6 +29,7 @@ var _roads: Array = []
 var _regions: Array[Rect2] = []
 var _water_regions: Array[Rect2] = []
 var _houses: Array[Rect2] = []
+var _stones: Array[Rect2] = []
 var _points := PackedVector2Array()
 var _buildings: Array[Rect2] = []
 var _fh: float
@@ -78,6 +79,9 @@ func capture(mask, zones: Array[Vector3]) -> void:
 		_zones = zones
 		_fh = Fob.foot_half(mask._ranges._main)
 		_water_regions = _terrain.capture_fob_water(g.supply, mask._team, _fh)
+		var stone_foot: Rect2 = mask._ranges.stone_foot
+		for rect: Rect2 in mask._ranges.stone_rects.values():
+			_stones.append(Rect2(rect.position - stone_foot.end, rect.size + stone_foot.size))
 		_door = Fob.door_off(mask._ranges._main)
 		_alternate_doors = SupplyNet.FOB_DOORS.on
 		var h := Fob.pad_for(mask._ranges._main) * 0.5
@@ -248,6 +252,10 @@ func _fob_obstacles() -> void:
 				var dz := maxf(absf(point.y - at.y) - _fh, 0.0)
 				if dx * dx + dz * dz < CapturePost.FOOT_R * CapturePost.FOOT_R:
 					_blocked[y * _side + x] = 1
+	for rect in _stones:
+		if _stopped():
+			return
+		_solid(rect, ALL)
 	_house.resize(_side * _side)
 	for r in _houses:
 		if _stopped():

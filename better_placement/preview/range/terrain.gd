@@ -27,12 +27,8 @@ var _stream_widths := PackedFloat32Array()
 var _brook_segments := {}
 var _canals: Array[Rect2] = []
 var _canal_cuts: Array[Rect2] = []
-const TOP_MASK := TerraceSet.B_LEVEL | TerraceSet.B_LIP | TerraceSet.B_FLANK | TerraceSet.B_RAMP
-var _columns := {}
-var _front_columns := {}
-var _top_y := PackedFloat32Array()
-var _top_x := PackedFloat32Array()
-var _top_samples := PackedVector2Array()
+const TOP_MASK := TerraceSet.B_LEVEL | TerraceSet.B_FLANK | TerraceSet.B_RAMP
+var _top_parts: Array[TopPart] = []
 
 var _rocks: RockIndex
 var _front_rocks: RockIndex
@@ -55,7 +51,11 @@ func _init(mask, pit: bool, water_foot := Rect2()) -> void:
 		_copy_hills(Terraces.cur)
 		if not pit:
 			_base = game.supply.base_ground(Vector3.ZERO, mask._team)
-			_prepare_top_samples()
+			if SupplyNet.top_room_on:
+				for part: Array in game.supply.base_parts(Vector3.ZERO, mask._team):
+					_prepare_top_part(part[0], 0.0 if part[1] else SupplyNet.TOP_EDGE, 2.0, part[1])
+			else:
+				_prepare_top_part(_base, 0.0, 3.0, true)
 			_prepare_water_samples()
 
 func _prepare_water_samples() -> void:
@@ -73,17 +73,33 @@ func _prepare_water_samples() -> void:
 	_water_offsets[0] = _water_offsets[middle]
 	_water_offsets[middle] = first
 
-# Preserve the native sample positions and float rounding on both axes.
-func _prepare_top_samples() -> void:
-	var nx := ceili(_base.size.x / 3.0)
-	var ny := ceili(_base.size.y / 3.0)
-	for x in nx + 1:
-		_top_x.append(_base.size.x * x / nx)
-	for y in ny + 1:
-		_top_y.append(_base.size.y * y / ny)
-	for dy in _top_y:
-		for dx in _top_x:
-			_top_samples.append(Vector2(dx, dy))
+class TopPart:
+	var footprint: Rect2
+	var padding: float
+	var mask: int
+	var xs := PackedFloat32Array()
+	var ys := PackedFloat32Array()
+	var samples := PackedVector2Array()
+	var columns := {}
+	var front_columns := {}
+
+# Keep the native spacing and rounding for each footprint independently.
+func _prepare_top_part(footprint: Rect2, padding: float, step: float, roomy: bool) -> void:
+	var part := TopPart.new()
+	part.footprint = footprint
+	part.padding = padding
+	part.mask = TOP_MASK | (TerraceSet.B_LIP if roomy else 0)
+	var size := footprint.grow(padding).size
+	var nx := maxi(2, ceili(size.x / step) + 1)
+	var ny := maxi(2, ceili(size.y / step) + 1)
+	for x in nx:
+		part.xs.append(size.x * float(x) / float(nx - 1))
+	for y in ny:
+		part.ys.append(size.y * float(y) / float(ny - 1))
+	for dy in part.ys:
+		for dx in part.xs:
+			part.samples.append(Vector2(dx, dy))
+	_top_parts.append(part)
 
 # rock_near also tests polygons and ramp geometry after its grid lookup.
 func _copy_hills(source: TerraceSet) -> void:
@@ -467,12 +483,12 @@ class TopColumn:
 	var indices := PackedInt32Array()
 	var levels := PackedByteArray()
 
-func _room(rect: Rect2, top: TerraceSet.Terrace, foreground: bool) -> bool:
-	var columns := _front_columns if foreground else _columns
+func _room(part: TopPart, rect: Rect2, top: TerraceSet.Terrace, foreground: bool) -> bool:
+	var columns := part.front_columns if foreground else part.columns
 	var column: TopColumn = columns.get(rect.position.x)
 	if column == null:
 		column = TopColumn.new()
-		for dx in _top_x:
+		for dx in part.xs:
 			var x := (rect.position + Vector2(dx, 0)).x
 			var col := floori((x - _hills._lo.x) / TerraceSet.CELL)
 			if col < 0 or col >= _hills._px:
@@ -481,16 +497,16 @@ func _room(rect: Rect2, top: TerraceSet.Terrace, foreground: bool) -> bool:
 		column.levels.resize(_hills._px)
 		column.levels.fill(TopColumn.UNKNOWN)
 		columns[rect.position.x] = column
-	for dy in _top_y:
+	for dy in part.ys:
 		var y := (rect.position + Vector2(0, dy)).y
 		var j := floori((y - _hills._lo.y) / TerraceSet.CELL)
 		if j < 0 or j >= _hills._px:
 			return false
 		if column.levels[j] == TopColumn.UNKNOWN:
 			var off := j * _hills._px
-			var level: int = _hills._r[off + column.indices[0]] & TOP_MASK
+			var level: int = _hills._r[off + column.indices[0]] & part.mask
 			for col in column.indices:
-				if (_hills._r[off + col] & TOP_MASK) != level:
+				if (_hills._r[off + col] & part.mask) != level:
 					level = 0
 					break
 			column.levels[j] = level
@@ -499,7 +515,7 @@ func _room(rect: Rect2, top: TerraceSet.Terrace, foreground: bool) -> bool:
 	return true
 
 # Project the whole footprint onto both ramp axes before testing individual samples.
-func _blocks_lane(rect: Rect2, top: TerraceSet.Terrace) -> bool:
+func _blocks_lane(part: TopPart, rect: Rect2, top: TerraceSet.Terrace) -> bool:
 	var c := rect.get_center()
 	var half := rect.size * 0.5
 	for ri: int in top.ramps:
@@ -511,7 +527,7 @@ func _blocks_lane(rect: Rect2, top: TerraceSet.Terrace) -> bool:
 		var width := maxf(ramp.hw, ramp.hw_foot) + maxf(0.0, v + reach) * absf(ramp.shear)
 		if absf((c - ramp.head).dot(ramp.t_ch)) > half.dot(ramp.t_ch.abs()) + width + 0.01:
 			continue
-		for offset in _top_samples:
+		for offset in part.samples:
 			if RiverRoads.road_lane(ramp, rect.position + offset):
 				return true
 	return false
@@ -539,9 +555,13 @@ func fob(at: Vector2, half: float, foreground := false, check_water := false) ->
 		return 1 if _rock(rect, foreground) else 2
 	if not _reachable[top.id]:
 		return 1
-	if not _room(rect, top, foreground) or _blocks_lane(rect, top):
-		return 1
-	for site in _ruins:
-		if site[0] == top.id and site[1].intersects(rect):
+	for part in _top_parts:
+		var footprint := part.footprint
+		footprint.position += at
+		var sample := footprint.grow(part.padding)
+		if not _room(part, sample, top, foreground) or _blocks_lane(part, sample, top):
 			return 1
+		for site in _ruins:
+			if site[0] == top.id and site[1].intersects(footprint):
+				return 1
 	return 0

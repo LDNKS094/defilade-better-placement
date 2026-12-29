@@ -49,6 +49,9 @@ var stroke_bounds := {}
 var pit_regions := {}
 var _bases := {}
 var _box_rects: Array[Rect2] = []
+var stone_rects := {}
+var stone_foot: Rect2
+var _stone_revision := 0
 var _changed_boxes := {}
 var _occupied_key := -1
 var _force: int
@@ -203,20 +206,22 @@ func _capture_boxes(arena: Arena) -> void:
 		arena.connect(&"_bf_box_changed", _box_changed)
 	_box_rects.resize(arena.boxes.size())
 	var dirty := {}
+	var stones := {}
 	for index: int in _changed_boxes:
 		if index < start:
-			_update_box(arena, index, dirty)
+			_update_box(arena, index, dirty, stones)
 	_changed_boxes.clear()
 	for index in range(start, arena.boxes.size()):
-		_update_box(arena, index, dirty)
+		_update_box(arena, index, dirty, stones)
+	if not stones.is_empty():
+		_stone_revision += 1
 	# A tool may be idle for many captures. Consume its changes only in changes().
 	for slot: Vector2i in states:
-		# FOB checks supply obstacles and buildings, not standalone Arena boxes.
 		var state: Array = states[slot]
-		if slot.x != Tool.FOB and state.size() > 4:
-			state[4].boxes.merge(dirty)
+		if state.size() > 4:
+			state[4].boxes.merge(stones if slot.x == Tool.FOB else dirty)
 
-func _update_box(arena: Arena, index: int, dirty: Dictionary) -> void:
+func _update_box(arena: Arena, index: int, dirty: Dictionary, stones: Dictionary) -> void:
 	var old := _box_rects[index]
 	var box: Dictionary = arena.boxes[index]
 	var rect := Rect2()
@@ -224,6 +229,16 @@ func _update_box(arena: Arena, index: int, dirty: Dictionary) -> void:
 		var size := Vector2(box.size.x, box.size.z)
 		rect = Rect2(Vector2(box.center.x, box.center.z) - size * 0.5, size)
 	_box_rects[index] = rect
+	var previous: Rect2 = stone_rects.get(index, Rect2())
+	var stone := rect if OldStones.on and OldStones.is_stone(box) else Rect2()
+	if stone != previous:
+		if previous.has_area():
+			stones[previous] = true
+		if stone.has_area():
+			stone_rects[index] = stone
+			stones[stone] = true
+		else:
+			stone_rects.erase(index)
 	if not states.is_empty():
 		if old != Rect2():
 			dirty[old] = true
@@ -254,8 +269,12 @@ func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]
 		for id in before.bases:
 			if before.bases[id] != after.bases.get(id):
 				regions.append(Rect2(before.bases[id][0], Vector2.ZERO).grow(after.spacing))
+	var foot: Rect2 = before.stone_foot
 	for rect: Rect2 in before.boxes:
-		regions.append(rect.grow(reach))
+		if foot.has_area():
+			regions.append(Rect2(rect.position - foot.end, rect.size + foot.size).grow(0.01))
+		else:
+			regions.append(rect.grow(reach))
 	var at: Vector3 = before.failed_search
 	if at.is_finite() and at != after.failed_search:
 		regions.append(Rect2(Vector2(at.x, at.z), Vector2.ZERO).grow(before.failed_reach))
@@ -314,6 +333,10 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 	stake_free = net.stake_free()
 	at_cap = net.at_base_cap(_team)
 	_main = HescoFob.main_now() or net.hq_due_now(_team)
+	if OldStones.on and (shared or tool == Tool.FOB):
+		var h := Fob.foot_half(_main)
+		var square := Rect2(-Vector2.ONE * h, Vector2.ONE * h * 2.0)
+		stone_foot = (net.base_ground(Vector3.ZERO, _team) as Rect2).merge(square).grow(OldStones.ROOM)
 	# Ignore unrelated work orders such as mines. Track dug geometry itself.
 	_force = net.ally_force(_team)
 	_gates = net.gates.hash()
@@ -458,7 +481,7 @@ func key(tool: int) -> int:
 	var pits := pit_regions if tool == Tool.TANKPIT else {}
 	var works := _works if tool in QUICK else {}
 	var lines := _lines if tool in QUICK else {}
-	var obstacles = _road_blocks if tool == Tool.FOB else _obstacles
+	var obstacles := hash([_road_blocks, _stone_revision]) if tool == Tool.FOB else _obstacles
 	var geometry := _fob_geometry if tool == Tool.FOB else _geometry
 	var stamp := hash([_pending, _world if outpost else geometry, obstacles, pits, works, lines])
 	var reach := _reach
@@ -491,6 +514,7 @@ func key(tool: int) -> int:
 		"failed_reach": SEARCH_RADIUS + snap_margin,
 		"road_blocks": _road_blocks if tool == Tool.FOB else {},
 		"terrain": _fob_terrain if tool == Tool.FOB else _terrain, "dug": _dug, "bases": _bases, "boxes": {},
+		"stone_foot": stone_foot if tool == Tool.FOB else Rect2(),
 		"spacing": spacing, "reach": reach, "pits": pits, "works": works, "lines": lines,
 	})
 	return stamp
