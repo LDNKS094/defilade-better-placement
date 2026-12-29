@@ -12,6 +12,7 @@ const DOOR_ONLY := 4
 const SOUTH := 16 # Review bit separate from boundary and obstacle flags.
 const EPS := 0.01
 const ALL := 15
+const WATER := 32
 
 var _side: int
 var _origin: Vector2
@@ -26,6 +27,7 @@ var _reservations: Array[Rect2]
 var _ways: Array = []
 var _roads: Array = []
 var _regions: Array[Rect2] = []
+var _water_regions: Array[Rect2] = []
 var _houses: Array[Rect2] = []
 var _points := PackedVector2Array()
 var _buildings: Array[Rect2] = []
@@ -73,9 +75,9 @@ func capture(mask, zones: Array[Vector3]) -> void:
 			for segment in arena.way.segs:
 				_ways.append([segment.a, segment.b, segment.w])
 	else:
-		_regions.append_array(_terrain.pool_review_regions())
 		_zones = zones
 		_fh = Fob.foot_half(mask._ranges._main)
+		_water_regions = _terrain.capture_fob_water(g.supply, mask._team, _fh)
 		_door = Fob.door_off(mask._ranges._main)
 		_alternate_doors = SupplyNet.FOB_DOORS.on
 		var h := Fob.pad_for(mask._ranges._main) * 0.5
@@ -164,6 +166,10 @@ func run(tiles: Dictionary) -> void:
 		if _stopped():
 			return
 		_paint(_review, rect.grow(EPS), ALL)
+	for rect in _water_regions:
+		if _stopped():
+			return
+		_paint(_review, rect.grow(EPS), WATER)
 	if _pit:
 		_pit_obstacles()
 	else:
@@ -292,14 +298,18 @@ func fob_answer(at: Vector2, k: int, foreground := false) -> int:
 			return BLOCKED
 		if d <= (z.z + EPS) * (z.z + EPS):
 			return REVIEW
-	var ground: int = _terrain.fob(at, _fh, foreground)
+	var flags := _review[k]
+	var ground: int = _terrain.fob(at, _fh, foreground, bool(flags & WATER))
 	if ground == BLOCKED:
 		return BLOCKED
+	if ground == _terrain.FULL_REVIEW:
+		return REVIEW
+	flags &= ~WATER
 	# The expanded entrance includes a thin uncertain border. A proven open
 	# door suffices there too. A failed check must retain the native verdict.
-	if ground == CLEAR and _review[k] == SOUTH and _alternate_doors:
+	if ground == CLEAR and flags == SOUTH and _alternate_doors:
 		return DOOR_ONLY
-	if _review[k]:
+	if flags:
 		return REVIEW
 	return ROAD_ONLY if ground == REVIEW else CLEAR
 

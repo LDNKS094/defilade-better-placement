@@ -257,7 +257,14 @@ func probe():
 		error = await _scheduled_jobs(c, tool, at)
 		if error != "":
 			return error
-	return await _shore_case(c)
+	error = await _shore_case(c)
+	if error != "":
+		return error
+	error = await _stream_case(c)
+	if error != "":
+		return error
+	error = _water_review_codes(b)
+	return _pool_shore_case(b) if error.is_empty() else error
 
 func _cell_index(b: BuildMask, p: Vector3) -> int:
 	var cell := Vector2i(((Vector2(p.x, p.z) - b._origin) / BuildMask.CELL_M).floor())
@@ -349,16 +356,16 @@ func _battle_shore(data: Dictionary) -> void:
 	var rows := []
 	for point: Vector3 in data.points:
 		rows.append(_shore_verdict(game, point, data.team))
-	var temporary := SHORE_REPORT + ".tmp"
+	var report: String = SHORE_REPORT + str(data.name)
+	var temporary := report + ".tmp"
 	var file := FileAccess.open(temporary, FileAccess.WRITE)
 	file.store_var(rows)
 	file.flush()
 	file.close()
-	if DirAccess.rename_absolute(temporary, SHORE_REPORT) != OK:
+	if DirAccess.rename_absolute(temporary, report) != OK:
 		push_error("Cannot publish battle shore receipt")
 
 func _shore_case(c) -> String:
-	var b: BuildMask = c.build_mask
 	var site := Vector3(-381.4, 0, 182.6)
 	var points: Array[Vector3] = [site, site + Vector3(0, 0, -2)]
 	var rows := [_shore_verdict(g, points[0], c.team), _shore_verdict(g, points[1], c.team)]
@@ -376,10 +383,22 @@ func _shore_case(c) -> String:
 	if points.size() != 3:
 		return "No nearby legal dry FOB control"
 	rows.append(["", false])
+	return await _check_water_upload(c, points, rows, "shore")
+
+func _stream_case(c) -> String:
+	var points: Array[Vector3] = [Vector3(-489.4, 0, -153.4), Vector3(-497.4, 0, -153.4)]
+	var rows := [_shore_verdict(g, points[0], c.team), _shore_verdict(g, points[1], c.team)]
+	if rows != [["IN THE WATER", true], ["", false]]:
+		return "FOB stream witness changed: " + str(rows)
+	return await _check_water_upload(c, points, rows, "stream")
+
+func _check_water_upload(c, points: Array[Vector3], rows: Array, name: String) -> String:
+	var b: BuildMask = c.build_mask
+	g.look_at_ground(points[0])
 	c.tool = FOB
-	c._test_ground = site
+	c._test_ground = points[0]
 	c.build_mode = true
-	var error := await _range_phase(c, Time.get_ticks_usec(), "shore")
+	var error := await _range_phase(c, Time.get_ticks_usec(), name)
 	if error != "":
 		return error
 	var grid: Vector3 = b._mat.get_shader_parameter("bp_grid")
@@ -396,17 +415,60 @@ func _shore_case(c) -> String:
 			return "FOB shore point outside the stable upload: " + str(point)
 		var displayed := pixels[texel.y * width + texel.x]
 		coverage.append(displayed)
-		if displayed != (255 if i == 2 else 0):
+		if displayed != (255 if rows[i][0] == "" else 0):
 			return "FOB shore upload differs from native: %s %s" % [point, displayed]
 	if range_api.where() == "window":
-		if not range_api.in_battle("range_shore", {"points": points, "team": c.team}):
+		if not range_api.in_battle("range_shore", {"points": points, "team": c.team, "name": name}):
 			return "Battle shore request rejected"
 		for frame in 420:
 			await wait_frames(1)
-			if FileAccess.file_exists(SHORE_REPORT):
+			if FileAccess.file_exists(SHORE_REPORT + name):
 				break
-		var report := FileAccess.open(SHORE_REPORT, FileAccess.READ)
+		var report := FileAccess.open(SHORE_REPORT + name, FileAccess.READ)
 		if report == null or report.get_var() != rows:
 			return "Battle and window FOB shore preflight differ"
-	print("PROBE range shore points=", points, " uploads=", coverage, " native=", rows, " pools=", OasisPool.all.size(), " stream=", DesertStream.here != null, " canal=", CityCanal.here != null, " cuts=", g.arena.canal_cuts.size())
+	print("PROBE range ", name, " points=", points, " uploads=", coverage, " native=", rows, " pools=", OasisPool.all.size(), " stream=", DesertStream.here != null, " canal=", CityCanal.here != null, " cuts=", g.arena.canal_cuts.size())
+	return ""
+
+func _pool_shore_case(b: BuildMask) -> String:
+	var terrain = b.command._bf_placement._range_terrain.new(b, false)
+	for pool: OasisPool in OasisPool.all:
+		if pool.basin:
+			continue
+		var axis := pool._c()
+		var data := [pool.mid, pool.half, axis, pool.basin, pool.bay, 0.0]
+		var actual := []
+		for rho: float in [0.0, 0.0005, 0.001, 0.0015]:
+			var p: Vector2 = pool.mid + axis * (pool.half.x * rho)
+			var snapshot: float = terrain._pool_shore(p, data)
+			var native := pool.shore(p)
+			if not is_equal_approx(snapshot, native):
+				return "FOB pool shore differs at rho=%s: snapshot=%s native=%s" % [rho, snapshot, native]
+			actual.append(snapshot)
+		print("PROBE range non-basin pool shore center/inside/threshold/outside=", actual)
+		return ""
+	return "No non-basin pool for shore regression"
+
+func _water_review_codes(b: BuildMask) -> String:
+	var bp = b.command._bf_placement
+	var worker = bp._range_worker.new()
+	worker._terrain = bp._range_terrain.new(b, false)
+	worker._scale = 2
+	worker._cell = BuildMask.CELL_M * 0.5
+	worker._side = 2
+	worker._origin = Vector2(-0.5, -0.5)
+	worker._half = INF
+	worker._blocked = PackedByteArray([0, 0, 0, 0])
+	worker._house = PackedByteArray([0, 1, 0, 0])
+	worker._review = PackedByteArray([worker.WATER | worker.SOUTH, worker.WATER | worker.SOUTH, 0, 0])
+	worker._terrain._canal_cuts.append(Rect2(0.0, -1.0, 3.0, 3.0))
+	# An independent cut boundary at a half-grid point needs full native review.
+	if worker.edge_answer(Vector2i.ZERO) != worker.REVIEW:
+		return "Water boundary with SOUTH did not request full review"
+	if worker.edge_answer(Vector2i.RIGHT) != worker.REVIEW:
+		return "Water fast path overrode a conversion site"
+	worker._house[1] = 0
+	if worker.edge_answer(Vector2i.RIGHT) != worker.BLOCKED:
+		return "Independent cut interior was not rejected"
+	print("PROBE range half-grid water boundary, SOUTH, conversion and cut interior checked")
 	return ""

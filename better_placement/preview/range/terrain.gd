@@ -10,6 +10,23 @@ var _ruins := []
 var _reachable := {}
 var _apron: Vector2
 var _base: Rect2
+
+const FULL_REVIEW := 3
+const WATER_EPS := 0.003
+const WATER_BUCKET := 32.0
+var _water_offsets := PackedVector2Array()
+var _water_samples: Rect2
+var _pool_reach: float
+var _stream_reach: float
+var _ponds := {}
+var _causeways: Array[Rect2] = []
+var _stream_bins := {}
+var _stream_points := PackedVector2Array()
+var _stream_normals := PackedVector2Array()
+var _stream_widths := PackedFloat32Array()
+var _brook_segments := {}
+var _canals: Array[Rect2] = []
+var _canal_cuts: Array[Rect2] = []
 const TOP_MASK := TerraceSet.B_LEVEL | TerraceSet.B_LIP | TerraceSet.B_FLANK | TerraceSet.B_RAMP
 var _columns := {}
 var _front_columns := {}
@@ -35,6 +52,19 @@ func _init(mask, pit: bool) -> void:
 		if not pit:
 			_base = game.supply.base_ground(Vector3.ZERO, mask._team)
 			_prepare_top_samples()
+			var count := Vector2i((_base.size / 3.0).ceil().max(Vector2.ONE))
+			var step := _base.size / Vector2(count)
+			_pool_reach = step.length() * 0.5 + 0.5
+			_stream_reach = _pool_reach + 0.5
+			for y in count.y:
+				for x in count.x:
+					_water_offsets.append((Vector2(x, y) + Vector2.ONE * 0.5) * step)
+			_water_samples = Rect2(_base.position + _water_offsets[0], _water_offsets[-1] - _water_offsets[0])
+			# Try a real sample near the middle first. The native result is an OR.
+			var middle := (count.y / 2) * count.x + count.x / 2
+			var first := _water_offsets[0]
+			_water_offsets[0] = _water_offsets[middle]
+			_water_offsets[middle] = first
 
 # Preserve the native sample positions and float rounding on both axes.
 func _prepare_top_samples() -> void:
@@ -77,23 +107,233 @@ func _copy_hills(source: TerraceSet) -> void:
 	for site in source.sites:
 		_ruins.append([site.terrace, site.rect().grow(2.0)])
 
-# Capture-time only. OasisPool.in_way samples inside base_ground, with a
-# reach of half the sample spacing diagonal. _by_banks first bounds each
-# pool by its centre and radius. Review that conservative area on the main
-# thread so the native shore shape and causeway rules remain authoritative.
-func pool_review_regions() -> Array[Rect2]:
+# Only capture methods touch scene water. The worker and foreground read
+# the same immutable geometry, with no shared mutable query cache.
+func capture_fob_water(net: SupplyNet, team: int, half: float) -> Array[Rect2]:
 	var regions: Array[Rect2] = []
-	if _hills == null or OasisPool.all.is_empty():
-		return regions
-	var count := (_base.size / 3.0).ceil().max(Vector2.ONE)
-	var reach := (_base.size / count).length() * 0.5
-	for pool: OasisPool in OasisPool.all:
-		var half := maxf(pool.half.x, pool.half.y)
-		# Cover either interpretation of the native 1.6 margin.
-		var radius := maxf(half * 1.6, half + 1.6) + reach
-		var extent := Vector2.ONE * radius
-		regions.append(Rect2(pool.mid - extent - _base.end, extent * 2.0 + _base.size))
+	if _hills != null:
+		regions.append_array(_capture_pools())
+		regions.append_array(_capture_stream())
+		if CityCanal.here != null:
+			var ground := _base.grow(-0.1)
+			var box := _review_centres(CityCanal.box, ground)
+			var feeder := _review_centres(CityCanal.feeder.grow(16.0), ground)
+			for run: Array in CityCanal.here.runs:
+				var water := Rect2(run[0], Vector2.ZERO).expand(run[1]).grow(float(run[2]) + CityCanal.KERB)
+				var candidate := _review_centres(water, ground)
+				for limit in [box, feeder]:
+					var region: Rect2 = candidate.intersection(limit)
+					if region.has_area():
+						_canals.append(region)
+		regions.append_array(_canals)
+	if SupplyNet.canal_roads_on and not net.game.arena.canal_cuts.is_empty():
+		var foot := Rect2(-Vector2.ONE * half, Vector2.ONE * half * 2.0)
+		var stand := net.base_ground(Vector3.ZERO, team).merge(foot)
+		for cut: Rect2 in net.game.arena.canal_cuts:
+			_canal_cuts.append(_review_centres(cut, stand))
+		regions.append_array(_canal_cuts)
 	return regions
+
+func _capture_pools() -> Array[Rect2]:
+	var regions: Array[Rect2] = []
+	var samples := _water_samples
+	for pool: OasisPool in OasisPool.all:
+		if pool.ground < 1.0:
+			var radius := maxf(pool.half.x, pool.half.y) * 1.6 + _pool_reach
+			var region := _review_centres(Rect2(pool.mid, Vector2.ZERO).grow(radius), samples)
+			_index_water(_ponds, region, [pool.mid, pool.half, pool._c(), pool.basin, pool.bay.duplicate(), radius])
+			regions.append(region)
+		if pool is OasisLake and absf(pool.ground) < 1.5:
+			for stone: Rect2 in (pool as OasisLake).stone:
+				var causeway := stone.grow(1.5)
+				_causeways.append(causeway)
+				regions.append(_review_centres(causeway, samples))
+	return regions
+
+func _capture_stream() -> Array[Rect2]:
+	var regions: Array[Rect2] = []
+	var stream := DesertStream.here
+	if stream == null and OasisPool.all.is_empty():
+		return regions
+	var samples := _water_samples
+	var square := Vector2.ONE * DesertStream.SQUARE
+	if stream != null:
+		_stream_points = stream.line.duplicate()
+		_stream_widths = stream.half.duplicate()
+		for i in _stream_points.size():
+			var down: Vector2 = stream.down(i)
+			_stream_normals.append(Vector2(-down.y, down.x))
+		for key: Vector2i in stream._squares:
+			var origin := Vector2(key) * square
+			var bucket = _stream_square(stream._squares[key], origin + square * 0.5)
+			if bucket is int and bucket == 2:
+				continue
+			_stream_bins[key] = bucket
+			regions.append(_review_centres(Rect2(origin, square), samples))
+	for brook: Array in DesertStream.brooks:
+		if not brook[3]:
+			continue
+		var bounds: Rect2 = (brook[0] as Rect2).grow(_stream_reach)
+		var line: PackedVector2Array = brook[1]
+		var widths: PackedVector2Array = brook[2]
+		for i in range(line.size() - 1):
+			var a := line[i]
+			var b := line[i + 1]
+			var delta := (b - a).abs()
+			var span := maxi(1, ceili(minf(delta.x, delta.y) / DesertStream.SQUARE))
+			var radius := widths[i].x + _stream_reach
+			for j in span:
+				var start := a.lerp(b, float(j) / span)
+				var end := a.lerp(b, float(j + 1) / span)
+				var strip := Rect2(start, Vector2.ZERO).expand(end).grow(radius).intersection(bounds)
+				if strip.has_area():
+					var region := _review_centres(strip, samples)
+					_index_water(_brook_segments, region, [a, b, radius, bounds])
+					regions.append(region)
+	return regions
+
+func _review_centres(water: Rect2, footprint: Rect2) -> Rect2:
+	return Rect2(water.position - footprint.end, water.size + footprint.size)
+
+func _index_water(index: Dictionary, region: Rect2, value: Array) -> void:
+	var lo := Vector2i(((region.position - Vector2.ONE * WATER_EPS) / WATER_BUCKET).floor())
+	var hi := Vector2i(((region.end + Vector2.ONE * WATER_EPS) / WATER_BUCKET).floor())
+	for y in range(lo.y, hi.y + 1):
+		for x in range(lo.x, hi.x + 1):
+			var key := Vector2i(x, y)
+			if not index.has(key):
+				index[key] = []
+			index[key].append(value)
+
+func _rect_water(at: Vector2, regions: Array[Rect2]) -> int:
+	var result := 2
+	for region in regions:
+		if region.grow(-WATER_EPS).has_point(at):
+			return 1
+		if region.grow(WATER_EPS).has_point(at):
+			result = FULL_REVIEW
+	return result
+
+# Squared-distance differences are affine. Discard a sample only if the
+# centre winner is closer throughout the square, with a margin for ties.
+# Preserve the native index order for all remaining samples.
+func _stream_square(members: PackedInt32Array, centre: Vector2) -> Variant:
+	var nearest := -1
+	var distance := INF
+	for i in members:
+		var d := centre.distance_squared_to(_stream_points[i])
+		if d < distance:
+			distance = d
+			nearest = i
+	var keep := PackedInt32Array()
+	var all_wet := true
+	var all_dry := true
+	for i in members:
+		var delta := (_stream_points[i] - _stream_points[nearest]).abs()
+		var swing := (delta.x + delta.y) * DesertStream.SQUARE
+		if centre.distance_squared_to(_stream_points[i]) - distance > swing + 0.1:
+			continue
+		keep.append(i)
+		var normal := _stream_normals[i]
+		var span := (absf(normal.x) + absf(normal.y)) * DesertStream.SQUARE * 0.5
+		var middle := absf((centre - _stream_points[i]).dot(normal))
+		var limit := _stream_widths[i] + _stream_reach
+		all_wet = all_wet and middle + span < limit - WATER_EPS
+		all_dry = all_dry and middle - span > limit + WATER_EPS
+	if all_wet:
+		return 1
+	if all_dry:
+		return 2
+	return keep
+
+func _main_stream(at: Vector2) -> int:
+	var scaled := at / DesertStream.SQUARE
+	var cell := Vector2i(scaled.floor())
+	# The closest point is chosen within the native square only.
+	var round_off := WATER_EPS / DesertStream.SQUARE
+	var lo := Vector2i((scaled - Vector2.ONE * round_off).floor())
+	var hi := Vector2i((scaled + Vector2.ONE * round_off).floor())
+	if lo != hi:
+		for y in range(lo.y, hi.y + 1):
+			for x in range(lo.x, hi.x + 1):
+				if _stream_bins.has(Vector2i(x, y)):
+					return FULL_REVIEW
+	var members = _stream_bins.get(cell)
+	if members == null:
+		return 2
+	if members is int:
+		return members
+	var best := -1
+	var distance := INF
+	var second := INF
+	for i: int in members:
+		var d := at.distance_squared_to(_stream_points[i])
+		if d < distance:
+			second = distance
+			distance = d
+			best = i
+		elif d < second:
+			second = d
+	var shore := absf((at - _stream_points[best]).dot(_stream_normals[best])) - _stream_widths[best] - _stream_reach
+	if absf(shore) <= WATER_EPS or second - distance <= 0.08:
+		return FULL_REVIEW
+	return 1 if shore < 0.0 else 2
+
+func _pool_shore(p: Vector2, pool: Array) -> float:
+	var d: Vector2 = p - pool[0]
+	var axis: Vector2 = pool[2]
+	var half: Vector2 = pool[1]
+	var q := Vector2(d.dot(axis), d.dot(Vector2(-axis.y, axis.x)))
+	if pool[3]:
+		var e := q.abs() - half
+		return e.max(Vector2.ZERO).length() + minf(maxf(e.x, e.y), 0.0)
+	var u := q / half
+	var rho := u.length()
+	var a := atan2(u.y, u.x)
+	var edge := 1.0
+	var bay: PackedVector2Array = pool[4]
+	for i in bay.size():
+		edge += bay[i].x * sin(a * float(i + 2) + bay[i].y)
+	return (rho - edge) * (q.length() / rho if rho > 0.001 else minf(half.x, half.y))
+
+func _lower_water(at: Vector2) -> int:
+	var result := _rect_water(at, _canals)
+	if result == 1:
+		return result
+	var key := Vector2i((at / WATER_BUCKET).floor())
+	var ponds: Array = _ponds.get(key, [])
+	var brooks: Array = _brook_segments.get(key, [])
+	var start := at + _base.position
+	for offset in _water_offsets:
+		var p := start + offset
+		if not _stream_bins.is_empty():
+			var stream := _main_stream(p)
+			if stream == 1:
+				return stream
+			if stream == FULL_REVIEW:
+				result = FULL_REVIEW
+		for brook: Array in brooks:
+			var bounds: Rect2 = brook[3]
+			if not bounds.grow(WATER_EPS).has_point(p):
+				continue
+			var shore := Geometry2D.get_closest_point_to_segment(p, brook[0], brook[1]).distance_to(p) - float(brook[2])
+			if shore < -WATER_EPS and bounds.grow(-WATER_EPS).has_point(p):
+				return 1
+			if shore <= WATER_EPS:
+				result = FULL_REVIEW
+		for pool: Array in ponds:
+			var radial := p.distance_to(pool[0]) - float(pool[5])
+			if radial > WATER_EPS:
+				continue
+			var shore := _pool_shore(p, pool) - _pool_reach
+			if maxf(radial, shore) < -WATER_EPS:
+				return 1
+			if shore <= WATER_EPS:
+				result = FULL_REVIEW
+		for causeway in _causeways:
+			if causeway.grow(WATER_EPS).has_point(p):
+				result = FULL_REVIEW
+	return result
 
 func _edge(p: Vector2) -> float:
 	var x := (p.x - _origin) / WaterNet.CELL - 0.5
@@ -263,8 +503,12 @@ func _blocks_lane(rect: Rect2, top: TerraceSet.Terrace) -> bool:
 				return true
 	return false
 
-# 0 needs live road connectivity, 1 blocked, 2 clear.
-func fob(at: Vector2, half: float, foreground := false) -> int:
+# 0 needs live road connectivity, 1 blocked, 2 clear, FULL_REVIEW needs native placement.
+func fob(at: Vector2, half: float, foreground := false, check_water := false) -> int:
+	if check_water:
+		var cut := _rect_water(at, _canal_cuts)
+		if cut != 2:
+			return cut
 	if not _water.is_empty():
 		var foot := Rect2(at - Vector2.ONE * half, Vector2.ONE * half * 2)
 		if _wet(foot, WaterNet.HULL_KEEP) or _edge(at + _apron) < RiverRoads.KEEP:
@@ -275,6 +519,10 @@ func fob(at: Vector2, half: float, foreground := false) -> int:
 	rect.position += at
 	var top = _hills.terrace_at(at)
 	if top == null:
+		if check_water:
+			var water := _lower_water(at)
+			if water != 2:
+				return water
 		return 1 if _rock(rect, foreground) else 2
 	if not _reachable[top.id]:
 		return 1
