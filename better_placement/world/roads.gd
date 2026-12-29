@@ -16,7 +16,7 @@ var _bf_pending_route_reconcile := false
 
 
 func _bf_queue_route_reconcile() -> void:
-	if _bf_route_network == null or _bf_pending_route_reconcile:
+	if _bf_route_network == null or _bf_route_network.get("split_mode") or _bf_pending_route_reconcile:
 		return
 	_bf_pending_route_reconcile = true
 	_bf_reconcile_routes.call_deferred()

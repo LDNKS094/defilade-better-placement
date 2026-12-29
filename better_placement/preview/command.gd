@@ -12,10 +12,6 @@ func _bf_preview_active() -> bool:
 func _bf_placing() -> bool:
 	return build_mode and _unstake_press == Vector2.INF and _bf_preview_active()
 
-func _bf_crossing_brush(kind: int) -> bool:
-	return (_bf_local_input() and brush_active() and not _erasing
-		and TrenchBrush.is_line(kind) and trench.has_method("_bf_crossing_window"))
-
 func _bf_has_anchor() -> bool:
 	return (_bf_local_input() and _bf_placement._command == self
 		and tool == _bf_placement._tool and _bf_placement._anchor.is_finite())

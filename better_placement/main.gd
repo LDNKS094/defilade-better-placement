@@ -177,6 +177,7 @@ func _attach_command(command: CommandLayer, window_preview := false) -> void:
 	var models: bool = _api.get_setting("building_ghost", true)
 	var ranges: bool = _api.get_setting("placement_range", true)
 	var methods: String = _extensions.methods("preview/command.gd")
+	methods += "\n" + FileAccess.get_file_as_string(_api.resolve_path("placement/crossing_command.gd"))
 	methods += "\n" + FileAccess.get_file_as_string(_api.resolve_path("placement/route_input.gd"))
 	if window_preview:
 		methods += "\n" + FileAccess.get_file_as_string(_api.resolve_path("placement/window_pit.gd"))
@@ -221,7 +222,9 @@ func _attach_command(command: CommandLayer, window_preview := false) -> void:
 			command.set("_bf_range_fade", _api.get_setting("range_fade", true))
 
 func _attach_split_facility_command(command: CommandLayer) -> void:
-	if _extensions.attach_script(command, "placement/split_facility.gd") != null:
+	var methods: String = _extensions.methods("placement/split_facility.gd")
+	methods += "\n" + FileAccess.get_file_as_string(_api.resolve_path("placement/crossing_command.gd"))
+	if _extensions.attach(command, methods) != null:
 		command.set("_bf_facility_owner", self)
 		var free_rotation: bool = _restore.free_rotation()
 		command.set("_bf_free_rotation", free_rotation)
@@ -230,7 +233,9 @@ func _attach_split_facility_command(command: CommandLayer) -> void:
 
 func _attach_split_world(node: Node, role: Role) -> void:
 	if node is SupplyNet:
-		if _extensions.attach_script(node, "world/roads.gd") != null:
+		var methods: String = _extensions.methods("world/roads.gd")
+		methods += "\n" + _extensions.methods("world/road_changes.gd")
+		if _extensions.attach(node, methods) != null:
 			node.set("_bf_slice", _collision.solid_boxes)
 			node.set("_bf_route_search", _extensions.script_for("routes/pathfinding.gd").new())
 			var reconcile := Callable(node, &"_bf_reconcile_crossings")
@@ -248,8 +253,8 @@ func _attach_split_world(node: Node, role: Role) -> void:
 	elif role == Role.WINDOW and node is WorkFootprint and not node.has_method("_bf_pits"):
 		if not _preview.is_outline(node) and _extensions.attach_script(node, "buildings/construction.gd") != null:
 			node.set("_bf_native_pits", true)
-	elif node is TrenchNet and _restore.free_rotation():
-		_extensions.attach_script(node, "world/trench.gd")
+	elif node is TrenchNet:
+		_attach_crossing_trench(node)
 	elif (node is CoverSystem or node is TacticalMap) and _restore.free_rotation():
 		_attach_geometry(node)
 
@@ -314,13 +319,7 @@ func _attach_world(node: Node) -> void:
 		if not _preview.is_outline(node):
 			_extensions.attach_script(node, "buildings/construction.gd")
 	elif node is TrenchNet:
-		var methods: String = _extensions.methods("world/crossing_ground.gd")
-		methods += "\n" + _extensions.methods("world/plank_ground.gd")
-		methods += "\n" + _extensions.methods("world/planks.gd")
-		methods += "\n" + _extensions.methods("world/crossings.gd")
-		if _restore.free_rotation():
-			methods += "\n" + _extensions.methods("world/trench.gd")
-		_extensions.attach(node, methods)
+		_attach_crossing_trench(node)
 	elif node is CoverSystem or node is TacticalMap:
 		if _restore.free_rotation():
 			_attach_geometry(node)
@@ -332,6 +331,15 @@ func _attach_world(node: Node) -> void:
 			var route_search: GDScript = _extensions.script_for("routes/pathfinding.gd")
 			if route_search != null:
 				node.set("_bf_route_search", route_search.new())
+
+func _attach_crossing_trench(node: TrenchNet) -> void:
+	var methods: String = _extensions.methods("world/crossing_ground.gd")
+	methods += "\n" + _extensions.methods("world/plank_ground.gd")
+	methods += "\n" + _extensions.methods("world/planks.gd")
+	methods += "\n" + _extensions.methods("world/crossings.gd")
+	if _restore.free_rotation():
+		methods += "\n" + _extensions.methods("world/trench.gd")
+	_extensions.attach(node, methods)
 
 func _attach_geometry(node: Node) -> bool:
 	if node is CoverSystem:

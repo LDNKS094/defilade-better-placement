@@ -6,6 +6,14 @@ const _BF_BOARD_MATCH_EPSILON := 0.05
 const _BF_BOARD_DAMAGE := &"bp_crossing_board_damage"
 
 
+func _bf_blast_crossing_boards(at: Vector3, radius: float, power: float, ramming: bool) -> bool:
+	var planks: RoadPlanks = RoadPlanks.of(game, false)
+	if planks != null and not planks.zones.is_empty():
+		RoadPlanks.blast_all(game, at, radius, power, ramming)
+	# The original Outpost branch must stay closed.
+	return false
+
+
 func _bf_reconcile_boards(s: Stroke, old: PackedVector2Array, fresh: PackedVector2Array,
 		link: OutpostLink) -> void:
 	var outpost := link

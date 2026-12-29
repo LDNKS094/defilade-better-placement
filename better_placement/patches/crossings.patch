@@ -3,3 +3,8 @@
 @expect 2
 @match OutpostLink.KIND
 @replace int(l.get_meta("bp_trench_kind", $original))
+
+@id blast_crossings_without_outpost
+@target Game._break_ground
+@match not Outpost.live.is_empty()
+@replace ($original or (is_instance_valid(trench) and trench.has_method("_bf_blast_crossing_boards") and trench.call("_bf_blast_crossing_boards",at,radius,power,ramming)))

@@ -205,7 +205,7 @@ func probe():
 		return "Non-hand stroke changed native digging or plank behavior"
 	tr.unplan_stroke(plain_id)
 
-	RoadPlanks.blast_all(g, Vector3(blast.x, 0.0, blast.y), 3.0, 5.0, false)
+	g.on_explosion(Vector3(blast.x, 0.0, blast.y), c.team, Vector3.UP, 1.0, ExplosionFX.Kind.HEAVY_ARTILLERY, 8.0)
 	if not planks.zones[-1].broken or planks.over(blast, 0.05 - width):
 		return "Native blast left FIRE plank coverage intact"
 	print("PROBE crossings way=", road, " spans=", intervals, " planks=", expected_count - baseline)

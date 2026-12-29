@@ -113,16 +113,14 @@ func road_plank_crossing_shape(roads: Array, line: PackedVector2Array, at: Vecto
 	return shape
 
 
-func road_plank_battle_damage(network, net: SupplyNet, f: Fob, line: PackedVector2Array, zone) -> String:
-	var at: Vector2 = (zone.a + zone.b) * 0.5
-	var margin: float = 0.05 - zone.hw
+func road_plank_remote_points(network, f: Fob, line: PackedVector2Array, at: Vector2) -> PackedVector2Array:
 	var route: Dictionary = network.current(f)
 	var shape := road_plank_crossing_shape(route.roads, line, at)
 	if shape.is_empty():
-		return "Battle damage: no road crosses the plank zone"
+		return PackedVector2Array()
 	var ends: PackedInt32Array = network.waypoint_ends(route.roads, route.points, route.editable_count)
 	if ends.size() != route.points.size():
-		return "Battle damage: could not locate route waypoints"
+		return PackedVector2Array()
 	var remote_points := PackedVector2Array()
 	var slot := 0
 	for i in route.editable_count:
@@ -142,13 +140,22 @@ func road_plank_battle_damage(network, net: SupplyNet, f: Fob, line: PackedVecto
 			break
 		if slot < ends.size() and i == ends[slot]:
 			slot += 1
+	return remote_points
+
+
+func road_plank_battle_damage(network, net: SupplyNet, f: Fob, line: PackedVector2Array, zone) -> String:
+	var at: Vector2 = (zone.a + zone.b) * 0.5
+	var margin: float = 0.05 - zone.hw
+	var route: Dictionary = network.current(f)
+	var shape := road_plank_crossing_shape(route.roads, line, at)
+	var remote_points := road_plank_remote_points(network, f, line, at)
 	if remote_points.is_empty():
 		return "Battle damage: no remote edit preserved the crossing roads"
 
 	var planks = RoadPlanks.of(g)
 	if zone.broken or not planks.over(at, margin):
 		return "Battle damage: need an intact plank at the blast point"
-	RoadPlanks.blast_all(g, Vector3(at.x, 0.0, at.y), 3.0, 5.0, false)
+	g.on_explosion(Vector3(at.x, 0.0, at.y), f.team, Vector3.UP, 1.0, ExplosionFX.Kind.HEAVY_ARTILLERY, 8.0)
 	if not zone.broken or planks.over(at, margin):
 		return "Battle damage: blast did not break the crossing plank"
 	if not road_plank_apply(network, net, f, remote_points):

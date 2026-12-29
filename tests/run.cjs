@@ -18,6 +18,7 @@ const probes = new Map([
   ['--split-fob', 'split_fob.gd'],
   ['--split-routes', 'split_routes.gd'],
   ['--split-dynamics', 'split_dynamics.gd'],
+  ['--split-crossings', 'split_crossings.gd'],
   ['--split-inflight', 'split_inflight.gd'],
   ['--split-factory', 'split_factory.gd'],
   ['--split-factory-natural', 'split_factory.gd'],
@@ -131,6 +132,19 @@ function main(args) {
       return source.split('func inflight_find_detour')[0] +
         'func inflight_distance' + source.split('func inflight_distance')[1].split('func probe')[0];
     })
+    .replace('# Include split crossing helpers', () => {
+      const routes = read(path.join(__dirname, 'split_routes.gd'));
+      const planks = read(path.join(__dirname, 'road_planks.gd'));
+      const crossings = read(path.join(__dirname, 'crossings.gd'));
+      return [
+        routes.slice(routes.indexOf('func _route_fixture('), routes.indexOf('func _route_drop(')),
+        routes.slice(routes.indexOf('func _wait_reply('), routes.indexOf('func _candidate(')),
+        routes.slice(routes.indexOf('func _build_route_fob('), routes.indexOf('func _upstream(')),
+        crossings.split('func probe(')[0],
+        planks.split('func road_plank_fob(')[0],
+        planks.slice(planks.indexOf('func road_plank_fixture('), planks.indexOf('func road_plank_battle_damage('))
+      ].join('\n');
+    })
     .replace('# Include native bridge fixture', () => read(path.join(__dirname, 'bridges.gd')).split('func bridges_live_over')[0])
     .replace('# Include split join helpers', () => {
       const source = read(path.join(__dirname, 'join.gd'));
@@ -145,7 +159,7 @@ function main(args) {
     .replace('# Include join_rejoin.gd', () => read(path.join(__dirname, 'join_rejoin.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
-  const split = splitDynamics || splitInflight || probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
+  const split = probe === 'split_crossings.gd' || splitDynamics || splitInflight || probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
   let fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
     .replaceAll('SOVIET CITY', (bridges || splitDynamics) ? 'DESERT RIVER' : outpostRocks || splitInflight || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
