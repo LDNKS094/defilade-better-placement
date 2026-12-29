@@ -149,6 +149,8 @@ func take(id: Vector2i) -> PackedByteArray:
 func drain() -> Dictionary:
 	# The atlas calls this after joining the completed task.
 	var results := _ready
+	if not _cancelled and not results.is_empty():
+		can_query = true
 	_ready = {}
 	return results
 
@@ -256,10 +258,17 @@ func _fob_obstacles() -> void:
 func base_index(cell: Vector2i) -> int:
 	return (cell.y * _side + cell.x) * _scale
 
-func edge_answer(cell: Vector2i) -> int:
+func foreground_edge_blocked(cell: Vector2i) -> bool:
+	if not can_query or _scale != 2 or _stopped():
+		return false
+	if not Rect2i(Vector2i.ZERO, Vector2i.ONE * _side).has_point(cell):
+		return false
+	return edge_answer(cell, true) == BLOCKED
+
+func edge_answer(cell: Vector2i, foreground := false) -> int:
 	var k := cell.y * _side + cell.x
 	var at := _origin + (Vector2(cell) + Vector2.ONE * 0.5) * _cell
-	return _pit_answer(at, k) if _pit else fob_answer(at, k)
+	return _pit_answer(at, k) if _pit else fob_answer(at, k, foreground)
 
 func mark_fob_obstacles(box: Rect2i, answers: PackedByteArray) -> void:
 	for row in range(box.position.y, box.end.y):

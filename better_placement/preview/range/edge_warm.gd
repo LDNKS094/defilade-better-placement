@@ -41,6 +41,11 @@ func invalidate(id: Vector2i) -> void:
 	_stale[id] = true
 	_changed = true
 
+func foreground_blocked(id: Vector2i, point: Vector2i, stride: int) -> bool:
+	if _source == null or _stale.has(id) or _stale.has(point / (2 * stride)):
+		return false
+	return _source.foreground_edge_blocked(point)
+
 func reset() -> void:
 	if _task >= 0:
 		_stop.post()

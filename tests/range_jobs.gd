@@ -148,6 +148,19 @@ func _controlled_jobs(b: BuildMask) -> String:
 	atlas.reset(b, full)
 	worker = bp._range_worker.new()
 	worker._ready = {keep: values}
+	worker._scale = 2
+	worker._side = b._n * 2
+	worker._half = INF
+	worker._blocked.resize(worker._side * worker._side)
+	worker._house.resize(worker._side * worker._side)
+	atlas.detail = bp._edge_warm.new()
+	atlas.detail.begin(worker)
+	var border_cell := first * side + Vector2i(-1, 4)
+	var border_point := border_cell * 2 + Vector2i(2, 1)
+	var left := first + Vector2i.LEFT
+	var sample_index: int = border_point.y * worker._side + border_point.x
+	worker._blocked[sample_index] = 1
+	var cold: bool = not atlas.detail.foreground_blocked(left, border_point, side)
 	atlas._worker = worker
 	atlas._pending = {keep: true}
 	atlas._task = WorkerThreadPool.add_task(func(): pass)
@@ -157,6 +170,30 @@ func _controlled_jobs(b: BuildMask) -> String:
 			break
 		await wait_frames(1)
 	var detached: bool = atlas._worker == null and atlas._ready.has(keep)
+	var warmed: bool = atlas.detail.foreground_blocked(left, border_point, side)
+	worker._house[sample_index] = 1
+	var review_only: bool = not atlas.detail.foreground_blocked(left, border_point, side)
+	worker._house[sample_index] = 0
+	var bounds_ok: bool = not atlas.detail.foreground_blocked(left, Vector2i(worker._side, 0), side)
+	worker._scale = 1
+	var scale_ok: bool = not atlas.detail.foreground_blocked(left, border_point, side)
+	worker._scale = 2
+	var previous_edge := PackedByteArray()
+	previous_edge.resize(side * side)
+	var border_index := (border_cell.y % side) * side + border_cell.x % side
+	previous_edge[border_index] = atlas.detail.MIXED
+	atlas.partial_edges[left] = previous_edge
+	atlas.reset(b, changed)
+	var border_rejected: bool = atlas.partial_edges[left][border_index] == 0
+	border_rejected = border_rejected and not atlas.detail.foreground_blocked(left, border_point, side)
+	# Reset the source to isolate the cancellation guard from spatial staleness.
+	atlas.detail.begin(worker)
+	worker.cancel()
+	var cancelled: bool = not atlas.detail.foreground_blocked(left, border_point, side)
+	if not (cold and warmed and review_only and bounds_ok and scale_ok and border_rejected and cancelled):
+		atlas.close()
+		return "FOB foreground snapshot safety failed: %s" % [[cold, warmed, review_only, bounds_ok, scale_ok, border_rejected, cancelled]]
+	print("PROBE range FOB fine edge drain, fallback, bounds, neighbor reset and cancellation verified")
 	var retained_change: Array[Rect2] = [_rect_inside(atlas, keep)]
 	atlas.reset(b, retained_change)
 	var revoked: bool = not atlas._pending.has(keep) and not atlas._ready.has(keep)

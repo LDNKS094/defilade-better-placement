@@ -562,7 +562,7 @@ func finish_ground(mask, cell: Vector2i) -> int:
 		return 0
 	return _review_ground(mask, p, code)
 
-func edge_clear(mask, point: Vector2i, code := 0, previous := 0) -> bool:
+func edge_clear(mask, point: Vector2i, code := 0, previous := 0, front_tile := Vector2i(-1, -1)) -> bool:
 	var p := _origin + (Vector2(point) + Vector2.ONE) * (CELL * 0.5)
 	var at := Vector3(p.x, 0, p.y)
 	if _tool == Tool.TANKPIT:
@@ -576,6 +576,10 @@ func edge_clear(mask, point: Vector2i, code := 0, previous := 0) -> bool:
 		if answer:
 			return answer == 2
 	var site = FobHouse.site_of(mask.game, at) if FobHouse.enabled else null
+	# A live conversion site keeps its native placement rules.
+	if site == null and _tool == Tool.FOB and front_tile.x >= 0 and detail != null:
+		if detail.foreground_blocked(front_tile, point, SIDE):
+			return false
 	var plans: Dictionary = mask._ranges.house_plans[_team]
 	var planned := site != null and plans.has(site)
 	if planned:
