@@ -228,6 +228,7 @@ func _attach_split_facility_command(command: CommandLayer) -> void:
 		command.set("_bf_facility_owner", self)
 		var free_rotation: bool = _restore.free_rotation()
 		command.set("_bf_free_rotation", free_rotation)
+		_api.get_game().set_meta(_restore.MODE, free_rotation)
 		if free_rotation:
 			_pit = _extensions.persistent_script("buildings/pit.gd")
 

@@ -1,4 +1,5 @@
 const FACTORY_NATURAL := false
+const FACTORY_SAVE := false
 const FACTORY_FREE := true
 const FACTORY_PREVIEWS := true
 const CHECK_ORDINARY := false
@@ -50,7 +51,9 @@ func _wait_report(name: String, frames := 300) -> Dictionary:
 func _battle_mode(_payload: Dictionary) -> void:
 	var game = factory_api.get_game()
 	_report("mode", {"role": factory_api.where(), "rotation": game.command.get("_bf_free_rotation"),
-		"geometry": game.map.has_method("_bf_solid"), "command": "_bf_facility_owner" in game.command})
+		"geometry": game.map.has_method("_bf_solid"), "command": "_bf_facility_owner" in game.command,
+		"has_saved_mode": game.has_meta("bp_free_rotation"),
+		"saved_mode": game.get_meta("bp_free_rotation") if game.has_meta("bp_free_rotation") else null})
 
 func _battle_commit(game: Node, axis: Vector3, reason: String, count: int) -> void:
 	factory_attempt += 1
@@ -261,6 +264,8 @@ func probe():
 	error = await _check_factory_built(factory, axis, int(allowed.id), built)
 	if not error.is_empty():
 		return error
+	if FACTORY_SAVE:
+		return await _roundtrip_split_factory(factory, axis, mode)
 	return await _check_plain(c, base, Facility.Kind.FACTORY)
 
 func _check_factory_built(factory: Facility, axis: Vector3, id: int, built: Dictionary) -> String:
@@ -525,3 +530,5 @@ func _stable_vehicle_id(ids: Array) -> int:
 	# A new hull can start at 0 before the native stream assigns its ID.
 	var assigned: Array = ids.filter(func(id): return int(id) > 0)
 	return int(assigned[0]) if assigned.size() == 1 and int(ids.back()) > 0 else 0
+
+# Include split_factory_save.gd

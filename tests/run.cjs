@@ -21,6 +21,7 @@ const probes = new Map([
   ['--split-crossings', 'split_crossings.gd'],
   ['--split-inflight', 'split_inflight.gd'],
   ['--split-factory', 'split_factory.gd'],
+  ['--split-factory-save', 'split_factory.gd'],
   ['--split-factory-natural', 'split_factory.gd'],
   ['--split-facilities', 'split_factory.gd'],
   ['--outpost', 'outpost.gd'],
@@ -118,6 +119,8 @@ function main(args) {
   const factoryFree = !flags.has('--factory-four-way');
   const previews = !flags.has('--no-previews');
   const body = read(path.join(__dirname, probe))
+    .replace('# Include split_factory_save.gd', () => read(path.join(__dirname, 'split_factory_save.gd')))
+    .replace('const FACTORY_SAVE := false', () => 'const FACTORY_SAVE := ' + (selection === '--split-factory-save'))
     .replace('# Include split_facilities.gd', () => read(path.join(__dirname, 'split_facilities.gd')))
     .replace('const CHECK_ORDINARY := false', () => 'const CHECK_ORDINARY := ' + (selection === '--split-facilities'))
     .replace('const TOWER_FOUR_WAY := false', () => 'const TOWER_FOUR_WAY := ' + towerFourWay)
@@ -186,6 +189,12 @@ function main(args) {
     const entry = local('mods/better_placement/main.gd');
     write(entry, read(entry).replace('func _on_layer_added(node: Node) -> void:',
       'func _on_layer_added(node: Node) -> void:\n\tif node is CommandLayer or node is TacticalMap or node is SupplyNet or node is Arena:\n\t\tnode.set_meta("test_role", Role.keys()[_placement_role()])'));
+  }
+  if (selection === '--split-factory-save') {
+    const entry = local('mods/better_placement/main.gd');
+    const layerAdded = 'func _on_layer_added(node: Node) -> void:';
+    write(entry, read(entry).replace(layerAdded, layerAdded +
+      '\n\tif Engine.has_meta("test_split_factory_pending"):\n\t\tEngine.get_meta("test_split_factory_pending").call()'));
   }
   if (splitTower) {
     const entry = local('mods/better_placement/main.gd');
