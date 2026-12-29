@@ -17,6 +17,7 @@ const probes = new Map([
   ['--split-tower', 'split_tower.gd'],
   ['--split-fob', 'split_fob.gd'],
   ['--split-routes', 'split_routes.gd'],
+  ['--split-dynamics', 'split_dynamics.gd'],
   ['--split-factory', 'split_factory.gd'],
   ['--split-factory-natural', 'split_factory.gd'],
   ['--split-facilities', 'split_factory.gd'],
@@ -108,6 +109,7 @@ function main(args) {
   const splitFactory = probe === 'split_factory.gd';
   const splitTower = probe === 'split_tower.gd';
   const towerFourWay = flags.has('--tower-four-way');
+  const splitDynamics = probe === 'split_dynamics.gd';
   const splitFob = probe === 'split_fob.gd';
   const fobFourWay = flags.has('--fob-four-way');
   const factoryFree = !flags.has('--factory-four-way');
@@ -122,6 +124,7 @@ function main(args) {
     .replace('const FACTORY_PREVIEWS := true', () => 'const FACTORY_PREVIEWS := ' + previews)
     .replace('const OUTPOST_ROCKS := false', () => 'const OUTPOST_ROCKS := ' + outpostRocks)
     .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')))
+    .replace('# Include native bridge fixture', () => read(path.join(__dirname, 'bridges.gd')).split('func bridges_live_over')[0])
     .replace('# Include split join helpers', () => {
       const source = read(path.join(__dirname, 'join.gd'));
       const names = ['join_preview_midway', 'join_waypoint_segment', 'join_tail_matches',
@@ -135,9 +138,9 @@ function main(args) {
     .replace('# Include join_rejoin.gd', () => read(path.join(__dirname, 'join_rejoin.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
-  const split = probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
+  const split = splitDynamics || probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
   let fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
-    .replaceAll('SOVIET CITY', bridges ? 'DESERT RIVER' : outpostRocks || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
+    .replaceAll('SOVIET CITY', (bridges || splitDynamics) ? 'DESERT RIVER' : outpostRocks || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
     throw Error('Close Defilade before starting the isolated match');
   const dev = fs.realpathSync(path.join(game, 'dev'));
@@ -235,7 +238,7 @@ function main(args) {
       '--windowed', '--position', '-2500,-2500', '--resolution', '1280x720',
       '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
       '--quit-after', split || inflight || bridges ? '11000' : '4600', '--log-file', log,
-      ...(inflight || bridges ? ['--mapseed=173547560'] : [])
+      ...(inflight || bridges || splitDynamics ? ['--mapseed=173547560'] : [])
     ], {cwd: work, windowsHide: true, timeout: 235000, stdio: 'ignore',
       env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700',
         BP_BRIDGES_VANILLA: vanilla ? '1' : '0'}});
