@@ -1,0 +1,299 @@
+
+var range_api
+const FOB := CommandLayer.Tool.FOB
+var _dark_samples := {}
+var _recovered_samples := {}
+
+func split_setup(api) -> bool:
+	range_api = api
+	return api.where() == "battle"
+
+func _track_upload(b: BuildMask) -> void:
+	if not b._pass.is_visible_in_tree():
+		return
+	var grid: Vector3 = b._mat.get_shader_parameter("bp_grid")
+	var circle: Vector3 = b._mat.get_shader_parameter("bp_circle")
+	var data: PackedByteArray = b.get_meta("test_edge_pixels", PackedByteArray())
+	for point in [Vector2(-409.4, 340.6), Vector2(-399.4, 340.6), Vector2(-399.4, 352.6), Vector2(-389.4, 340.6), Vector2(-389.4, 352.6)]:
+		if point.distance_to(Vector2(circle.x,circle.y)) > circle.z - 2.0:
+			continue
+		var cell := Vector2i(((point - b._origin) / BuildMask.CELL_M).floor())
+		var pixel := (cell - Vector2i(int(grid.x), int(grid.y))) * 2
+		var width := int(grid.z)
+		var index := pixel.y * width + pixel.x
+		if pixel.x < 0 or pixel.y < 0 or pixel.x >= width or pixel.y >= width or index >= data.size():
+			continue
+		var answer: int = b._asked[cell.y * b._n + cell.x]
+		if answer == 0 and data[index] == 0 and not _dark_samples.has(point):
+			_dark_samples[point] = Time.get_ticks_usec()
+		elif answer == 2 and data[index] == 255 and _dark_samples.has(point) and not _recovered_samples.has(point):
+			_recovered_samples[point] = Time.get_ticks_usec() - _dark_samples[point]
+
+func _range_phase(c, start: int, name: String) -> String:
+	var b = c.build_mask
+	for frame in 1200:
+		await RenderingServer.frame_post_draw
+		if name == "after_move":
+			_track_upload(b)
+		var target := Vector2(c._test_ground.x, c._test_ground.z)
+		if b._tool == c.tool and b._pass.is_visible_in_tree() and b._published.distance_to(target) <= 8.0 and not b._walking and (b._detail == null or not b._detail.waiting):
+			print("PROBE range ", name, " frames=", frame + 1, " us=", Time.get_ticks_usec() - start, " native=", b.get_meta("test_native_asks", 0))
+			await get_tree().process_frame
+			return ""
+		await get_tree().process_frame
+	return "FOB range did not settle: " + name
+
+func _move_range(c, at: Vector3, finish: Vector3) -> int:
+	var b = c.build_mask
+	var started := Time.get_ticks_usec()
+	while true:
+		var fraction := minf(float(Time.get_ticks_usec() - started) / 450000.0, 1.0)
+		c._test_ground = at.lerp(finish, fraction)
+		await RenderingServer.frame_post_draw
+		_track_upload(b)
+		if fraction == 1.0:
+			var unknown := 0
+			if not b._cells.is_empty():
+				var box: Rect2i = b._cells[0]
+				for y in range(box.position.y, box.end.y):
+					for x in range(box.position.x, box.end.x):
+						var k: int = y * b._n + x
+						unknown += int(b._cand[k] != 0 and b._asked[k] == 0)
+			print("PROBE range move us=", Time.get_ticks_usec() - started, " stop_unknown=", unknown)
+			break
+		await get_tree().process_frame
+	await get_tree().process_frame
+	return Time.get_ticks_usec()
+
+func _rect_inside(atlas, id: Vector2i) -> Rect2:
+	var box: Rect2i = atlas._bounds(id)
+	var at: Vector2 = atlas._at(box.get_center())
+	return Rect2(at - Vector2.ONE, Vector2.ONE * 2.0)
+
+func _controlled_jobs(b: BuildMask) -> String:
+	var bp = b.command._bf_placement
+	var atlas = bp._atlas.new()
+	var full: Array[Rect2] = []
+	atlas.reset(b, full)
+	var active_box: Rect2i = b._cells[0]
+	var visible: Vector2i = active_box.get_center() / int(atlas.SIDE)
+	var side: int = atlas.SIDE
+	var origin: Vector2 = atlas._origin
+	var first := visible
+	var second := visible + Vector2i.LEFT
+	var keep := visible + Vector2i(4, 0)
+	var clean_edge := visible + Vector2i(0, 3)
+	var worker = bp._range_worker.new()
+	var values := PackedByteArray()
+	values.resize(side * side)
+	values.fill(worker.CLEAR)
+	values[0] = worker.ROAD_ONLY
+	values[1] = worker.DOOR_ONLY
+	worker._ready = {first: values, second: values, keep: values}
+	atlas._worker = worker
+	atlas._codes = worker.get_script()
+	atlas._pending = {first: true, second: true, keep: true}
+	var gate := Semaphore.new()
+	var entered := Semaphore.new()
+	atlas._task = WorkerThreadPool.add_task(func():
+		entered.post()
+		gate.wait()
+	)
+	var busy := false
+	for i in 120:
+		if entered.try_wait():
+			busy = not WorkerThreadPool.is_task_completed(atlas._task)
+			break
+		await wait_frames(1)
+	var ticket: RefCounted = atlas.request_edge(first)
+	var neighbor: RefCounted = atlas.request_edge(first + Vector2i.LEFT)
+	var unaffected: RefCounted = atlas.request_edge(clean_edge)
+	var border: Vector2 = origin + Vector2(first * side) * BuildMask.CELL_M
+	border.y += 8
+	var changed: Array[Rect2] = [Rect2(border, Vector2.ONE)]
+	atlas.reset(b, changed)
+	atlas.poll()
+	var retired_early: bool = atlas._worker == null
+	var edge_check: bool = not atlas.publish_edge(first,ticket,PackedByteArray()) and not atlas.publish_edge(first+Vector2i.LEFT,neighbor,PackedByteArray()) and atlas.publish_edge(clean_edge,unaffected,PackedByteArray())
+	var second_change: Array[Rect2] = [_rect_inside(atlas, second)]
+	atlas.reset(b, second_change)
+	gate.post()
+	for i in 120:
+		atlas.poll()
+		if atlas._task < 0:
+			break
+		await wait_frames(1)
+	if not busy or retired_early or not edge_check or atlas._task >= 0 or atlas._ready.size()!=1 or not atlas._ready.has(keep):
+		atlas.cancel()
+		atlas.close()
+		return "Running reset did not reject dirty payloads/tickets and retain the clean result: busy=%s early=%s edges=%s" % [busy, retired_early, edge_check]
+	# The foreground owns the next dispatch, with no background step.
+	atlas.collect_visible(b)
+	var restarted: bool = atlas._task >= 0 and atlas._worker != worker and atlas._pending.has(first)
+	var old_payload: PackedByteArray = atlas._ready.get(keep, PackedByteArray())
+	var answers := PackedByteArray()
+	answers.resize(b._n * b._n)
+	var imported: bool = atlas._import_tile(keep, answers)
+	var review: PackedByteArray = atlas._review_tiles.get(keep, PackedByteArray())
+	var codes_match: bool = imported and old_payload == review and review[0] == worker.ROAD_ONLY and review[1] == worker.DOOR_ONLY
+	var close_busy: bool = atlas._task >= 0 and not WorkerThreadPool.is_task_completed(atlas._task)
+	atlas.cancel()
+	atlas.close()
+	if not restarted or not codes_match or atlas._task >= 0 or not atlas._ready.is_empty() or not atlas._pending.is_empty():
+		return "Foreground restart, review code ownership or close failed"
+	print("PROBE range controlled busy=", busy, " stale_tickets_rejected=2 kept_codes=", codes_match, " close_busy=", close_busy)
+
+	# A completed worker is released while its authorized tile remains consumable.
+	atlas = bp._atlas.new()
+	atlas.reset(b, full)
+	worker = bp._range_worker.new()
+	worker._ready = {keep: values}
+	atlas._worker = worker
+	atlas._pending = {keep: true}
+	atlas._task = WorkerThreadPool.add_task(func(): pass)
+	for i in 120:
+		atlas.poll()
+		if atlas._task < 0:
+			break
+		await wait_frames(1)
+	var detached: bool = atlas._worker == null and atlas._ready.has(keep)
+	var retained_change: Array[Rect2] = [_rect_inside(atlas, keep)]
+	atlas.reset(b, retained_change)
+	var revoked: bool = not atlas._pending.has(keep) and not atlas._ready.has(keep)
+	atlas.reset(b, full)
+	atlas.close()
+	if not detached or not revoked:
+		return "Completed backlog still held the worker or survived invalidation"
+	print("PROBE range completed backlog detached; retained result revoked")
+	return ""
+
+func probe():
+	for i in 1500:
+		if is_instance_valid(g.supply) and g.supply.fobs.size() >= 2:
+			break
+		await wait_frames(1)
+	if g.supply.fobs.size() < 2 or range_api.where() not in ["window", "both"]:
+		return "Expected playable command and two initial FOBs"
+	var c = g.command
+	var at := Vector3(-453.9282, 0, 387.1094)
+	var finish := at + Vector3(34, 0, -22)
+	g.look_at_ground(at)
+	c._test_ground = at
+	var ready := Time.get_ticks_usec()
+	while Time.get_ticks_usec() - ready < 8000000:
+		await wait_frames(1)
+	var b = c.build_mask
+	var pit = b._scheduler._maps.get(Vector2i(CommandLayer.Tool.TANKPIT,c.team))
+	if pit == null:
+		return "TANKPIT opening did not create an atlas"
+	pit.poll()
+	if pit._task < 0 and pit._pending.is_empty() and pit.levels.is_empty():
+		return "TANKPIT opening did not dispatch or warm any tile"
+	if pit._task < 0:
+		for tile in pit._pending:
+			if not pit._ready.has(tile):
+				return "TANKPIT retained an import permission without a worker or a result"
+	elif pit._worker == null or pit._pending.is_empty():
+		return "TANKPIT active task does not own any tile"
+	print("PROBE range TANKPIT opening task=",pit._task," completed_or_review=",pit.levels.size()," ready=",pit._ready.size())
+	print("PROBE range role=", range_api.where(), " roads=", g.arena.plan.roads.size(), " buildings=", g.arena.buildings.size(), " prewarm_us=", Time.get_ticks_usec()-ready)
+	c.tool = FOB
+	c.build_mode = true
+	var error := await _range_phase(c, Time.get_ticks_usec(), "first_publish")
+	if error != "":
+		return error
+	if b.get_meta("test_native_asks", 0) > 512:
+		return "Warm first publication fell back to too many native FOB queries"
+	b.set_meta("test_native_asks", 0)
+	var stopped := await _move_range(c, at, finish)
+	error = await _range_phase(c, stopped, "after_move")
+	if error != "":
+		return error
+	print("PROBE range dark_recovered_us=", _recovered_samples)
+	if b.get_meta("test_native_asks", 0) > 512:
+		return "Warm movement fell back to too many native FOB queries"
+	error = await _controlled_jobs(b)
+	if error != "":
+		return error
+	for tool in [FOB, CommandLayer.Tool.TANKPIT]:
+		error = await _scheduled_jobs(c, tool, at)
+		if error != "":
+			return error
+	return ""
+
+func _cell_index(b: BuildMask, p: Vector3) -> int:
+	var cell := Vector2i(((Vector2(p.x, p.z) - b._origin) / BuildMask.CELL_M).floor())
+	return cell.y * b._n + cell.x
+
+func _scheduled_jobs(c, tool: int, origin: Vector3) -> String:
+	var b = c.build_mask
+	var scheduler = b._scheduler
+	c.tool = tool
+	var far := origin + Vector3(140, 0, -112)
+	for at in [far, origin]:
+		c._test_ground = at
+		var error := await _range_phase(c, Time.get_ticks_usec(), "warm_sites")
+		if error != "":
+			return error
+	var slot := Vector2i(tool,c.team)
+	var atlas = scheduler._maps.get(slot)
+	var home_index := _cell_index(b,origin)
+	var far_index := _cell_index(b,far)
+	if atlas == null or b._asked[home_index] == 0 or b._asked[far_index] == 0:
+		return "Scheduler fixture did not warm both sites"
+	for i in 720:
+		if atlas._task < 0:
+			break
+		await wait_frames(1)
+	if atlas._task >= 0:
+		return "Previous atlas worker still running"
+
+	# Retain the actual warm answers, and start from an empty scheduling queue.
+	# A gated work item controls only retirement timing. Normal ticks own dispatch and consumption.
+	scheduler.finish(false)
+	scheduler._warmed[slot] = b._key
+	atlas._queue.clear()
+	atlas._pending.clear()
+	atlas._ready.clear()
+	var previous = c._bf_placement._range_worker.new()
+	var gate := Semaphore.new()
+	atlas._worker = previous
+	atlas._task = WorkerThreadPool.add_task(gate.wait)
+	var home := Vector2(origin.x,origin.z)
+	var next := Vector2(far.x,far.z)
+	var changes: Array[Rect2] = [Rect2(home-Vector2.ONE*2,Vector2.ONE*4),Rect2(next-Vector2.ONE*2,Vector2.ONE*4)]
+	b._asked[home_index] = previous.BLOCKED
+	b._asked[far_index] = previous.BLOCKED
+	atlas.reset(b, changes)
+	scheduler.invalidate(slot)
+	b._clear_regions(changes)
+	var cleared: bool = b._asked[home_index] == 0 and b._asked[far_index] == 0
+	b._restart_walk()
+	b._restore_pixels(b._cells)
+	var foreground_ready := false
+	for i in 420:
+		if not b._walking and b._asked[home_index] != 0:
+			foreground_ready = true
+			break
+		await wait_frames(1)
+	var far_waiting: bool = b._asked[far_index] == 0
+	var held: bool = atlas._worker == previous and atlas._task >= 0 and not WorkerThreadPool.is_task_completed(atlas._task)
+	gate.post()
+	if not cleared or not foreground_ready or not far_waiting or not held:
+		return "Expected warm foreground and unseen invalidated site while old worker retired: tool=%d cleared=%s foreground=%s far=%s retiring=%s" % [tool,cleared,foreground_ready,far_waiting,held]
+	for i in 120:
+		if atlas._worker != previous:
+			break
+		await wait_frames(1)
+	c._test_ground = far
+	var far_slot := Vector2i(((next - b._origin) / (BuildMask.CELL_M * atlas.SIDE)).floor())
+	var submitted := false
+	for i in 840:
+		await wait_frames(1)
+		if not c.build_mode or c.tool != tool:
+			return "Build mode changed while moving to the invalidated site"
+		submitted = submitted or (atlas._worker != previous and (atlas._pending.has(far_slot) or atlas.levels.has(far_slot)))
+		if submitted and b._asked[far_index] != 0 and not b._walking and (b._detail == null or not b._detail.waiting):
+			print("PROBE range live scheduler tool=", tool, " empty_queue=true blocked_cleared=", cleared, " foreground_before_release=", foreground_ready, " offscreen_requeued=", submitted, " settled_frames=", i + 1)
+			return ""
+	return "Live scheduler did not dispatch and settle offscreen invalidation: tool=%d dispatched=%s answer=%d" % [tool,submitted,b._asked[far_index]]

@@ -14,6 +14,7 @@ const probes = new Map([
   ['--angles', 'angles.gd'],
   ['--native-edge', 'native_edge.gd'],
   ['--background', 'background.gd'],
+  ['--range-jobs', 'range_jobs.gd'],
   ['--split', 'split.gd'],
   ['--split-pit', 'split_pit.gd'],
   ['--split-tower', 'split_tower.gd'],
@@ -46,6 +47,7 @@ const probes = new Map([
 ]);
 const modifiers = new Map([
   ['--static', null],
+  ['--one', '--range-jobs'],
   ['--keep', null],
   ['--no-fade', '--follow'],
   ['--factory-four-way', '--split-factory'],
@@ -110,6 +112,7 @@ function main(args) {
   const save = routeSave || probe === 'save.gd';
   const bridges = probe === 'bridges.gd';
   const inflight = probe === 'inflight.gd';
+  const rangeJobs = probe === 'range_jobs.gd';
   const edits = flags.has('--edits');
   const vanilla = flags.has('--vanilla');
   const outpostRocks = selection === '--outpost-rocks';
@@ -188,9 +191,9 @@ function main(args) {
     .replace('# Include join_rejoin.gd', () => read(path.join(__dirname, 'join_rejoin.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
-  const split = splitRouteSave || probe === 'split_crossings.gd' || splitDynamics || splitInflight || probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
+  const split = (rangeJobs && !flags.has('--one')) || splitRouteSave || probe === 'split_crossings.gd' || splitDynamics || splitInflight || probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
   let fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
-    .replaceAll('SOVIET CITY', (bridges || splitDynamics) ? 'DESERT RIVER' : outpostRocks || splitInflight || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
+    .replaceAll('SOVIET CITY', (bridges || splitDynamics) ? 'DESERT RIVER' : outpostRocks || splitInflight || rangeJobs || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
     throw Error('Close Defilade before starting the isolated match');
   const dev = fs.realpathSync(path.join(game, 'dev'));
@@ -206,11 +209,11 @@ function main(args) {
   });
   copy(path.join(game, 'mods/DefiladeSE'), 'mods/DefiladeSE');
   if (!vanilla) copy(path.join(__dirname,'../better_placement'), 'mods/better_placement');
-  if (split) {
+  if (split || rangeJobs) {
     // The window can have a current camera before the initial world replay.
     fixture = fixture.replace('g = api.get_game()', 'if split_setup(api): return\n\tg = api.get_game()')
       .replace('func press(label):\n\tfor i in 100:', 'func press(label):\n\tfor i in (600 if label == "SINGLE PLAYER" else 100):')
-      .replace('for i in 500:', 'for i in 5400:')
+      .replace('for i in 500:', rangeJobs && split ? 'for i in 15000:' : 'for i in 5400:')
       .replace('return "" if units.size() else "No soldiers"', 'return ""');
     const entry = local('mods/better_placement/main.gd');
     write(entry, read(entry).replace('func _on_layer_added(node: Node) -> void:',
@@ -271,7 +274,7 @@ function main(args) {
     write(entry, read(entry).replace(receive, receive +
       '\n\tfacility.set_meta("test_fac_event", [event.size(), event.size() == 8 and event[6] is Dictionary and event[6].has("bp_yaw"), event.back() is PackedInt32Array])'));
   }
-  if (split || probe === 'follow.gd' || probe === 'placement.gd') {
+  if (split || rangeJobs || probe === 'follow.gd' || probe === 'placement.gd') {
     const command = local('mods/better_placement/preview/command.gd');
     fs.appendFileSync(command, [
       '', 'var _test_ground := Vector3.INF', '',
@@ -280,9 +283,23 @@ function main(args) {
       ''
     ].join('\n'));
   }
+  if (rangeJobs) {
+    const edge = local('mods/better_placement/preview/range/edge_view.gd');
+    const upload = 'func _upload_texture(mask) -> void:';
+    write(edge, read(edge).replace(upload, upload + '\n\tmask.set_meta("test_edge_pixels", _pixels.duplicate())'));
+    const mask = local('mods/better_placement/preview/range/mask.gd');
+    const script = read(mask);
+    const anchor = '\t\tsuper._ask(cell)';
+    if (script.split(anchor).length !== 2) throw Error('Missing range probe _ask anchor');
+    write(mask, script.replace(anchor, [
+      '\t\tif not _background and _tool == Tool.FOB:',
+      '\t\t\tset_meta("test_native_asks", get_meta("test_native_asks", 0) + 1)',
+      anchor,
+    ].join('\n')));
+  }
   const profile = local('Godot/app_userdata/Defilade');
   fs.mkdirSync(profile,{recursive:true});
-  if (['routes.gd', 'upstream.gd', 'join.gd', 'road_planks.gd'].includes(probe) || inflight || splitInflight || bridges) {
+  if (['routes.gd', 'upstream.gd', 'join.gd', 'road_planks.gd'].includes(probe) || inflight || splitInflight || bridges || rangeJobs) {
     write(path.join(profile, 'display.cfg'), '[reports]\nguide_seen=true\n');
     write(path.join(profile, 'help.cfg'), '[help]\nsupply_seen=true\n');
   }
@@ -295,7 +312,7 @@ function main(args) {
   write(local('mods/ai_test/main.gd'), fixture + '\n' + body);
   for (const phase of save ? ['save', 'restore'] : ['test']) {
     const splitSavePhase = splitRouteSave && phase === 'save' && !reverseRouteSave;
-    const processMode = reverseRouteSave && phase === 'save' ? 'one' : split ? 'two' : undefined;
+    const processMode = (reverseRouteSave && phase === 'save') || (rangeJobs && !split) ? 'one' : split ? 'two' : undefined;
     write(path.join(profile,'defiladese_config.json'),JSON.stringify({battle_process: processMode, mod_settings:{better_placement:{
       free_rotation: splitTower ? !towerFourWay : splitFob ? !fobFourWay : splitFactory ? factoryFree : factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
       building_ghost:previews && phase !== 'restore', placement_range:previews, range_fade:selection !== '--native-edge' && (probe !== 'follow.gd' || !flags.has('--no-fade'))
@@ -304,8 +321,8 @@ function main(args) {
     const run = cp.spawnSync(local('Defilade.exe'), [
       '--windowed', '--position', '-2500,-2500', '--resolution', '1280x720',
       '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
-      '--quit-after', splitInflight ? '17000' : split || inflight || bridges ? '11000' : '4600', '--log-file', log,
-      ...(inflight || splitInflight || bridges || splitDynamics ? ['--mapseed=173547560'] : [])
+      '--quit-after', rangeJobs ? '22000' : splitInflight ? '17000' : split || inflight || bridges ? '11000' : '4600', '--log-file', log,
+      ...(inflight || splitInflight || bridges || splitDynamics || rangeJobs ? ['--mapseed=173547560'] : [])
     ], {cwd: work, windowsHide: true, timeout: splitRouteSave ? 335000 : splitInflight ? 345000 : 235000, stdio: 'ignore',
       env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700',
         BP_BRIDGES_VANILLA: vanilla ? '1' : '0'}});

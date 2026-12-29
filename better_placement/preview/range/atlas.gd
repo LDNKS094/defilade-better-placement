@@ -18,6 +18,10 @@ var _recheck := {}
 var _worker
 var _task := -1
 var _pending := {}
+# Completed payloads can outlive the task that produced them.
+var _ready := {}
+var _retiring := false
+var _dispatch_pending := false
 var _visible: Array[Vector2i] = []
 var _review_tiles := {}
 var _remaining := {}
@@ -63,7 +67,9 @@ func reset(mask, changes: Array[Rect2]) -> void:
 		_recheck.clear()
 		_review_tiles.clear()
 		_remaining.clear()
+		_dispatch_pending = _task >= 0 or not _pending.is_empty()
 		_pending.clear()
+		_ready.clear()
 		_visible.clear()
 		cancel()
 	for rect in changes:
@@ -87,8 +93,16 @@ func reset(mask, changes: Array[Rect2]) -> void:
 					_recheck[Vector2i(i, j)] = true
 				levels.erase(Vector2i(i, j))
 				_pending.erase(Vector2i(i, j))
+				_ready.erase(Vector2i(i, j))
 				_review_tiles.erase(Vector2i(i, j))
 				_remaining.erase(Vector2i(i, j))
+
+	if not changes.is_empty():
+		_dispatch_pending = true
+		if _task >= 0 and not _retiring:
+			_retiring = true
+			_worker.cancel()
+		_housing = null
 
 # Keep the unaffected mixed cells even when a new tile job supersedes the old one.
 func _invalidate_edge(id: Vector2i, dirty: Rect2i, update) -> void:
@@ -276,50 +290,98 @@ func prepare(mask) -> void:
 		var index := posmod(job, total)
 		_queue.append(Vector2i(index % count, index / count))
 
-	_start(mask, zones)
+	_dispatch_pending = true
+	_start(mask)
 
 # A reset removes permission to import old tiles, even if the task finishes later.
-func _start(mask, zones: Array[Vector3]) -> void:
-	if _worker != null or _queue.is_empty():
+func _start(mask) -> void:
+	if not _dispatch_pending or _task >= 0:
 		return
+	_dispatch_pending = false
 	var net = mask.game.supply
 	if _tool == Tool.FOB and ((SupplyNet.zone_check.is_valid() and net.campaign_rules()) or FrontFobsAnywhere.battle_on(net)):
 		return
 	var tiles := {}
 	for index in range(_queue.size() - 1, -1, -1):
 		var id := _queue[index]
-		if not levels.has(id) and not tiles.has(id):
+		if not levels.has(id) and not _pending.has(id) and not tiles.has(id):
 			tiles[id] = _bounds(id)
-			_pending[id] = true
+	var front: BuildMask = mask._scheduler._front
+	var visible: Array[Vector2i] = []
+	if front._tool == _tool and front._team == _team:
+		for box: Rect2i in front._cells:
+			var lo := box.position / SIDE
+			var hi := (box.end + Vector2i.ONE * (SIDE - 1)) / SIDE
+			for y in range(lo.y, hi.y):
+				for x in range(lo.x, hi.x):
+					var id := Vector2i(x, y)
+					if not levels.has(id) and not _pending.has(id):
+						tiles[id] = _bounds(id)
+					if tiles.has(id) and not visible.has(id):
+						visible.append(id)
 	if tiles.is_empty():
 		return
 	_worker = mask.command._bf_placement._range_worker.new()
 	_codes = _worker.get_script()
+	var zones: Array[Vector3] = []
+	if _tool == Tool.FOB:
+		zones = mask._ranges.circles
 	_worker.capture(mask, zones)
+	if not visible.is_empty():
+		_focus(front._cells[0], visible)
 	if mask.command._bf_range_fade:
 		if detail == null:
 			detail = mask.command._bf_placement._edge_warm.new()
 		detail.begin(_worker)
+	# The worker owns and mutates tiles after submission.
+	var queued := tiles.keys()
 	_task = WorkerThreadPool.add_task(_worker.run.bind(tiles), false, "Better Placement range")
+	if _task < 0:
+		_worker = null
+		if detail != null:
+			detail.retire_source()
+		return
+	for id in queued:
+		_pending[id] = true
+	for id in visible:
+		if not _visible.has(id):
+			_visible.append(id)
 	if _tool == Tool.FOB and FobHouse.enabled:
 		_housing = mask.command._bf_placement._house_range.new()
 		_housing.queue_sites(mask, mask._scheduler._centre)
 
 func poll() -> void:
-	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
-		WorkerThreadPool.wait_for_task_completion(_task)
-		_task = -1
-	if _task < 0 and _pending.is_empty():
-		_worker = null
-		_housing = null
+	if _task < 0:
+		if _pending.is_empty():
+			_housing = null
+		return
+	if not WorkerThreadPool.is_task_completed(_task):
+		return
+	WorkerThreadPool.wait_for_task_completion(_task)
+	var results: Dictionary = _worker.drain()
+	for id in results:
+		if _pending.has(id):
+			_ready[id] = results[id]
+	if _retiring:
+		# Finished, unaffected payloads keep their import permission.
+		for id in _pending.keys():
+			if not _ready.has(id):
+				_pending.erase(id)
+		if detail != null:
+			detail.retire_source()
+	_retiring = false
+	_task = -1
+	_worker = null
 
 func cancel() -> void:
 	if detail != null:
 		detail.reset()
-	if _task >= 0:
+	if _task >= 0 and not _retiring:
+		_retiring = true
 		_worker.cancel()
 
 func close() -> void:
+	cancel()
 	if detail != null:
 		detail.close()
 	if _task >= 0:
@@ -327,6 +389,7 @@ func close() -> void:
 		_task = -1
 	_worker = null
 	_pending.clear()
+	_ready.clear()
 
 # A completed tile may still be waiting behind the background review queue.
 # Only _pending retains permission to consume it after local invalidation.
@@ -342,21 +405,31 @@ func import_visible(boxes: Array, answers: PackedByteArray) -> void:
 				var id := Vector2i(x, y)
 				if _pending.has(id) and not _import_tile(id, answers):
 					_visible.append(id)
-					if _tool == Tool.FOB and _worker.can_query:
+					if _tool == Tool.FOB and _worker != null and not _retiring and _worker.can_query:
 						_worker.mark_fob_obstacles(_bounds(id).intersection(box), answers)
-	if _task >= 0 and _tool == Tool.FOB and not boxes.is_empty():
-		var centre: Vector2i = boxes[0].get_center() / SIDE
-		_visible.sort_custom(func(a, b): return a.distance_squared_to(centre) > b.distance_squared_to(centre))
-		_worker.focus(_visible)
+	if _task >= 0 and not _retiring and _tool == Tool.FOB and not boxes.is_empty():
+		_focus(boxes[0], _visible)
+
+func _focus(box: Rect2i, tiles: Array[Vector2i]) -> void:
+	var centre: Vector2i = box.get_center() / SIDE
+	tiles.sort_custom(func(a, b): return a.distance_squared_to(centre) > b.distance_squared_to(centre))
+	_worker.focus(tiles)
 
 func collect_visible(mask: BuildMask) -> void:
+	_start(mask)
 	for i in range(_visible.size() - 1, -1, -1):
 		var id := _visible[i]
 		if not _pending.has(id) or _import_tile(id, mask._asked, mask):
 			_visible.remove_at(i)
 
 func _import_tile(id: Vector2i, answers: PackedByteArray, visible: BuildMask = null) -> bool:
-	var data: PackedByteArray = _worker.take(id)
+	if not _pending.has(id):
+		return false
+	var data: PackedByteArray = _ready.get(id, PackedByteArray())
+	if not data.is_empty():
+		_ready.erase(id)
+	elif _worker != null and not _retiring:
+		data = _worker.take(id)
 	if data.is_empty():
 		return false
 	_pending.erase(id)
@@ -402,6 +475,7 @@ func _import_tile(id: Vector2i, answers: PackedByteArray, visible: BuildMask = n
 
 func step(mask) -> bool:
 	var start := Time.get_ticks_usec()
+	_start(mask)
 	var answers: PackedByteArray = mask._asked
 	var plan = mask.game.arena.plan
 	if plan != null:
@@ -479,7 +553,7 @@ func finish_ground(mask, cell: Vector2i) -> int:
 		code = data[local.y * _bounds(id).size.x + local.x]
 		if code <= _codes.CLEAR:
 			return 0
-	elif _pending.has(id) and _worker.can_query:
+	elif _pending.has(id) and not _ready.has(id) and _worker != null and not _retiring and _worker.can_query:
 		# Only a still-authorized tile may use the in-flight snapshot.
 		code = _worker.fob_answer(p, _worker.base_index(cell), true)
 		if code <= _codes.CLEAR:

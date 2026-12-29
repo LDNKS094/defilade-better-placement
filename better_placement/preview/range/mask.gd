@@ -716,7 +716,7 @@ func _foreground_step(paused: bool) -> bool:
 		return false
 	if not _background and command._bf_placement._diagnostics != null:
 		command._bf_placement._diagnostics.range_step()
-	if _tool == Tool.FOB and _visible_atlas != null:
+	if not paused and _visible_atlas != null:
 		_visible_atlas.collect_visible(self)
 	if _tool != Tool.FACTORY and not _cursor.is_finite():
 		return super.idle_step(paused)

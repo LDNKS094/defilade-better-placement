@@ -31,6 +31,10 @@ func begin(worker) -> void:
 	_stale.clear()
 	_changed = true
 
+func retire_source() -> void:
+	_source = null
+	_changed = true
+
 # The base walker retains a partial snapshot after local edits. Its other
 # tiles are still usable, but these points need live placement checks.
 func invalidate(id: Vector2i) -> void:

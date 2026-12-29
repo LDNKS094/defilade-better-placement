@@ -146,6 +146,12 @@ func take(id: Vector2i) -> PackedByteArray:
 	_lock.unlock()
 	return tile
 
+func drain() -> Dictionary:
+	# The atlas calls this after joining the completed task.
+	var results := _ready
+	_ready = {}
+	return results
+
 func run(tiles: Dictionary) -> void:
 	if _stopped():
 		return
