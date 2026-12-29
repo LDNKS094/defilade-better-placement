@@ -90,6 +90,7 @@ var _background_next := 0
 var _sampling
 var _nest
 var _quick := false
+var _facility_extension := false
 var _published := Vector2.INF
 var _detail
 var _next_circle := Vector3.ZERO
@@ -154,6 +155,8 @@ func _begin(t: int, side: int) -> void:
 		_push_fade()
 
 func _new_round(fresh: bool) -> void:
+	_sampling.cancel_facilities()
+	_facility_extension = false
 	var _timing = command._bf_placement._measure(&"invalidation")
 	_trench_update = null
 	_visible_houses = null
@@ -276,6 +279,12 @@ func _restore_pixels(boxes: Array) -> void:
 		return
 	_project_move = false
 	_visible_atlas = _scheduler.import_visible(self, boxes)
+	if CommandLayer.TOOL_FACILITY[_tool] >= 0:
+		_sampling.queue_facilities(boxes)
+		_walking = _sampling.facility_pending()
+		_dirty = true
+		_upload()
+		return
 	if _quick:
 		# Finish each disc before collecting the next so overlaps reuse answers.
 		_walking = false
@@ -337,11 +346,16 @@ func _restore_pixels(boxes: Array) -> void:
 		_upload()
 
 func _extend(more: Array[Vector3]) -> void:
-	var first := 0 if _walking else _cells.size()
+	var first := 0 if _walking and not _sampling.facility_pending() else _cells.size()
+	if not _background and _tool >= 0 and CommandLayer.TOOL_FACILITY[_tool] >= 0 and not _walking:
+		_facility_extension = _pass.is_visible_in_tree()
 	super._extend(more)
 	_restore_pixels(_cells.slice(first))
 
 func _stop_range() -> void:
+	_facility_extension = false
+	if _sampling != null:
+		_sampling.cancel_facilities()
 	if not _background and command._bf_placement._diagnostics != null:
 		command._bf_placement._diagnostics.resolved(false)
 	_active = false
@@ -384,6 +398,8 @@ func tick(delta: float) -> void:
 			monitor.fob_tick_target = _pointer()
 		super.tick(delta)
 	if not _active and _tool >= 0:
+		_facility_extension = false
+		_sampling.cancel_facilities()
 		_save_answers()
 		_tool = -1
 	if schedule:
@@ -609,6 +625,8 @@ func _show_window() -> void:
 	super._push_bounds()
 
 func _push_fade() -> void:
+	if _facility_extension and _walking and _active:
+		return
 	if _walking or (_detail != null and _detail.waiting):
 		if _projects_cursor() and _published.is_finite() and _active:
 			super._push_fade()
@@ -620,7 +638,7 @@ func _push_fade() -> void:
 # Keep the shader clip rectangle paired with the last uploaded mask, including
 # when a native rescan starts between a cursor move and the next upload.
 func _push_bounds() -> void:
-	if not _cursor.is_finite() and _detail == null:
+	if not _facility_extension and not _cursor.is_finite() and _detail == null:
 		super._push_bounds()
 
 func _upload() -> void:
@@ -629,6 +647,9 @@ func _upload() -> void:
 		return
 	if _walking or not _dirty:
 		return
+	if _facility_extension:
+		_facility_extension = false
+		_push_bounds()
 	# Coalesce movement and native idle uploads, regardless of which runs first.
 	if _cursor_range():
 		if not RenderingServer.frame_pre_draw.is_connected(_publish_move):
@@ -674,13 +695,30 @@ func _background_due() -> bool:
 func due() -> bool:
 	if _scheduler != null and _scheduler.closed:
 		return false
-	return super.due() or _background_due()
+	return (_sampling != null and _sampling.facility_pending()) or super.due() or _background_due()
 
 func idle_step(paused := false) -> bool:
 	if _scheduler != null and _scheduler.closed:
 		return false
 	var _timing = command._bf_placement._measure(&"range_idle")
 	var start := Time.get_ticks_usec()
+	if _sampling != null and _sampling.facility_pending():
+		var until := start + IDLE_US - (_range_us if _idle_frame == Engine.get_process_frames() else 0)
+		if (not paused and game._idle_spent()) or start >= until:
+			return false
+		if not command.build_mode or command.tool != _tool or command.team != _team:
+			return false
+		_sampling.step_facilities(self, until, paused)
+		if not _sampling.facility_pending():
+			var current := _key_now()
+			if current != _key:
+				_key = current
+				_new_round(false)
+			else:
+				_walking = false
+				_upload()
+		_spent(start)
+		return true
 	if super.due():
 		var worked := _foreground_step(paused)
 		_spent(start)

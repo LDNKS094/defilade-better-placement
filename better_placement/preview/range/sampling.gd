@@ -16,6 +16,9 @@ var _crossing_window
 # Quick tools publish a complete disc. Only queue uncached cells, once each.
 var _pending := PackedInt32Array()
 var _index := 0
+var _facility_boxes: Array[Rect2i] = []
+var _facility_cells := PackedInt32Array()
+var _facility_index := 0
 
 func prepare(mask: BuildMask, box: Rect2i) -> void:
 	var _timing = mask.command._bf_placement._measure(&"range_samples")
@@ -39,7 +42,7 @@ func prepare(mask: BuildMask, box: Rect2i) -> void:
 	mask._walking = not _pending.is_empty()
 	if not mask._walking:
 		return
-	var large: bool = mask._tool in mask._ranges.LARGE or CommandLayer.TOOL_FACILITY[mask._tool] >= 0
+	var large: bool = mask._tool in mask._ranges.LARGE
 	if _batch == null:
 		_batch = mask.command._bf_placement._range_batch.new()
 	var top := _pending[0] / mask._n
@@ -51,6 +54,62 @@ func prepare(mask: BuildMask, box: Rect2i) -> void:
 		_large.sample(mask, _batch, _pending, area)
 	else:
 		_batch.sample(mask, _pending, area)
+
+func queue_facilities(boxes: Array) -> void:
+	_facility_boxes.append_array(boxes)
+
+func facility_pending() -> bool:
+	return not _facility_boxes.is_empty()
+
+func cancel_facilities() -> void:
+	if facility_pending():
+		_facility_boxes.clear()
+		_facility_cells.clear()
+		_facility_index = 0
+		if _large != null:
+			_large._facilities = null
+
+func step_facilities(mask: BuildMask, until: int, paused: bool) -> void:
+	while facility_pending() and Time.get_ticks_usec() < until and (paused or not mask.game._idle_spent()):
+		_step_facility_box(mask, until, paused)
+
+func _step_facility_box(mask: BuildMask, until: int, paused: bool) -> void:
+	if _facility_cells.is_empty():
+		var box: Rect2i = _facility_boxes.front()
+		var left := box.end.x
+		var right := box.position.x
+		for y in range(box.position.y, box.end.y):
+			for x in range(box.position.x, box.end.x):
+				var k := y * mask._n + x
+				if mask._cand[k] == 0:
+					continue
+				if mask._asked[k] == 0:
+					_facility_cells.append(k)
+					left = mini(left, x)
+					right = maxi(right, x)
+				else:
+					mask._px[k] = 255 if mask._asked[k] == 2 else 0
+		if _facility_cells.is_empty():
+			_facility_boxes.pop_front()
+			return
+		if mask.command._bf_placement._diagnostics != null:
+			mask.command._bf_placement._diagnostics.samples(_facility_cells.size())
+		var top := _facility_cells[0] / mask._n
+		var bottom := _facility_cells[-1] / mask._n
+		if _batch == null:
+			_batch = mask.command._bf_placement._range_batch.new()
+		if _large == null:
+			_large = mask.command._bf_placement._large_range.new()
+		_large.prepare_facility(mask, _batch, Rect2i(left, top, right - left + 1, bottom - top + 1))
+		_facility_index = 0
+	var advanced: int = _large._facilities.step(mask, _facility_cells, _facility_index, until, paused)
+	mask.asked += advanced - _facility_index
+	_facility_index = advanced
+	if _facility_index == _facility_cells.size():
+		_facility_cells.clear()
+		_facility_index = 0
+		_facility_boxes.pop_front()
+		_large._facilities = null
 
 func local_edges(mask) -> bool:
 	if mask._tool == Tool.TRENCH:

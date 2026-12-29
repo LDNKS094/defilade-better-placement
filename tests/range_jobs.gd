@@ -1,4 +1,7 @@
 
+const FACILITY_SLICES := false
+# Include range_facilities.gd
+
 var range_api
 const FOB := CommandLayer.Tool.FOB
 var _dark_samples := {}
@@ -7,6 +10,8 @@ var _recovered_samples := {}
 func split_setup(api) -> bool:
 	range_api = api
 	api.register_battle_action("range_shore", _battle_shore)
+	if FACILITY_SLICES:
+		api.register_battle_action("range_facility_fixture", _facility_fixture)
 	return api.where() == "battle"
 
 func _track_upload(b: BuildMask) -> void:
@@ -213,6 +218,8 @@ func probe():
 	if g.supply.fobs.size() < 2 or range_api.where() not in ["window", "both"]:
 		return "Expected playable command and two initial FOBs"
 	var c = g.command
+	if FACILITY_SLICES:
+		return await _facility_slices(c)
 	var at := Vector3(-453.9282, 0, 387.1094)
 	var finish := at + Vector3(34, 0, -22)
 	g.look_at_ground(at)

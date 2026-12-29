@@ -28,12 +28,15 @@ func sample(mask: BuildMask, grid, pending: PackedInt32Array, box: Rect2i) -> vo
 	_window(grid, start, BuildMask.CELL_M, box.size)
 	if mask._tool == Tool.BUNKER_FORT:
 		_fort(mask, pending, mask._px, mask._n, box.position)
-	elif mask._tool == Tool.TANKPIT:
-		_pits(mask, pending, box)
 	else:
-		if _facilities == null:
-			_facilities = mask.command._bf_placement._facility_range.new()
-		_facilities.sample(mask, self, pending, box)
+		_pits(mask, pending, box)
+
+func prepare_facility(mask: BuildMask, grid, box: Rect2i) -> void:
+	var start := mask._origin + (Vector2(box.position) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+	_window(grid, start, BuildMask.CELL_M, box.size)
+	if _facilities == null:
+		_facilities = mask.command._bf_placement._facility_range.new()
+	_facilities.prepare(mask, self, box)
 
 func fort_edges(mask: BuildMask, grid, pending: PackedInt32Array, pixels: PackedByteArray, start: Vector2, width: int, box: Rect2i) -> void:
 	_window(grid, start + Vector2(box.position), 1.0, box.size)

@@ -49,6 +49,7 @@ const probes = new Map([
 const modifiers = new Map([
   ['--static', null],
   ['--one', '--range-jobs'],
+  ['--facility-slices', '--range-jobs'],
   ['--keep', null],
   ['--no-fade', '--follow'],
   ['--factory-four-way', '--split-factory'],
@@ -137,6 +138,8 @@ function main(args) {
     .replace('const FACTORY_FREE := true', () => 'const FACTORY_FREE := ' + factoryFree)
     .replace('const FACTORY_PREVIEWS := true', () => 'const FACTORY_PREVIEWS := ' + previews)
     .replace('const OUTPOST_ROCKS := false', () => 'const OUTPOST_ROCKS := ' + outpostRocks)
+    .replace('# Include range_facilities.gd', () => read(path.join(__dirname, 'range_facilities.gd')))
+    .replace('const FACILITY_SLICES := false', () => 'const FACILITY_SLICES := ' + flags.has('--facility-slices'))
     .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')))
     .replace('# Include inflight helpers', () => {
       const source = read(path.join(__dirname, 'inflight.gd'));
