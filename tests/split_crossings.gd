@@ -68,7 +68,9 @@ func _battle_dig(request: Dictionary) -> void:
 	world.trench.dig_stroke_now(request.id)
 
 func _dig_crossing(id: int) -> bool:
-	if not routes_api.in_battle("crossing_dig", {"id": id}):
+	if routes_api.where() == "both":
+		g.trench.dig_stroke_now(id)
+	elif not routes_api.in_battle("crossing_dig", {"id": id}):
 		return false
 	for frame in 360:
 		var s: TrenchNet.Stroke = g.trench.strokes.get(id)
@@ -89,6 +91,9 @@ func _draw_crossing(line: PackedVector2Array) -> int:
 		return 0
 	var known: Array = g.trench.strokes.keys()
 	c._commit()
+	if routes_api.where() == "both":
+		var added: Array = g.trench.strokes.keys().filter(func(id): return id not in known)
+		return added[0] if added.size() == 1 else 0
 	if g.trench.strokes.keys() != known:
 		return 0
 	for frame in 420:

@@ -14,16 +14,7 @@ func _roundtrip_split_factory(factory: Facility, axis: Vector3, battle_mode: Dic
 	var old_command_id: int = g.command.get_instance_id()
 	var settings = g.command._bf_placement._api
 
-	# SoloSplit accepts a save once its native pause handshake has settled.
-	if not is_instance_valid(g.pause_menu):
-		g._open_pause_menu()
-	if not g.pause_menu.is_open:
-		g.pause_menu.open()
-	for frame in 1500:
-		if is_instance_valid(SoloSplit.i) and SoloSplit.i._froze:
-			break
-		await wait_frames(1)
-	if not is_instance_valid(SoloSplit.i) or not SoloSplit.i._froze:
+	if not await pause_split_save():
 		return "The native SoloSplit pause did not settle"
 	var slot = SaveStore.new_slot_id()
 	var saved: Dictionary = await SaveGame.save_now(g, slot, "SoloSplit rotation regression")
@@ -80,3 +71,15 @@ func _roundtrip_split_factory(factory: Facility, axis: Vector3, battle_mode: Dic
 			" exit=", restored.vehicle_exit_point(), " boxes=", after.boxes, " roots=", after.roots)
 		return ""
 	return "The saved 45-degree factory was not rebuilt"
+
+func pause_split_save() -> bool:
+	# SoloSplit accepts a save once its native pause handshake has settled.
+	if not is_instance_valid(g.pause_menu):
+		g._open_pause_menu()
+	if not g.pause_menu.is_open:
+		g.pause_menu.open()
+	for frame in 1500:
+		if is_instance_valid(SoloSplit.i) and SoloSplit.i._froze:
+			break
+		await wait_frames(1)
+	return is_instance_valid(SoloSplit.i) and SoloSplit.i._froze

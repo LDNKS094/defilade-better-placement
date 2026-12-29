@@ -18,6 +18,10 @@ func route_save_join(network, branch: Fob, host: Fob) -> Dictionary:
 	var upstream: Dictionary = network.preview_upstream(branch, host)
 	if upstream.is_empty() or not network.apply(branch, upstream):
 		return {}
+	return route_save_join_candidate(network, branch, host)
+
+
+func route_save_join_candidate(network, branch: Fob, host: Fob) -> Dictionary:
 	var branch_route: Dictionary = network.current(branch)
 	var host_route: Dictionary = network.current(host)
 	for local: TownPlan.Road in branch_route.roads.slice(0, branch_route.editable_count):
@@ -108,6 +112,10 @@ func route_save_restore() -> String:
 	if not error.is_empty():
 		return error
 	await wait_frames(700)
+	return route_save_verify(saved)
+
+
+func route_save_verify(saved: Dictionary) -> String:
 	var bp = g.command.get("_bf_placement")
 	if bp == null or bp._route_network == null or bp._route_editor == null or bp._route_editor.shared == null:
 		return "Missing route editor after load"
@@ -131,6 +139,8 @@ func route_save_restore() -> String:
 		paths_ok = paths_ok and route_save_same_path(expected.path, actual.path)
 		points_ok = points_ok and actual.manual == expected.manual
 		shared_ok = shared_ok and actual.shared == expected.shared
+		if expected.has("group"):
+			shared_ok = shared_ok and f.get_meta("bp_route_edit", {}) == expected.group
 	var published := route_save_published(net, saved.witnesses)
 	print("PROBE restored routes native=", links_ok, " haul=", paths_ok, " published=", published,
 		" manual=", points_ok, " shared=", shared_ok)

@@ -9,6 +9,8 @@ const probes = new Map([
   ['--save-factory', 'save.gd'],
   ['--save-four-way', 'save.gd'],
   ['--save-routes', 'save_routes.gd'],
+  ['--split-save-routes', 'split_save_routes.gd'],
+  ['--split-save-routes-reverse', 'split_save_routes.gd'],
   ['--angles', 'angles.gd'],
   ['--native-edge', 'native_edge.gd'],
   ['--background', 'background.gd'],
@@ -101,8 +103,10 @@ function main(args) {
   const keep = flags.has('--keep');
   const factoryOnly = selection === '--save-factory';
   const fourWay = selection === '--save-four-way';
-  const routeSave = selection === '--save-routes';
   const probe = probes.get(selection) ?? 'placement.gd';
+  const splitRouteSave = probe === 'split_save_routes.gd';
+  const reverseRouteSave = selection === '--split-save-routes-reverse';
+  const routeSave = selection === '--save-routes' || splitRouteSave;
   const save = routeSave || probe === 'save.gd';
   const bridges = probe === 'bridges.gd';
   const inflight = probe === 'inflight.gd';
@@ -135,6 +139,28 @@ function main(args) {
       return source.split('func inflight_find_detour')[0] +
         'func inflight_distance' + source.split('func inflight_distance')[1].split('func probe')[0];
     })
+    .replace('# Include split route save helpers', () => {
+      const methods = file => read(path.join(__dirname, file));
+      const slice = (source, from, to) => {
+        const start = source.indexOf('func ' + from + '(');
+        const end = source.indexOf('func ' + to + '(');
+        if (start < 0 || end <= start) throw Error('Missing route-save helpers: ' + from + ', ' + to);
+        return source.slice(start, end);
+      };
+      const routes = methods('split_routes.gd');
+      return [
+        "const CROSSING_KIND := FrontWorks.Kind.FIRE",
+        slice(routes, '_route_fixture', '_route_drop'),
+        slice(routes, '_wait_reply', '_candidate'),
+        slice(routes, '_build_route_fob', '_upstream'),
+        slice(methods('crossings.gd'), 'crossing_fit', 'crossing_spans'),
+        methods('road_planks.gd').split('func road_plank_fob(')[0],
+        slice(methods('road_planks.gd'), 'road_plank_fixture', 'road_plank_over'),
+        slice(methods('split_crossings.gd'), '_publish_crossing', '_damage_crossing'),
+        methods('save_routes.gd').split('func probe(')[0],
+        'func pause_split_save(' + methods('split_factory_save.gd').split('func pause_split_save(')[1],
+      ].join('\n');
+    })
     .replace('# Include split crossing helpers', () => {
       const routes = read(path.join(__dirname, 'split_routes.gd'));
       const planks = read(path.join(__dirname, 'road_planks.gd'));
@@ -162,7 +188,7 @@ function main(args) {
     .replace('# Include join_rejoin.gd', () => read(path.join(__dirname, 'join_rejoin.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
-  const split = probe === 'split_crossings.gd' || splitDynamics || splitInflight || probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
+  const split = splitRouteSave || probe === 'split_crossings.gd' || splitDynamics || splitInflight || probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
   let fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
     .replaceAll('SOVIET CITY', (bridges || splitDynamics) ? 'DESERT RIVER' : outpostRocks || splitInflight || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
@@ -189,6 +215,15 @@ function main(args) {
     const entry = local('mods/better_placement/main.gd');
     write(entry, read(entry).replace('func _on_layer_added(node: Node) -> void:',
       'func _on_layer_added(node: Node) -> void:\n\tif node is CommandLayer or node is TacticalMap or node is SupplyNet or node is Arena:\n\t\tnode.set_meta("test_role", Role.keys()[_placement_role()])'));
+  }
+  if (splitRouteSave) {
+    fixture = fixture.replace('var problem = await start_match()', [
+      'var problem := ""',
+      '\tif FileAccess.file_exists("user://crossing-roundtrip"):',
+      '\t\tawait wait_frames(840)',
+      '\telse:',
+      '\t\tproblem = await start_match()',
+    ].join('\n'));
   }
   if (selection === '--split-factory-save') {
     const entry = local('mods/better_placement/main.gd');
@@ -259,7 +294,9 @@ function main(args) {
   }));
   write(local('mods/ai_test/main.gd'), fixture + '\n' + body);
   for (const phase of save ? ['save', 'restore'] : ['test']) {
-    write(path.join(profile,'defiladese_config.json'),JSON.stringify({battle_process: split ? 'two' : undefined, mod_settings:{better_placement:{
+    const splitSavePhase = splitRouteSave && phase === 'save' && !reverseRouteSave;
+    const processMode = reverseRouteSave && phase === 'save' ? 'one' : split ? 'two' : undefined;
+    write(path.join(profile,'defiladese_config.json'),JSON.stringify({battle_process: processMode, mod_settings:{better_placement:{
       free_rotation: splitTower ? !towerFourWay : splitFob ? !fobFourWay : splitFactory ? factoryFree : factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
       building_ghost:previews && phase !== 'restore', placement_range:previews, range_fade:selection !== '--native-edge' && (probe !== 'follow.gd' || !flags.has('--no-fade'))
     }}}));
@@ -269,13 +306,14 @@ function main(args) {
       '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
       '--quit-after', splitInflight ? '17000' : split || inflight || bridges ? '11000' : '4600', '--log-file', log,
       ...(inflight || splitInflight || bridges || splitDynamics ? ['--mapseed=173547560'] : [])
-    ], {cwd: work, windowsHide: true, timeout: splitInflight ? 345000 : 235000, stdio: 'ignore',
+    ], {cwd: work, windowsHide: true, timeout: splitRouteSave ? 335000 : splitInflight ? 345000 : 235000, stdio: 'ignore',
       env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700',
         BP_BRIDGES_VANILLA: vanilla ? '1' : '0'}});
     if (run.error) throw run.error;
     if (!fs.existsSync(log)) throw Error('No engine log, exit=' + run.status);
     const rows = read(log).split(/\r?\n/);
-    const battleRows = split ? read(path.join(profile, 'logs/battle.log')).split(/\r?\n/) : [];
+    const battleRows = (splitRouteSave ? splitSavePhase : split) ?
+      read(path.join(profile, 'logs/battle.log')).split(/\r?\n/) : [];
     const errors = rows.concat(battleRows).filter(line => /ERROR:|Parse Error|\[ERROR\]|^EA_TEST FAIL/.test(line)
       && !line.startsWith('ERROR: Sentry: Failed to locate crash handler (crashpad) - backend disabled'));
     console.log(rows.filter(line => /^(\[version\]|EA_TEST |PROBE )/.test(line)).slice(-24).join('\n'));
