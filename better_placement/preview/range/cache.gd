@@ -719,9 +719,9 @@ func _affected(item: Array, tool: int) -> Rect2:
 	return area
 
 # Share exact answers across tools without retaining old display pixels.
-func save(slot: Vector2i, stamp: int, asked: PackedByteArray) -> void:
+func save(slot: Vector2i, stamp: int, asked: PackedByteArray, copy_answers := true) -> void:
 	# Keep the nest disc across selections so a gun change only rechecks its neighbourhood.
 	if slot.x in QUICK and slot.x != Tool.HMG:
 		states.erase(slot)
 	elif slot.x >= 0:
-		answers[slot] = [stamp, asked.duplicate()]
+		answers[slot] = [stamp, asked.duplicate() if copy_answers else asked]

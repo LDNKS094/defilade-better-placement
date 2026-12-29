@@ -160,6 +160,8 @@ func _new_round(fresh: bool) -> void:
 	if not _background and _tool == Tool.FOB and FobHouse.enabled:
 		_visible_houses = command._bf_placement._house_range.new()
 	var slot: Vector2i = _ranges.slot_for(_tool, _team)
+	if not _background:
+		_scheduler._discard_paused(slot, true)
 	if _tool == Tool.OUTPOST and _round_slot.x == Tool.OUTPOST and slot != _round_slot:
 		_ranges.save(_round_slot, _round_key, _asked)
 		fresh = true

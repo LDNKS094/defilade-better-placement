@@ -13,6 +13,8 @@ var partial_edges := {}
 var prior_edges := {}
 var detail
 var distant := false
+var ready_turn := false
+var awaiting_refresh := false
 var _near := {}
 var _recheck := {}
 var _worker
@@ -53,6 +55,8 @@ func publish_edge(id: Vector2i, ticket: RefCounted, bits: PackedByteArray) -> bo
 	return true
 
 func reset(mask, changes: Array[Rect2]) -> void:
+	awaiting_refresh = false
+	ready_turn = false
 	_side = mask._n
 	_origin = mask._origin
 	_team = mask._team
@@ -362,6 +366,7 @@ func poll() -> void:
 	for id in results:
 		if _pending.has(id):
 			_ready[id] = results[id]
+			ready_turn = true
 	if _retiring:
 		# Finished, unaffected payloads keep their import permission.
 		for id in _pending.keys():

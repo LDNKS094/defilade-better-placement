@@ -218,9 +218,14 @@ func probe():
 	g.look_at_ground(at)
 	c._test_ground = at
 	var ready := Time.get_ticks_usec()
+	var progress := {}
 	while Time.get_ticks_usec() - ready < 8000000:
 		await wait_frames(1)
+		_watch_rotation(c.build_mask, progress)
 	var b = c.build_mask
+	var warm_us := Time.get_ticks_usec() - ready
+	if not progress.get("resumed_with_progress", false) or progress.get("duplicate_owner", false):
+		return "A paused walker did not resume with retained answers and make progress: " + str(progress.keys())
 	var pit = b._scheduler._maps.get(Vector2i(CommandLayer.Tool.TANKPIT,c.team))
 	if pit == null:
 		return "TANKPIT opening did not create an atlas"
@@ -234,7 +239,9 @@ func probe():
 	elif pit._worker == null or pit._pending.is_empty():
 		return "TANKPIT active task does not own any tile"
 	print("PROBE range TANKPIT opening task=",pit._task," completed_or_review=",pit.levels.size()," ready=",pit._ready.size())
-	print("PROBE range role=", range_api.where(), " roads=", g.arena.plan.roads.size(), " buildings=", g.arena.buildings.size(), " prewarm_us=", Time.get_ticks_usec()-ready)
+	print("PROBE range role=", range_api.where(), " roads=", g.arena.plan.roads.size(), " buildings=", g.arena.buildings.size(), " prewarm_us=", warm_us)
+	print("PROBE range rotation tool=", progress.resumed_tool, " exact_before=", progress.before, " exact_after=", progress.after, " max_paused=",progress.max_paused," max_paused_answer_and_pixel_bytes=",progress.max_bytes," sampled_frames=",progress.frames," scoped_elapsed_us=",progress.elapsed," peak_scoped_elapsed_us=",progress.peak)
+	_facility_warm_progress(c, pit)
 	c.tool = FOB
 	c.build_mode = true
 	var error := await _range_phase(c, Time.get_ticks_usec(), "first_publish")
@@ -273,6 +280,76 @@ func probe():
 	if error != "":
 		return error
 	return await _fob_tops_case(c)
+
+func _watch_rotation(b, result: Dictionary) -> void:
+	if b == null or b._scheduler == null:
+		return
+	var s = b._scheduler
+	if result.get("frame", -1) != b._idle_frame:
+		result.frame = b._idle_frame
+		result.frames = result.get("frames", 0) + 1
+		result.elapsed = result.get("elapsed", 0) + b._range_us
+		result.peak = maxi(result.get("peak", 0), b._range_us)
+	result.max_paused = maxi(result.get("max_paused", 0), s._paused.size())
+	var bytes := 0
+	for slot: Vector2i in s._paused:
+		var job = s._paused[slot]
+		bytes += job.mask._asked.size() + job.mask._px.size()
+		if s._cache.answers.has(slot) or job.mask == s._mask:
+			result.duplicate_owner = true
+		if not result.has(slot) and not result.get("resumed_with_progress", false):
+			var exact: int = job.mask._asked.size() - job.mask._asked.count(0)
+			if exact > 0:
+				result[slot] = [job.mask, exact, s._served.get(slot, -1)]
+	result.max_bytes = maxi(result.get("max_bytes", 0), bytes)
+	if not s.started or result.get("resumed_with_progress", false):
+		return
+	var active := Vector2i(s.tool, s._mask._team)
+	var previous: Array = result.get(active, [])
+	if previous.is_empty() or not is_instance_valid(previous[0]):
+		result.erase(active)
+		return
+	if previous[0] == s._mask and s._served.get(active, -1) > previous[2]:
+		var exact: int = s._mask._asked.size() - s._mask._asked.count(0)
+		if exact > previous[1]:
+			result.resumed_with_progress = true
+			result.resumed_tool = active.x
+			result.before = previous[1]
+			result.after = exact
+
+func _facility_warm_progress(c, pit) -> void:
+	var s = c.build_mask._scheduler
+	for tool: int in s._cache.BASE:
+		var slot := Vector2i(tool, c.team)
+		var answers := PackedByteArray()
+		if s.started and s.tool == tool:
+			answers = s._mask._asked
+		elif s._paused.has(slot):
+			answers = s._paused[slot].mask._asked
+		elif s._cache.answers.has(slot):
+			answers = s._cache.answers[slot][1]
+		var index := answers.find(2)
+		var legal := Vector3.INF
+		for attempt in 64:
+			if index < 0:
+				break
+			var at: Vector2 = pit._at(Vector2i(index % pit._side, index / pit._side))
+			var point := Vector3(at.x, 0.0, at.y)
+			if Facility.placement_error(g, point, c.team, CommandLayer.TOOL_FACILITY[tool]).is_empty():
+				legal = point
+				break
+			index = answers.find(2, index + 1)
+		var nearby := 0
+		if legal.is_finite():
+			var cell := Vector2i(index % pit._side, index / pit._side)
+			for y in range(maxi(cell.y - 5, 0), mini(cell.y + 6, pit._side)):
+				for x in range(maxi(cell.x - 5, 0), mini(cell.x + 6, pit._side)):
+					nearby += int(answers[y * pit._side + x] != 0)
+		print("PROBE range facility warm tool=",tool," exact=",answers.size()-answers.count(0)," legal=",legal," known_within_10m=",nearby," complete=",s._warmed.has(slot))
+	var edges := 0
+	for value in pit.edges.values():
+		edges += int(value is PackedByteArray)
+	print("PROBE range follow warm tankpit_base=",pit.levels.size()," tankpit_edges=",edges," automatic_outpost_available=",s._eligible(c,CommandLayer.Tool.OUTPOST))
 
 func _cell_index(b: BuildMask, p: Vector3) -> int:
 	var cell := Vector2i(((Vector2(p.x, p.z) - b._origin) / BuildMask.CELL_M).floor())

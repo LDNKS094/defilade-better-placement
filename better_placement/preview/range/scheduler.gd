@@ -1,6 +1,6 @@
 extends RefCounted
 
-# One job uses the native BuildMask walker while the foreground is idle.
+# One native BuildMask walker uses each idle slice. Paused walkers retain their progress.
 const Tool = CommandLayer.Tool
 const FOCUS_STEP_M := 40.0
 var tool := -1
@@ -27,6 +27,22 @@ var _job
 var _visible_job := false
 var houses
 var _last := Tool.TANKPIT
+var _paused := {}
+var _served := {}
+var _priority_turn := false
+var _served_priority := false
+
+class PausedJob:
+	var mask
+	var signature: int
+	var atlas
+	var houses
+
+	func _init(walker, stamp: int, tiles, planner) -> void:
+		mask = walker
+		signature = stamp
+		atlas = tiles
+		houses = planner
 
 func global_job(t: int) -> bool:
 	return t == Tool.TANKPIT or (t == Tool.FOB and _cache.stake_free)
@@ -34,7 +50,7 @@ func global_job(t: int) -> bool:
 func reset_tiles(source: BuildMask, slot: Vector2i, changes: Array[Rect2]) -> void:
 	if global_job(slot.x):
 		if not _maps.has(slot):
-			_maps[slot] = _mask.command._bf_placement._atlas.new()
+			_maps[slot] = _front.command._bf_placement._atlas.new()
 		_maps[slot].reset(source, changes)
 
 func reset_projection(slot: Vector2i, local: bool, size: int) -> void:
@@ -57,14 +73,8 @@ func import_visible(mask: BuildMask, boxes: Array):
 
 func _init(mask: BuildMask, cache) -> void:
 	_front = mask
-	_mask = mask.get_script().new()
-	_mask.game = mask.game
-	_mask.command = mask.command
-	_mask._background = true
-	_mask._scheduler = self
-	_mask._ranges = cache
-	_mask._sampling = mask.command._bf_placement._sampling.new()
 	_cache = cache
+	_mask = _new_mask()
 	mask.tree_exiting.connect(close, CONNECT_ONE_SHOT)
 	mask.command._bf_placement.stop_range_jobs.connect(close, CONNECT_ONE_SHOT)
 
@@ -81,7 +91,11 @@ func close() -> void:
 	finish(false)
 	_maps.clear()
 	_projection_cells.clear()
-	_mask.free()
+	for slot: Vector2i in _paused.keys():
+		_discard_paused(slot, false)
+	if _mask != null:
+		_mask.free()
+		_mask = null
 
 func invalidate(slot: Vector2i) -> void:
 	if slot.x == Tool.OUTPOST and slot.y < 0:
@@ -114,6 +128,9 @@ func finish(complete: bool) -> void:
 func interrupt(c: CommandLayer) -> void:
 	for atlas in _maps.values():
 		atlas.poll()
+	for slot: Vector2i in _paused.keys():
+		if slot.y != c.team or c.spectating or (c.build_mode and slot.x == c.tool):
+			_discard_paused(slot, true)
 	if tool < 0:
 		return
 	var takeover := c.build_mode and c.tool == tool and not _visible_job
@@ -129,7 +146,7 @@ func _eligible(c: CommandLayer, t: int) -> bool:
 
 func _stamp(c: CommandLayer, t: int, key: int) -> int:
 	if t == Tool.FOB and not _cache.stake_free:
-		var men = _mask._merge(c.game.supply.stakers(c.team), (BuildMask.MEN_PAD - 0.5) * 0.7)
+		var men = _front._merge(c.game.supply.stakers(c.team), (BuildMask.MEN_PAD - 0.5) * 0.7)
 		return hash([key, men])
 	return key
 
@@ -191,7 +208,7 @@ func edge_slot(c: CommandLayer) -> Vector2i:
 	for t: int in [first, second]:
 		var slot := Vector2i(t, c.team)
 		var atlas = _maps.get(slot)
-		if atlas != null and atlas.detail != null and atlas.detail.pending(atlas) and not _edge_answers(slot).is_empty():
+		if atlas != null and not atlas.awaiting_refresh and atlas.detail != null and atlas.detail.pending(atlas) and not _edge_answers(slot).is_empty():
 			return slot
 	return Vector2i(-1, -1)
 
@@ -200,6 +217,9 @@ func _edge_answers(slot: Vector2i) -> PackedByteArray:
 		return _front._asked
 	if started and tool == slot.x and _mask._team == slot.y:
 		return _mask._asked
+	var paused: PausedJob = _paused.get(slot)
+	if paused != null:
+		return paused.mask._asked
 	if _cache.answers.has(slot):
 		return _cache.answers[slot][1]
 	return PackedByteArray()
@@ -210,6 +230,8 @@ func edge_step(c: CommandLayer, slot: Vector2i, until: int) -> void:
 	var mask: BuildMask = _front
 	if (_front._tool != slot.x or _front._team != slot.y) and started and tool == slot.x and _mask._team == slot.y:
 		mask = _mask
+	elif _paused.has(slot):
+		mask = _paused[slot].mask
 	_edge_last = slot.x
 	atlas.detail.tick(atlas, mask, _edge_answers(slot), until)
 
@@ -233,16 +255,21 @@ func schedule(c: CommandLayer) -> void:
 			return
 	var next := -1
 	var best := 4
+	var oldest := Engine.get_process_frames() + 1
 	var current := false
+	# A regular turn follows a serviced priority turn, even during repeated edits.
+	var allow_priority := not _served_priority
 	var order: Array = _cache.BASE + _cache.FOLLOW
 	if _last == Tool.FOB:
 		order = _cache.BASE + [Tool.OUTPOST, Tool.TANKPIT, Tool.FOB]
-	for t in order:
-		if not _eligible(c, t):
-			continue
-		if t == _front._tool and not global_job(t):
-			continue
+	for t: int in order:
 		var slot := Vector2i(t, c.team)
+		if not _eligible(c, t):
+			_discard_paused(slot, true)
+			continue
+		var global := global_job(t)
+		if t == _front._tool and not global:
+			continue
 		var key: int = _cache.key(t)
 		var stamp := _stamp(c, t, key)
 		if t == _front._tool and stamp != _front._key:
@@ -251,25 +278,85 @@ func schedule(c: CommandLayer) -> void:
 			current = _signature == stamp
 		if _warmed.get(slot) == stamp:
 			continue
+		var paused: PausedJob = _paused.get(slot)
 		var saved: Array = _cache.answers.get(slot, [])
-		var changed: bool = (started and t == tool and _signature != stamp) or (not saved.is_empty() and saved[0] != key)
+		var stale := paused != null and paused.signature != stamp
+		var changed: bool = stale or (started and t == tool and not current) or (not saved.is_empty() and saved[0] != key)
+		if stale:
+			_discard_paused(slot, true)
 		if _warmed.has(slot) or changed:
 			invalidate(slot)
-		var rank := 1 if _dirty_slots.has(slot) else 2
-		# Boost one automatic attempt per team. A stale or interrupted job
-		# returns to the normal queue even if its first scan never completed.
-		if t == Tool.OUTPOST and not _outpost_opened.has(c.team) and (not started or tool != t or current):
+		var atlas = _maps.get(slot)
+		if atlas != null:
+			atlas.awaiting_refresh = changed
+		var rank := 1 if allow_priority and _dirty_slots.has(slot) else 2
+		var last: int = _served.get(slot, -1)
+		# The first outpost slice retains its opening priority. A paused
+		# search is still the same attempt and resumes in the regular queue.
+		if allow_priority and t == Tool.OUTPOST and not _outpost_opened.has(c.team) and last < 0:
 			rank = 1
-		elif rank == 2 and _maps.has(slot) and _maps[slot].distant:
+		elif allow_priority and global and atlas != null and t != _front._tool and (changed or (atlas.ready_turn and not atlas._ready.is_empty())):
+			rank = 0
+		elif rank == 2 and atlas != null and atlas.distant:
 			rank = 3
-		if rank < best:
+		if rank < best or (rank == best and last < oldest):
 			best = rank
+			oldest = last
 			next = t
+	_priority_turn = best < 2
 	if started:
-		if (next == tool or (houses != null and houses.pending >= 0 and best > 1)) and current:
+		if next == tool and current:
 			return
-		finish(false)
+		if current and not _visible_job and next >= 0:
+			_pause()
+		else:
+			finish(false)
 	tool = next
+	if next >= 0:
+		_resume(Vector2i(next, c.team))
+
+func _pause() -> void:
+	# The paused walker owns its answer buffer, native cursor and planner.
+	var slot := Vector2i(tool, _mask._team)
+	_paused[slot] = PausedJob.new(_mask, _signature, _job, houses)
+	_mask = null
+	_job = null
+	houses = null
+	started = false
+
+func _resume(slot: Vector2i) -> void:
+	var paused: PausedJob = _paused.get(slot)
+	if paused == null:
+		if _mask == null:
+			_mask = _new_mask()
+		return
+	_paused.erase(slot)
+	if _mask != null:
+		_mask.free()
+	_mask = paused.mask
+	_signature = paused.signature
+	_job = paused.atlas
+	houses = paused.houses
+	started = true
+
+func _discard_paused(slot: Vector2i, preserve_answers: bool) -> void:
+	var paused: PausedJob = _paused.get(slot)
+	if paused == null:
+		return
+	_paused.erase(slot)
+	if preserve_answers and not _cache.answers.has(slot):
+		_cache.save(slot, paused.mask._round_key, paused.mask._asked, false)
+	paused.mask.free()
+
+func _new_mask():
+	var mask = _front.get_script().new()
+	mask.game = _front.game
+	mask.command = _front.command
+	mask._background = true
+	mask._scheduler = self
+	mask._ranges = _cache
+	mask._sampling = _front.command._bf_placement._sampling.new()
+	return mask
 
 func _start_job(c: CommandLayer) -> void:
 	if _mask._n <= 0:
@@ -305,7 +392,12 @@ func step(c: CommandLayer) -> bool:
 		_start_job(c)
 		if c.game._idle_spent() or (c.build_mode and Time.get_ticks_usec() - start >= BuildMask.IDLE_US):
 			return true
+	var slot := Vector2i(tool, c.team)
+	_served[slot] = Engine.get_process_frames()
+	_served_priority = _priority_turn
+	_dirty_slots.erase(slot)
 	if _job != null:
+		_job.ready_turn = false
 		if not _job.step(_front if _visible_job else _mask):
 			finish(_current(c))
 		return true
