@@ -30,8 +30,8 @@
 
 @id pad_rock
 @target Facility.placement_error
-@match SupplyNet.rock_error(at,shed_ground(at,kind))
-@replace String(g.get_meta("bp_facility_turn").rock(at,shed_ground(at,kind)) if g.has_meta("bp_facility_turn") else $original)
+@match SupplyNet.rock_error(at,shed_ground(at,kind),top_parts(at,kind))
+@replace String(g.get_meta("bp_facility_turn").rock(at,shed_ground(at,kind),top_parts(at,kind)) if g.has_meta("bp_facility_turn") else $original)
 
 @id pad_door
 @target Facility.placement_error

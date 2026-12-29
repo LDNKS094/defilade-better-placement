@@ -20,6 +20,7 @@ var wet: Array[Rect2] = []
 var water: WaterNet
 var keep := 0.0
 var cliff := Rect2()
+var cliff_parts: Array = []
 var dig := Rect2()
 
 func _init(mask: BuildMask, placement) -> void:
@@ -82,8 +83,9 @@ func river(_at: Vector3, source: WaterNet, rect: Rect2, margin: float) -> String
 	wet.append(rect)
 	return ""
 
-func rock(_at: Vector3, ground: Rect2) -> String:
+func rock(_at: Vector3, ground: Rect2, parts: Array) -> String:
 	cliff = ground
+	cliff_parts = parts
 	return ""
 
 func trench(world: Node, pad: Rect2) -> bool:
@@ -127,7 +129,7 @@ func _blocked(at: Vector3, front: Vector2) -> bool:
 	for rect in wet:
 		if not checks.river(at, water, rect, keep).is_empty():
 			return true
-	return cliff.has_area() and not checks.rock(at, cliff).is_empty()
+	return cliff.has_area() and not checks.rock(at, cliff, cliff_parts).is_empty()
 
 func _fits(at: Vector3) -> bool:
 	if exits.is_empty() and pads.is_empty() and deliveries.is_empty() and turned.is_empty() and \
@@ -146,6 +148,7 @@ func query(at: Vector3, mask: BuildMask) -> bool:
 	corners.clear()
 	wet.clear()
 	cliff = Rect2()
+	cliff_parts = []
 	dig = Rect2()
 	var why := Facility.placement_error(game, at, mask._team, Facility.Kind.FACTORY)
 	return why.is_empty() and _fits(at)

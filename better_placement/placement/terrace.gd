@@ -1,38 +1,78 @@
 extends RefCounted
 
-# Keep the optional terrace rules isolated. Quarter turns still use rock_error.
-static func check(at: Vector3, ground: Rect2, frame: Transform2D, geometry: GDScript) -> String:
-	var ts: TerraceSet = Terraces.cur
-	if not SupplyNet.rock_rule_on or ts == null:
+static func check(at: Vector3, ground: Rect2, parts: Array, frame: Transform2D, geometry: GDScript) -> String:
+	if not Terraces.on or not SupplyNet.rock_rule_on or Terraces.cur == null:
 		return ""
 	if is_zero_approx(frame.x.x) or is_zero_approx(frame.x.y):
-		return SupplyNet.rock_error(at, frame * ground)
-	var terrace = ts.terrace_at(Vector2(at.x,at.z))
-	var cells := Vector2i((ground.size / 3.0).ceil())
-	var step := ground.size / Vector2(cells)
-	if terrace == null:
-		var pad := 0.5 + Terraces.FOOT
-		if not ts.rock_near(frame * ground.get_center(), pad + ground.size.length()*0.5):
-			return ""
-		if UserArgs.args.has("--oldrockrect"):
-			return "AGAINST THE CLIFF"
-		for j in cells.y:
-			for i in cells.x:
-				var mid := ground.position + Vector2(i+0.5,j+0.5)*step
-				if ts.rock_near(frame * mid, pad + step.length()*0.5):
-					return "AGAINST THE CLIFF"
-		return ""
-	if not ts.reachable(terrace):
+		var turned := []
+		for part: Array in parts:
+			turned.append([frame * part[0], part[1]])
+		return SupplyNet.rock_error(at, frame * ground, turned)
+	var ts: TerraceSet = Terraces.cur
+	var top = ts.terrace_at(Vector2(at.x, at.z))
+	if top == null:
+		return _lowland(ts, ground, frame, geometry)
+	if not ts.reachable(top):
 		return "NO ROAD UP THIS HILL"
+	if not SupplyNet.top_room_on or parts.is_empty():
+		return _top_part(ts, top, ground, ground, true, false, frame, geometry)
+	for part: Array in parts:
+		var rect: Rect2 = part[0]
+		var tight: bool = part[1]
+		var room := rect if tight else rect.grow(SupplyNet.TOP_EDGE)
+		var why := _top_part(ts, top, room, rect, tight, true, frame, geometry)
+		if not why.is_empty():
+			return why
+	return ""
+
+
+static func _top_part(ts: TerraceSet, top, room: Rect2, footprint: Rect2, tight: bool,
+		split: bool, frame: Transform2D, geometry: GDScript) -> String:
+	var spacing := 2.0 if split else 3.0
+	var cells := Vector2i((room.size / spacing).ceil()).max(Vector2i.ONE)
+	var step := room.size / Vector2(cells)
 	for j in cells.y + 1:
 		for i in cells.x + 1:
-			var point := frame * (ground.position + Vector2(i,j)*step)
-			if (ts.byte_at(point) & TerraceSet.B_LEVEL) != terrace.level or not ts.top_roomy(point):
+			var point := frame * (room.position + Vector2(i, j) * step)
+			var bits := ts.byte_at(point)
+			if (bits & TerraceSet.B_LEVEL) != top.level or (tight and not ts.top_roomy(point)):
 				return "TOO NEAR THE CLIFF EDGE"
-			for ri: int in terrace.ramps:
+			if split and (bits & (TerraceSet.B_RAMP | TerraceSet.B_FLANK)) != 0:
+				return "BLOCKS THE WAY UP"
+			for ri: int in top.ramps:
 				if RiverRoads.road_lane(ts.ramps[ri], point):
 					return "BLOCKS THE WAY UP"
 	for site in ts.sites:
-		if site.terrace == terrace.id and geometry.intersects(frame, ground, site.rect().grow(2.0)):
+		if site.terrace == top.id and geometry.intersects(frame, footprint, site.rect().grow(2.0)):
 			return "ON THE RUINS"
+	return ""
+
+
+static func _lowland(ts: TerraceSet, ground: Rect2, frame: Transform2D, geometry: GDScript) -> String:
+	if CityCanal.here != null:
+		var inner := ground.grow(-0.1)
+		if geometry.intersects(frame, inner, CityCanal.box) or geometry.intersects(frame, inner, CityCanal.feeder.grow(16.0)):
+			for run: Array in CityCanal.here.runs:
+				var channel := Rect2(run[0], Vector2.ZERO).expand(run[1]).grow(float(run[2]) + CityCanal.KERB)
+				if geometry.intersects(frame, inner, channel):
+					return "IN THE WATER"
+	var cells := Vector2i((ground.size / 3.0).ceil()).max(Vector2i.ONE)
+	var step := ground.size / Vector2(cells)
+	var reach := 0.5 + step.length() * 0.5
+	if not OasisPool.all.is_empty() or DesertStream.here != null:
+		for j in cells.y:
+			for i in cells.x:
+				var pt := frame * (ground.position + Vector2(i + 0.5, j + 0.5) * step)
+				if OasisPool._by_banks(Vector3(pt.x, 0, pt.y), reach):
+					return "IN THE WATER"
+	var pad := 0.5 + Terraces.FOOT
+	if not ts.rock_near(frame * ground.get_center(), pad + ground.size.length() * 0.5):
+		return ""
+	if UserArgs.args.has("--oldrockrect"):
+		return "AGAINST THE CLIFF"
+	for j in cells.y:
+		for i in cells.x:
+			var mid := ground.position + Vector2(i + 0.5, j + 0.5) * step
+			if ts.rock_near(frame * mid, reach + Terraces.FOOT):
+				return "AGAINST THE CLIFF"
 	return ""

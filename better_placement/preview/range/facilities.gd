@@ -198,6 +198,8 @@ func _facility(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 	if single != null:
 		_circle(single.global_position, single.pad() * 0.5 + h + 3)
 	var water := Facility.shed_water_on and arena.water != null and arena.water.has_water()
+	var lowland_water := Terraces.on and SupplyNet.rock_rule_on and Terraces.cur != null and (
+		CityCanal.here != null or not OasisPool.all.is_empty() or DesertStream.here != null)
 	var min_side := arena.half - 8.0
 	var limit := Facility.NEAR_BASE
 	var scoped := false
@@ -215,7 +217,7 @@ func _facility(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 			var p := _origin + Vector2(x, y) * STEP
 			var w := Vector3(p.x, 0, p.y)
 			var edge := maxf(absf(p.x), absf(p.y))
-			var review := water or solo or (flags & (CELL | TURN | ROCK)) != 0
+			var review := water or lowland_water or solo or (flags & (CELL | TURN | ROCK)) != 0
 			if factory:
 				review = review or _exits[y * _width + x] == 15 or edge + reach >= arena.half
 			if edge > min_side or (single != null and not solo and w.distance_to(single.global_position) > limit):
