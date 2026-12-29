@@ -1,4 +1,4 @@
-func inflight_house(net: SupplyNet, team: int) -> Fob:
+func inflight_house(net: SupplyNet, team: int, finish := true) -> Fob:
 	var gate: Vector3 = net.gates[team]
 	var sites: Array[Vector3] = []
 	for building in g.arena.buildings:
@@ -14,7 +14,8 @@ func inflight_house(net: SupplyNet, team: int) -> Fob:
 		if net.can_place(at, team):
 			var f: Fob = net.build_fob(at, team)
 			if f != null:
-				f._raise()
+				if finish:
+					f._raise()
 				return f
 	return null
 
