@@ -11,6 +11,7 @@ func split_setup(api) -> bool:
 	api.register_battle_action("dynamic_open", _dynamic_open)
 	api.register_battle_action("dynamic_cut", _dynamic_cut)
 	api.register_battle_action("dynamic_lost", _dynamic_lost)
+	api.register_battle_action("dynamic_host_loss", _dynamic_host_loss)
 	api.register_battle_action("dynamic_read", _dynamic_read)
 	return api.where() == "battle"
 
@@ -251,5 +252,104 @@ func probe():
 		if checked.is_empty() or checked.battle.rows != checked.window.rows:
 			return "Post-destruction edit differs"
 		print("PROBE dynamic post-loss branch edit retained on both ends")
-		return ""
+		return await _host_loss_case(branch)
 	return "No legal point after native destruction"
+
+# The synthetic change replaces only the host's road array. CROSSINGS and LOST
+# then run through the native event stream in that order.
+func _replace_host_link(host: Fob) -> void:
+	var key := host.get_instance_id()
+	var link: Dictionary = g.supply.links[key].duplicate()
+	link.roads = link.roads.duplicate()
+	g.supply.links[key] = link
+
+func _dynamic_host_loss(request: Dictionary) -> void:
+	var host := _fob(request.host)
+	var ids: Array = request.ids
+	if request.replace:
+		_replace_host_link(host)
+		var before := _snapshot(ids)
+		var notifications := crossing_signatures.size()
+		g.supply.on_crossings_changed()
+		_publish("host-notified", {"before": before.rows, "after": _snapshot(ids).rows,
+			"notifications": crossing_signatures.size() - notifications})
+	g.supply.on_fob_lost(host)
+	_publish("host-lost-" + str(request.host), _snapshot(ids))
+
+func _record_host_notification(ids: Array, report: Dictionary) -> void:
+	report["rows"] = _snapshot(ids).rows
+
+func _host_loss_case(branch: Fob) -> String:
+	var net: SupplyNet = g.supply
+	var network = net._bf_route_network
+	var upstream: Fob = net.links[branch.get_instance_id()].get("to")
+	var points: PackedVector2Array = network.current(branch).points
+	var bid: int = g.net_game.id_of(branch)
+	if not is_instance_valid(upstream) or points.is_empty():
+		return "Host-loss fixture needs an ordinary waypoint and independent upstream"
+	for replace: bool in [true, false]:
+		var offset := Vector3(65, 0, -65) if replace else Vector3(-65, 0, -65)
+		var host := await _build(4 if replace else 5, branch.global_position + offset)
+		if host == null or not await _apply(host, network.preview_upstream(host, upstream)):
+			return "Could not build the independent shared host"
+		var route: Dictionary = network.current(host)
+		var join := join_preview_midway(network, branch, host, route.roads, points)
+		if join.is_empty() or not await _apply(branch, join.candidate):
+			return "Could not join the host without losing the ordinary point"
+		var aid: int = g.net_game.id_of(host)
+		var ids := [aid, bid]
+		var shared := await _paired("host-shared-" + str(aid), ids)
+		if shared.is_empty() or shared.battle.rows != shared.window.rows:
+			return "Active shared host state did not converge"
+		var before: Dictionary = shared.window.rows[bid]
+		if before.owner != aid or before.persisted.get("join", 0) <= 0 or before.to != g.net_game.id_of(upstream):
+			return "Host must be a sharing dependency only"
+		var notification := {}
+		if replace:
+			_replace_host_link(host)
+			var stale: Dictionary = _snapshot(ids).rows[bid]
+			if stale.owner != 0 or stale.persisted.get("join", 0) <= 0 or stale.roads != before.roads:
+				return "Host replacement did not produce a stale record over unchanged branch roads"
+			net.crossings_changed.connect(_record_host_notification.bind(ids, notification), CONNECT_ONE_SHOT)
+		if not routes_api.in_battle("dynamic_host_loss", {"host": aid, "ids": ids, "replace": replace}):
+			return "Could not queue native host loss"
+		var key := "host-lost-" + str(aid)
+		var battle := await _await_report(key)
+		for frame in 420:
+			if _fob(aid) == null:
+				break
+			await wait_frames(1)
+		var after := await _paired(key + "-paired", ids)
+		if battle.is_empty() or after.is_empty() or battle.rows.has(aid) or after.window.rows.has(aid):
+			return "Native loss did not remove the host on both peers"
+		if after.battle.rows != after.window.rows:
+			return "Native host-loss replay differs"
+		var surviving: Dictionary = after.window.rows[bid]
+		if replace:
+			var notified := await _await_report("host-notified")
+			if (notified.is_empty() or notified.notifications != 1 or notification.is_empty()
+					or notified.before[bid].persisted.get("join", 0) <= 0 or notified.after != notification.rows):
+				return "Missing paired native CROSSINGS observation"
+			var clean: Dictionary = notified.after[bid]
+			if (clean.owner != 0 or clean.persisted.get("join", 0) != 0 or clean.points != points
+					or clean.roads != before.roads or clean.haul != before.haul or clean.to != before.to
+					or surviving.roads != before.roads or surviving.haul != before.haul):
+				return "Native CROSSINGS did not clear stale sharing before LOST, or the branch route changed"
+		elif surviving.roads == before.roads or surviving.haul == before.haul:
+			return "Direct loss of a still-valid shared host did not replan its branch"
+		if (surviving.owner != 0 or surviving.persisted.get("join", 0) != 0
+				or surviving.points != points or surviving.to != before.to):
+			return "Native loss did not preserve independent branch edit and upstream"
+		print("PROBE dynamic host loss replaced=", replace, " before_segments=", before.roads.size(),
+			" after_segments=", surviving.roads.size(), " same_geometry=", before.roads == surviving.roads,
+			" same_haul=", before.haul == surviving.haul, " points=", surviving.points,
+			" to=", surviving.to, " persisted_join=", surviving.persisted.get("join", 0), " parity=true")
+		var edit: Dictionary = network.preview(branch, PackedVector2Array())
+		if edit.is_empty() or not await _apply(branch, edit):
+			return "Could not continue ordinary editing after host loss"
+		var edited := await _paired(key + "-edited", [bid])
+		if edited.is_empty() or edited.battle.rows != edited.window.rows or not edited.window.rows[bid].points.is_empty():
+			return "Post-loss ordinary edit did not replay"
+		if not await _apply(branch, network.preview(branch, points)) or network.current(branch).points != points:
+			return "Could not restore the ordinary point for the next control"
+	return ""

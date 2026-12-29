@@ -28,6 +28,12 @@ func _bf_reconcile_routes() -> void:
 	_bf_pending_route_reconcile = false
 
 
+func _bf_reconcile_crossings() -> void:
+	# The next replay event may remove a host before a deferred callback runs.
+	if _bf_route_network != null:
+		_bf_route_network.call(&"reconcile", self)
+
+
 func on_fob_lost(f: Fob, quiet := false) -> void:
 	var tracked := fobs.has(f)
 	super.on_fob_lost(f, quiet)

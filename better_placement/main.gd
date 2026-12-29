@@ -233,6 +233,9 @@ func _attach_split_world(node: Node, role: Role) -> void:
 		if _extensions.attach_script(node, "world/roads.gd") != null:
 			node.set("_bf_slice", _collision.solid_boxes)
 			node.set("_bf_route_search", _extensions.script_for("routes/pathfinding.gd").new())
+			var reconcile := Callable(node, &"_bf_reconcile_crossings")
+			if not node.is_connected(&"crossings_changed", reconcile):
+				node.connect(&"crossings_changed", reconcile)
 		if role == Role.WINDOW:
 			node.set_meta("bp_receive_facility", _receive_split_facility.bind(node))
 			node.set_meta("bp_receive_route_points", _split_routes.receive.bind(node))
