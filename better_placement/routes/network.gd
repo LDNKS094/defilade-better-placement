@@ -758,13 +758,20 @@ func split_install(net: SupplyNet, f: Fob, result: Variant) -> bool:
 			if groups.has(group):
 				return false
 			groups[group] = id
+	var owners := {}
+	for base: Fob in net.fobs:
+		if is_instance_valid(base):
+			owners[base.get_instance_id()] = 0
 	for id: int in tx.state:
 		var edit: Dictionary = tx.state[id]
 		var owner_id: int = groups.get(edit.join, 0)
 		if (edit.join != 0 and owner_id == 0) or owner_id != tx.owners.get(id, edit.get("owner", 0)):
 			return false
+		owners[id] = owner_id
+	for id: int in owners:
+		var owner_id: int = owners[id]
 		if owner_id != 0 and not _constraints.dependency_open(net, _constraints.fob_from_id(id),
-				_constraints.fob_from_id(owner_id), tx.links, tx.owners):
+				_constraints.fob_from_id(owner_id), tx.links, owners):
 			return false
 	if not _split_plans(net, f, tx):
 		return false

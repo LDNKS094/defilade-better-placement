@@ -24,17 +24,15 @@ func state(net: SupplyNet, normalize: bool = true) -> Dictionary:
 		var edit := edit_for(f, _solver.link_at(net, id, {}))
 		if not edit.is_empty():
 			state[id] = edit.duplicate()
-			if edit.join != 0:
-				users[edit.join] = true
 	if not normalize:
 		return state
 	# Native replacements invalidate the recorded constraints. Expose only points
 	# still backed by a live host; release_fob reads the raw records for loss events.
-	for id: int in state:
-		var edit: Dictionary = state[id]
-		if edit.join != 0 and group_owner(state, edit.join) == 0:
-			_remove_marker(edit, edit.join, false)
-			edit.join = 0
+	for edit: Dictionary in state.values():
+		_clear_invalid_join(edit, state.get(edit.owner, {}))
+		if edit.join != 0:
+			users[edit.join] = true
+	for edit: Dictionary in state.values():
 		for group: int in edit.anchors.keys():
 			if not users.has(group):
 				remove_anchor(edit, group, false)
@@ -46,12 +44,9 @@ func visible_edit(net: SupplyNet, record: Dictionary) -> Dictionary:
 		return {}
 	var edit := record.duplicate()
 	var owner: int = edit.owner
-	if owner != 0:
-		var host := fob_from_id(owner)
-		if supply_for(host) != net or not edit_for(host, _solver.link_at(net, owner, {})).get("anchors", {}).has(edit.join):
-			_remove_marker(edit, edit.join, false)
-			edit.join = 0
-			edit.owner = 0
+	var host := fob_from_id(owner)
+	var host_edit := edit_for(host, _solver.link_at(net, owner, {})) if supply_for(host) == net else {}
+	_clear_invalid_join(edit, host_edit)
 	if edit.anchors.is_empty():
 		return edit
 	var users := {}
@@ -64,6 +59,15 @@ func visible_edit(net: SupplyNet, record: Dictionary) -> Dictionary:
 		if not users.has(group):
 			remove_anchor(edit, group, false)
 	return edit
+
+
+func _clear_invalid_join(edit: Dictionary, host: Dictionary) -> void:
+	if edit.join != 0 and host.get("anchors", {}).has(edit.join):
+		return
+	if edit.join != 0:
+		_remove_marker(edit, edit.join, false)
+	edit.join = 0
+	edit.owner = 0
 
 
 func draft(tx: Dictionary, id: int) -> Dictionary:

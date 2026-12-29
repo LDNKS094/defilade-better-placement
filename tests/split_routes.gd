@@ -5,6 +5,7 @@ func split_setup(api) -> bool:
 	routes_api = api
 	api.register_battle_action("routes_fixture", _route_fixture)
 	api.register_battle_action("routes_snapshot", _route_snapshot)
+	api.register_battle_action("routes_replace_host", _replace_battle_host)
 	api.register_battle_action("routes_drop", _route_drop)
 	return api.where() == "battle"
 
@@ -388,7 +389,7 @@ func _shared_case(network, channel, b: Fob, a: Fob, c: Fob) -> String:
 	if network.current(c).points != ordinary.points or not await _shared_compare(fobs, count, count):
 		return "Ordinary edit after detach did not replay"
 	print("PROBE split shared Y, both editors, third branch, deletion, detach and loop refusal passed")
-	return ""
+	return await _stale_host_case(network, channel, c, b, d, a, count)
 
 func _anchor_only_case(network, channel, b: Fob, host: Fob, upstream: Fob) -> String:
 	var route: Dictionary = network.current(host)
@@ -428,4 +429,72 @@ func _anchor_only_case(network, channel, b: Fob, host: Fob, upstream: Fob) -> St
 			or not await _compare(host, 162, 19) or not await _compare(b, 163, 19)):
 		return "Anchor-only host did not release its final user"
 	print("PROBE split anchor-only host, invalid final row atomic rejection and final user release passed")
+	return ""
+
+func _replace_host_roads(world: Node, id: int) -> void:
+	var host := world.net_game.obj(id) as Fob
+	var link: Dictionary = world.supply.links[host.get_instance_id()]
+	var replacement := link.duplicate()
+	replacement.roads = link.roads.duplicate()
+	world.supply.links[host.get_instance_id()] = replacement
+
+func _replace_battle_host(request: Dictionary) -> void:
+	_replace_host_roads(routes_api.get_game(), request.id)
+
+func _stale_host_case(network, channel, host: Fob, branch: Fob, independent: Fob, upstream: Fob, count: int) -> String:
+	var net: SupplyNet = g.supply
+	if not await _commit_upstream(network, channel, host, upstream):
+		return "Could not reset the host upstream"
+	count += 1
+	var site := join_preview_midway(network, branch, host, network.current(host).roads)
+	if site.is_empty() or not network.apply(branch, site.candidate) or not await _wait_reply(channel):
+		return "Could not join the branch for the host replacement"
+	count += 1
+	var host_id := host.get_instance_id()
+	var branch_id := branch.get_instance_id()
+	var live: Dictionary = network._constraints.state(net).get(branch_id, {})
+	if live.get("owner", 0) != host_id or live.get("join", 0) <= 0:
+		return "Active sharing was cleared before the host changed"
+	var id: int = g.net_game.id_of(host)
+	if not routes_api.in_battle("routes_replace_host", {"id": id}):
+		return "Could not queue simulated battle-side host replacement"
+	_replace_host_roads(g, id)
+	var raw: Dictionary = network._constraints.state(net, false).get(branch_id, {})
+	var normalized: Dictionary = network._constraints.state(net).get(branch_id, {})
+	if (raw.get("owner", 0) != host_id or raw.get("join", 0) != live.join
+			or normalized.get("join", -1) != 0 or is_instance_valid(network.current(branch).join_owner)):
+		return "Unexpected raw or visible state after simulated replacement"
+	var stale: bool = normalized.get("owner", 0) == host_id
+	var candidate := _candidate(network, independent, 0.5, 7.0)
+	if candidate.is_empty() or not network.apply(independent, candidate) or not await _wait_reply(channel):
+		return "Independent edit did not receive a response after host replacement"
+	count += 1
+	var applied: bool = network.current(independent).points == candidate.points
+	var equal := await _compare(independent, 301, count)
+	print("PROBE simulated host replacement raw owner retained, normalized stale owner=", stale,
+		" independent installed=", applied, " dual parity=", equal)
+	if stale or not applied or not equal or not await _compare(branch, 302, count):
+		return "Stale shared owner blocked an unrelated authoritative install"
+
+	site = join_preview_midway(network, branch, host, network.current(host).roads)
+	if site.is_empty() or not network.apply(branch, site.candidate) or not await _wait_reply(channel):
+		return "Could not rejoin B to A for the dependency control"
+	count += 1
+	var route: Dictionary = network.current(branch)
+	var incoming := join_preview_midway(network, independent, branch, route.roads.slice(0, route.editable_count))
+	if incoming.is_empty() or not network.apply(independent, incoming.candidate) or not await _wait_reply(channel):
+		return "Could not establish D sharing with B"
+	count += 1
+	if not join_rejoin_routes(network, net, independent, branch, upstream, incoming.at):
+		return "D did not share B's incoming segment"
+	if not routes_api.in_battle("routes_replace_host", {"id": id}):
+		return "Could not queue the second host replacement"
+	_replace_host_roads(g, id)
+	if not await _commit_upstream(network, channel, host, independent):
+		return "Stale B owner blocked the valid A-to-D upstream selection"
+	count += 1
+	if (not join_rejoin_routes(network, net, independent, branch, upstream, incoming.at)
+			or not await _compare(host, 303, count) or not await _compare(independent, 304, count)):
+		return "Live D-to-B sharing was lost or did not replay"
+	print("PROBE simulated A replacement preserved D sharing B and permitted A via D")
 	return ""
