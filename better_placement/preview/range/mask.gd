@@ -114,9 +114,10 @@ func _alloc() -> void:
 		_mat = ShaderMaterial.new()
 		return
 	super._alloc()
-	if not command._bf_range_fade:
-		return
 	var material := _mat as ShaderMaterial
+	if not command._bf_range_fade:
+		command._bf_placement._vanilla_fixes.RampMask.apply(material, Shader.new(), material.shader.code)
+		return
 	var shader := Shader.new()
 	var code := material.shader.code.replace("void fragment() {", FILTER + """uniform vec3 bp_circle = vec3(0.0);
 uniform float bp_feather = 20.0;

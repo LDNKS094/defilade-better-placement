@@ -36,10 +36,14 @@ func probe():
 		if not checked:
 			return "Missing ramp samples"
 		print("PROBE ", Tool.find_key(tool), " accepted ", accepted, "/", checked)
-	if c._bf_range_fade:
-		var image = b._mat.get_shader_parameter("bp_heights").get_image()
-		var pixel = Vector2i(((p - ts._lo) / TerraceSet.CELL).floor())
-		var centre = ts._lo + (Vector2(pixel) + Vector2.ONE * 0.5) * TerraceSet.CELL
-		if absf(image.get_pixelv(pixel).r - ts.y_at(centre)) > 0.01:
-			return "Ramp texture height mismatch"
+	var levels = b._mat.get_shader_parameter("bp_levels")
+	if levels == null or levels.get_image().get_data() != ts._r:
+		return "Range shader lost the terrain level raster"
+	if b._mat.shader.code.contains("floor(world.y / storey"):
+		return "Range shader still accepts every horizontal storey"
+	var image = b._mat.get_shader_parameter("bp_heights").get_image()
+	var pixel = Vector2i(((p - ts._lo) / TerraceSet.CELL).floor())
+	var centre = ts._lo + (Vector2(pixel) + Vector2.ONE * 0.5) * TerraceSet.CELL
+	if absf(image.get_pixelv(pixel).r - ts.y_at(centre)) > 0.01:
+		return "Ramp texture height mismatch"
 	return ""
