@@ -23,7 +23,9 @@ func commit(command: CommandLayer, axis: Vector3, submit: Callable, api) -> void
 	if matches.size() != 1:
 		api.log_error("Radar order expected one new truck, found %d" % matches.size())
 		return
-	var truck := matches[0]
+	queue_deployment(matches[0], axis)
+
+func queue_deployment(truck: Vehicle, axis: Vector3) -> void:
 	var target := atan2(-axis.x, -axis.z)
 	_orders.append({"truck": truck, "target": target})
 

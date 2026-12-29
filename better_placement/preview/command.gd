@@ -17,7 +17,7 @@ func _bf_has_anchor() -> bool:
 		and tool == _bf_placement._tool and _bf_placement._anchor.is_finite())
 
 func _area_at() -> Vector3:
-	if (_bf_window_preview and tool != Tool.TOWER and not _bf_placement._tools.is_base(tool)) or tool in [Tool.TANKPIT, Tool.OUTPOST]:
+	if (_bf_window_preview and tool not in [Tool.TOWER, Tool.RADAR] and not _bf_placement._tools.is_base(tool)) or tool in [Tool.TANKPIT, Tool.OUTPOST]:
 		return super._area_at()
 	if build_mode and not (_dragging and _erasing) and _bf_has_anchor():
 		return _bf_placement._anchor
@@ -39,7 +39,7 @@ func _ghost_area(v: PackedVector3Array, n: PackedVector3Array, cl: PackedColorAr
 		if managed and tool == Tool.TANKPIT:
 			_bf_placement._prepare_area()
 		managed = managed and has_method("_bf_clear_models") and tool != Tool.TANKPIT
-		if managed and (tool == Tool.TOWER or _bf_placement._tools.is_base(tool) or tool in _bf_placement._tools.SPLIT_FACILITY_TOOLS):
+		if managed and (tool in [Tool.TOWER, Tool.RADAR] or _bf_placement._tools.is_base(tool) or tool in _bf_placement._tools.SPLIT_FACILITY_TOOLS):
 			_bf_placement._prepare_area()
 	elif managed:
 		_bf_placement._prepare_area()

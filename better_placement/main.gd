@@ -120,6 +120,8 @@ func _single_process_game() -> bool:
 func _on_layer_added(node: Node) -> void:
 	if node is CommandLayer and not node.has_method("_bf_local_input"):
 		_command_role = _placement_role()
+		if _role_command_id != node.get_instance_id():
+			_radar.clear()
 		_role_command_id = node.get_instance_id()
 		node.tree_exited.connect(_on_command_exited.bind(_role_command_id), CONNECT_ONE_SHOT)
 		if _command_role != Role.LOCAL:
@@ -159,6 +161,7 @@ func _on_command_exited(command_id: int) -> void:
 	if command_id == _role_command_id:
 		_role_command_id = 0
 		_command_role = Role.DISABLED
+		_radar.clear()
 		_clear_route_editor()
 		_clear_route_network()
 
@@ -430,7 +433,7 @@ func _input(event: InputEvent) -> void:
 		var game: Node = _api.get_game()
 		var command = game.get("command") if is_instance_valid(game) else null
 		if (_placement_role() != Role.WINDOW or not is_instance_valid(command)
-				or (command.tool not in [Tool.TANKPIT, Tool.TOWER] and not _tools.is_base(command.tool)
+				or (command.tool not in [Tool.TANKPIT, Tool.TOWER, Tool.RADAR] and not _tools.is_base(command.tool)
 					and command.tool not in _tools.SPLIT_FACILITY_TOOLS)):
 			return
 	var _timing = _measure(&"input")
@@ -639,9 +642,9 @@ func _clear_route_editor() -> void:
 
 func _process(_delta: float) -> void:
 	var _timing = _measure(&"update")
-	if _command_role == Role.LOCAL:
-		_radar.update()
 	if _command_role in [Role.LOCAL, Role.WINDOW, Role.BATTLE] and _placement_role() == _command_role:
+		if _command_role != Role.WINDOW:
+			_radar.update()
 		_sync_route_editor()
 		_split_routes.update()
 		if _route_editor != null:
