@@ -170,7 +170,7 @@ func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, too
 			var reach: float = seg.w * 0.5 + road_pad
 			if reach > 0.0:
 				_mark(Rect2(seg.a, seg.b - seg.a).abs().grow(reach), BLOCK if tool == Tool.OUTPOST else ROAD)
-	if tool != Tool.HMG and Terraces.on and Terraces.cur != null:
+	if Terraces.on and Terraces.cur != null:
 		_rocks(Terraces.cur, rock_pad)
 	var runs: TrenchRuns = game.trench.runs
 	if runs != null:
@@ -284,6 +284,9 @@ func _grid(mask: BuildMask, box: Rect2i, pending: PackedInt32Array) -> void:
 
 # TrenchNet.can_place_nest checks roads and parapets but ignores ordinary boxes.
 func _nest_bits(tr: TrenchNet, cell: Vector2i, flags: int) -> int:
+	# Native nest placement distinguishes ramps and hollow mountain floors.
+	if flags & ROCK:
+		return 0 if tr.can_place_nest(cell) else BLOCK
 	if tr.works.has(cell) or tr.wire.has(cell) or tr.mines.has(cell) or tr.traps.has(cell) or tr.nests.has(cell):
 		return BLOCK
 	var w := tr.centre_of(cell)
