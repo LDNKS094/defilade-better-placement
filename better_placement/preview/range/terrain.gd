@@ -77,6 +77,24 @@ func _copy_hills(source: TerraceSet) -> void:
 	for site in source.sites:
 		_ruins.append([site.terrace, site.rect().grow(2.0)])
 
+# Capture-time only. OasisPool.in_way samples inside base_ground, with a
+# reach of half the sample spacing diagonal. _by_banks first bounds each
+# pool by its centre and radius. Review that conservative area on the main
+# thread so the native shore shape and causeway rules remain authoritative.
+func pool_review_regions() -> Array[Rect2]:
+	var regions: Array[Rect2] = []
+	if _hills == null or OasisPool.all.is_empty():
+		return regions
+	var count := (_base.size / 3.0).ceil().max(Vector2.ONE)
+	var reach := (_base.size / count).length() * 0.5
+	for pool: OasisPool in OasisPool.all:
+		var half := maxf(pool.half.x, pool.half.y)
+		# Cover either interpretation of the native 1.6 margin.
+		var radius := maxf(half * 1.6, half + 1.6) + reach
+		var extent := Vector2.ONE * radius
+		regions.append(Rect2(pool.mid - extent - _base.end, extent * 2.0 + _base.size))
+	return regions
+
 func _edge(p: Vector2) -> float:
 	var x := (p.x - _origin) / WaterNet.CELL - 0.5
 	var z := (p.y - _origin) / WaterNet.CELL - 0.5

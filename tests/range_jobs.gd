@@ -6,6 +6,7 @@ var _recovered_samples := {}
 
 func split_setup(api) -> bool:
 	range_api = api
+	api.register_battle_action("range_shore", _battle_shore)
 	return api.where() == "battle"
 
 func _track_upload(b: BuildMask) -> void:
@@ -256,7 +257,7 @@ func probe():
 		error = await _scheduled_jobs(c, tool, at)
 		if error != "":
 			return error
-	return ""
+	return await _shore_case(c)
 
 func _cell_index(b: BuildMask, p: Vector3) -> int:
 	var cell := Vector2i(((Vector2(p.x, p.z) - b._origin) / BuildMask.CELL_M).floor())
@@ -334,3 +335,78 @@ func _scheduled_jobs(c, tool: int, origin: Vector3) -> String:
 			print("PROBE range live scheduler tool=", tool, " empty_queue=true blocked_cleared=", cleared, " foreground_before_release=", foreground_ready, " offscreen_requeued=", submitted, " settled_frames=", i + 1)
 			return ""
 	return "Live scheduler did not dispatch and settle offscreen invalidation: tool=%d dispatched=%s answer=%d" % [tool,submitted,b._asked[far_index]]
+
+const SHORE_REPORT := "user://range-shore.dat"
+
+func _shore_verdict(game, point: Vector3, team: int) -> Array:
+	var ground: String = game.command.ground_error(FOB, point, team)
+	var why: String = ground if not ground.is_empty() else game.supply.stake_error(point, team)
+	var footprint: Rect2 = game.supply.base_ground(point, team)
+	return [why, OasisPool.in_way(footprint)]
+
+func _battle_shore(data: Dictionary) -> void:
+	var game: Node = range_api.get_game()
+	var rows := []
+	for point: Vector3 in data.points:
+		rows.append(_shore_verdict(game, point, data.team))
+	var temporary := SHORE_REPORT + ".tmp"
+	var file := FileAccess.open(temporary, FileAccess.WRITE)
+	file.store_var(rows)
+	file.flush()
+	file.close()
+	if DirAccess.rename_absolute(temporary, SHORE_REPORT) != OK:
+		push_error("Cannot publish battle shore receipt")
+
+func _shore_case(c) -> String:
+	var b: BuildMask = c.build_mask
+	var site := Vector3(-381.4, 0, 182.6)
+	var points: Array[Vector3] = [site, site + Vector3(0, 0, -2)]
+	var rows := [_shore_verdict(g, points[0], c.team), _shore_verdict(g, points[1], c.team)]
+	if rows != [["IN THE WATER", true], ["IN THE WATER", true]]:
+		return "FOB shore witness changed: " + str(rows)
+	# Find a nearby native-legal base sample, without assuming the dry side.
+	for distance in range(2, 27, 2):
+		for step: Vector3 in [Vector3.LEFT, Vector3.RIGHT, Vector3.FORWARD, Vector3.BACK]:
+			var candidate := site + step * distance
+			if _shore_verdict(g, candidate, c.team) == ["", false]:
+				points.append(candidate)
+				break
+		if points.size() == 3:
+			break
+	if points.size() != 3:
+		return "No nearby legal dry FOB control"
+	rows.append(["", false])
+	c.tool = FOB
+	c._test_ground = site
+	c.build_mode = true
+	var error := await _range_phase(c, Time.get_ticks_usec(), "shore")
+	if error != "":
+		return error
+	var grid: Vector3 = b._mat.get_shader_parameter("bp_grid")
+	var circle: Vector3 = b._mat.get_shader_parameter("bp_circle")
+	var pixels: PackedByteArray = b.get_meta("test_edge_pixels", PackedByteArray())
+	var width := int(grid.z)
+	var coverage := []
+	for i in points.size():
+		var point := Vector2(points[i].x, points[i].z)
+		var half := point - b._origin - Vector2.ONE
+		var cell := Vector2i(half.round())
+		var texel := cell - Vector2i(int(grid.x), int(grid.y)) * 2
+		if not Vector2(cell).is_equal_approx(half) or not Rect2i(0, 0, width, width).has_point(texel) or pixels.size() != width * width or point.distance_to(Vector2(circle.x, circle.y)) >= circle.z - 2.0:
+			return "FOB shore point outside the stable upload: " + str(point)
+		var displayed := pixels[texel.y * width + texel.x]
+		coverage.append(displayed)
+		if displayed != (255 if i == 2 else 0):
+			return "FOB shore upload differs from native: %s %s" % [point, displayed]
+	if range_api.where() == "window":
+		if not range_api.in_battle("range_shore", {"points": points, "team": c.team}):
+			return "Battle shore request rejected"
+		for frame in 420:
+			await wait_frames(1)
+			if FileAccess.file_exists(SHORE_REPORT):
+				break
+		var report := FileAccess.open(SHORE_REPORT, FileAccess.READ)
+		if report == null or report.get_var() != rows:
+			return "Battle and window FOB shore preflight differ"
+	print("PROBE range shore points=", points, " uploads=", coverage, " native=", rows, " pools=", OasisPool.all.size(), " stream=", DesertStream.here != null, " canal=", CityCanal.here != null, " cuts=", g.arena.canal_cuts.size())
+	return ""

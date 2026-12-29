@@ -73,6 +73,7 @@ func capture(mask, zones: Array[Vector3]) -> void:
 			for segment in arena.way.segs:
 				_ways.append([segment.a, segment.b, segment.w])
 	else:
+		_regions.append_array(_terrain.pool_review_regions())
 		_zones = zones
 		_fh = Fob.foot_half(mask._ranges._main)
 		_door = Fob.door_off(mask._ranges._main)
