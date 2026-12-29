@@ -8,6 +8,7 @@ const POINT := 4
 const WAY := 8
 const GROUND := 16 # Includes the raster's ROCK bit and park exceptions.
 const EPS := 0.001
+const FORT_WATER := 32
 
 var _grid
 var _step: float
@@ -16,6 +17,8 @@ var _bounds: Rect2
 var _width: int
 var _flags: PackedByteArray
 var _facilities
+var _fort_water
+var _fort_water_regions: Array[Rect2] = []
 
 func sample(mask: BuildMask, grid, pending: PackedInt32Array, box: Rect2i) -> void:
 	var _timing = mask.command._bf_placement._measure(&"footprints")
@@ -86,6 +89,15 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, 
 	var net: SupplyNet = mask.game.supply
 	var r := FobBunker.REACH + 0.4
 	var foot := Rect2(-r, -r, r * 2, r * 2)
+	_mark_fort_water(mask, foot)
+	if OldStones.on:
+		var stone_foot := foot.grow(OldStones.ROOM)
+		for index: int in arena.box_indices_in(_bounds.grow(r + OldStones.ROOM)):
+			var box: Dictionary = arena.boxes[index]
+			if OldStones.is_stone(box):
+				var centre := Vector2(box.center.x, box.center.z)
+				var size := Vector2(box.size.x, box.size.z)
+				_block(Rect2(centre - size * 0.5, size), stone_foot)
 	for house in arena.buildings:
 		if house != null and not house.fallen:
 			_block(house.rect.grow(1.0), foot)
@@ -118,6 +130,8 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, 
 					if plan._seg_distance(p, road.a, road.b) < reach:
 						_flags[j * _width + i] |= BLOCK
 	_trenches(mask.game.trench, foot, mask._ranges)
+	if not HollowMountain.live.is_empty() and Terraces.cur != null:
+		_grid._rocks(Terraces.cur, r + Terraces.FOOT + 0.5)
 	var hills := Terraces.on and SupplyNet.rock_rule_on and Terraces.cur != null
 	var river := net.river != null
 	for k in pending:
@@ -130,12 +144,32 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, 
 			ok = maxf(absf(p.x), absf(p.y)) + r + 2.0 <= arena.half
 			if ok and hills:
 				ok = net.ground_y(Vector3(p.x, 0, p.y)) <= 0.1
+			if ok and (flags & GROUND):
+				ok = not Terraces.rect_on_rock(Rect2(p + foot.position, foot.size), 0.5)
+			if ok and (flags & FORT_WATER):
+				var water: int = _fort_water.basin_water(p)
+				if water == 1:
+					ok = false
+				elif water == _fort_water.FULL_REVIEW:
+					ok = mask.command._area_error(Vector3(p.x, 0, p.y)) in ["", "NOT ENOUGH SUPPLY"]
 			if ok and (river or flags & CELL):
 				var rect := Rect2(p.x - r, p.y - r, r * 2, r * 2)
 				ok = (not river or arena.water.rect_dry(rect, 0.0)) and (not (flags & CELL) or not net._on_trench(rect))
 		if _step == BuildMask.CELL_M:
 			mask._asked[k] = 2 if ok else 1
 		pixels[k] = 255 if ok else 0
+
+# The shores are fixed for the lifetime of this mask. Only visit their
+# projected overlap with the base or half-grid window.
+func _mark_fort_water(mask: BuildMask, foot: Rect2) -> void:
+	if _fort_water == null:
+		_fort_water = mask.command._bf_placement._range_terrain.new(mask, false, foot)
+		_fort_water_regions = _fort_water.capture_basin_water()
+	for region in _fort_water_regions:
+		var q := _clip(region.grow(0.01))
+		for y in range(q.position.y, q.end.y):
+			for x in range(q.position.x, q.end.x):
+				_flags[y * _width + x] |= FORT_WATER
 
 func _pits(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 	var arena: Arena = mask.game.arena

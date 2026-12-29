@@ -264,7 +264,12 @@ func probe():
 	if error != "":
 		return error
 	error = _water_review_codes(b)
-	return _pool_shore_case(b) if error.is_empty() else error
+	if error != "":
+		return error
+	error = _pool_shore_case(b)
+	if error != "":
+		return error
+	return await _fort_creek_case(c)
 
 func _cell_index(b: BuildMask, p: Vector3) -> int:
 	var cell := Vector2i(((Vector2(p.x, p.z) - b._origin) / BuildMask.CELL_M).floor())
@@ -355,7 +360,10 @@ func _battle_shore(data: Dictionary) -> void:
 	var game: Node = range_api.get_game()
 	var rows := []
 	for point: Vector3 in data.points:
-		rows.append(_shore_verdict(game, point, data.team))
+		if data.name == "fort":
+			rows.append([game.supply.post_error(point, data.team), OasisPool.in_way(_fort_foot(point), 0.5)])
+		else:
+			rows.append(_shore_verdict(game, point, data.team))
 	var report: String = SHORE_REPORT + str(data.name)
 	var temporary := report + ".tmp"
 	var file := FileAccess.open(temporary, FileAccess.WRITE)
@@ -392,10 +400,10 @@ func _stream_case(c) -> String:
 		return "FOB stream witness changed: " + str(rows)
 	return await _check_water_upload(c, points, rows, "stream")
 
-func _check_water_upload(c, points: Array[Vector3], rows: Array, name: String) -> String:
+func _check_water_upload(c, points: Array[Vector3], rows: Array, name: String, tool := FOB) -> String:
 	var b: BuildMask = c.build_mask
 	g.look_at_ground(points[0])
-	c.tool = FOB
+	c.tool = tool
 	c._test_ground = points[0]
 	c.build_mode = true
 	var error := await _range_phase(c, Time.get_ticks_usec(), name)
@@ -412,11 +420,11 @@ func _check_water_upload(c, points: Array[Vector3], rows: Array, name: String) -
 		var cell := Vector2i(half.round())
 		var texel := cell - Vector2i(int(grid.x), int(grid.y)) * 2
 		if not Vector2(cell).is_equal_approx(half) or not Rect2i(0, 0, width, width).has_point(texel) or pixels.size() != width * width or point.distance_to(Vector2(circle.x, circle.y)) >= circle.z - 2.0:
-			return "FOB shore point outside the stable upload: " + str(point)
+			return "Water witness outside the stable upload: " + str(point)
 		var displayed := pixels[texel.y * width + texel.x]
 		coverage.append(displayed)
 		if displayed != (255 if rows[i][0] == "" else 0):
-			return "FOB shore upload differs from native: %s %s" % [point, displayed]
+			return "Water upload differs from native: %s %s" % [point, displayed]
 	if range_api.where() == "window":
 		if not range_api.in_battle("range_shore", {"points": points, "team": c.team, "name": name}):
 			return "Battle shore request rejected"
@@ -426,9 +434,45 @@ func _check_water_upload(c, points: Array[Vector3], rows: Array, name: String) -
 				break
 		var report := FileAccess.open(SHORE_REPORT + name, FileAccess.READ)
 		if report == null or report.get_var() != rows:
-			return "Battle and window FOB shore preflight differ"
+			return "Battle and window water preflight differ"
 	print("PROBE range ", name, " points=", points, " uploads=", coverage, " native=", rows, " pools=", OasisPool.all.size(), " stream=", DesertStream.here != null, " canal=", CityCanal.here != null, " cuts=", g.arena.canal_cuts.size())
 	return ""
+
+func _fort_foot(at: Vector3) -> Rect2:
+	var radius := FobBunker.REACH + 0.4
+	return Rect2(Vector2(at.x, at.z) - Vector2.ONE * radius, Vector2.ONE * radius * 2.0)
+
+func _fort_creek_case(c) -> String:
+	const FORT := CommandLayer.Tool.BUNKER_FORT
+	var rock := Vector3(-489.4, 0, -153.4)
+	c.tool = FORT
+	var rock_why: String = c._area_error(rock)
+	if rock_why != "ON THE ROCK" or rock_why != g.supply.post_error(rock, c.team):
+		return "Fort rock preflight changed: " + rock_why
+	var wet := Vector3.INF
+	var dry := Vector3.INF
+	for radius in range(2, 45, 2):
+		for step in range(-radius, radius + 1, 2):
+			for delta: Vector2 in [Vector2(radius, step), Vector2(-radius, step), Vector2(step, radius), Vector2(step, -radius)]:
+				var point := rock + Vector3(delta.x, 0, delta.y)
+				if point.distance_to(rock) > 48.0:
+					continue
+				var why: String = c._area_error(point)
+				if not wet.is_finite() and why == "IN THE WATER" and OasisPool.in_way(_fort_foot(point), 0.5):
+					wet = point
+				elif not dry.is_finite() and why.is_empty() and not OasisPool.in_way(_fort_foot(point), 0.5):
+					dry = point
+				if wet.is_finite() and dry.is_finite():
+					break
+			if wet.is_finite() and dry.is_finite():
+				break
+		if wet.is_finite() and dry.is_finite():
+			break
+	if not wet.is_finite() or not dry.is_finite():
+		return "No comparable fort water and dry controls: %s %s" % [wet, dry]
+	var points: Array[Vector3] = [rock, wet, dry]
+	var rows := [[rock_why, OasisPool.in_way(_fort_foot(rock), 0.5)], ["IN THE WATER", true], ["", false]]
+	return await _check_water_upload(c, points, rows, "fort", FORT)
 
 func _pool_shore_case(b: BuildMask) -> String:
 	var terrain = b.command._bf_placement._range_terrain.new(b, false)

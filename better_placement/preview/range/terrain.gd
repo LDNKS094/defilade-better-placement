@@ -37,7 +37,11 @@ var _top_samples := PackedVector2Array()
 var _rocks: RockIndex
 var _front_rocks: RockIndex
 
-func _init(mask, pit: bool) -> void:
+func _init(mask, pit: bool, water_foot := Rect2()) -> void:
+	if water_foot.has_area():
+		_base = water_foot
+		_prepare_water_samples()
+		return
 	var game = mask.game
 	var water: WaterNet = game.arena.water
 	if water != null and water.has_water() and (pit or game.supply.river != null):
@@ -52,19 +56,22 @@ func _init(mask, pit: bool) -> void:
 		if not pit:
 			_base = game.supply.base_ground(Vector3.ZERO, mask._team)
 			_prepare_top_samples()
-			var count := Vector2i((_base.size / 3.0).ceil().max(Vector2.ONE))
-			var step := _base.size / Vector2(count)
-			_pool_reach = step.length() * 0.5 + 0.5
-			_stream_reach = _pool_reach + 0.5
-			for y in count.y:
-				for x in count.x:
-					_water_offsets.append((Vector2(x, y) + Vector2.ONE * 0.5) * step)
-			_water_samples = Rect2(_base.position + _water_offsets[0], _water_offsets[-1] - _water_offsets[0])
-			# Try a real sample near the middle first. The native result is an OR.
-			var middle := (count.y / 2) * count.x + count.x / 2
-			var first := _water_offsets[0]
-			_water_offsets[0] = _water_offsets[middle]
-			_water_offsets[middle] = first
+			_prepare_water_samples()
+
+func _prepare_water_samples() -> void:
+	var count := Vector2i((_base.size / 3.0).ceil().max(Vector2.ONE))
+	var step := _base.size / Vector2(count)
+	_pool_reach = step.length() * 0.5 + 0.5
+	_stream_reach = _pool_reach + 0.5
+	for y in count.y:
+		for x in count.x:
+			_water_offsets.append((Vector2(x, y) + Vector2.ONE * 0.5) * step)
+	_water_samples = Rect2(_base.position + _water_offsets[0], _water_offsets[-1] - _water_offsets[0])
+	# Try a real sample near the middle first. The native result is an OR.
+	var middle := (count.y / 2) * count.x + count.x / 2
+	var first := _water_offsets[0]
+	_water_offsets[0] = _water_offsets[middle]
+	_water_offsets[middle] = first
 
 # Preserve the native sample positions and float rounding on both axes.
 func _prepare_top_samples() -> void:
@@ -112,26 +119,32 @@ func _copy_hills(source: TerraceSet) -> void:
 func capture_fob_water(net: SupplyNet, team: int, half: float) -> Array[Rect2]:
 	var regions: Array[Rect2] = []
 	if _hills != null:
-		regions.append_array(_capture_pools())
-		regions.append_array(_capture_stream())
-		if CityCanal.here != null:
-			var ground := _base.grow(-0.1)
-			var box := _review_centres(CityCanal.box, ground)
-			var feeder := _review_centres(CityCanal.feeder.grow(16.0), ground)
-			for run: Array in CityCanal.here.runs:
-				var water := Rect2(run[0], Vector2.ZERO).expand(run[1]).grow(float(run[2]) + CityCanal.KERB)
-				var candidate := _review_centres(water, ground)
-				for limit in [box, feeder]:
-					var region: Rect2 = candidate.intersection(limit)
-					if region.has_area():
-						_canals.append(region)
-		regions.append_array(_canals)
+		regions.append_array(capture_basin_water())
 	if SupplyNet.canal_roads_on and not net.game.arena.canal_cuts.is_empty():
 		var foot := Rect2(-Vector2.ONE * half, Vector2.ONE * half * 2.0)
 		var stand := net.base_ground(Vector3.ZERO, team).merge(foot)
 		for cut: Rect2 in net.game.arena.canal_cuts:
 			_canal_cuts.append(_review_centres(cut, stand))
 		regions.append_array(_canal_cuts)
+	return regions
+
+# OasisPool.in_way uses this geometry regardless of the caller’s terrain gate.
+func capture_basin_water() -> Array[Rect2]:
+	var regions: Array[Rect2] = []
+	regions.append_array(_capture_pools())
+	regions.append_array(_capture_stream())
+	if CityCanal.here != null:
+		var ground := _base.grow(-0.1)
+		var box := _review_centres(CityCanal.box, ground)
+		var feeder := _review_centres(CityCanal.feeder.grow(16.0), ground)
+		for run: Array in CityCanal.here.runs:
+			var water := Rect2(run[0], Vector2.ZERO).expand(run[1]).grow(float(run[2]) + CityCanal.KERB)
+			var candidate := _review_centres(water, ground)
+			for limit in [box, feeder]:
+				var region: Rect2 = candidate.intersection(limit)
+				if region.has_area():
+					_canals.append(region)
+	regions.append_array(_canals)
 	return regions
 
 func _capture_pools() -> Array[Rect2]:
@@ -296,7 +309,7 @@ func _pool_shore(p: Vector2, pool: Array) -> float:
 		edge += bay[i].x * sin(a * float(i + 2) + bay[i].y)
 	return (rho - edge) * (q.length() / rho if rho > 0.001 else minf(half.x, half.y))
 
-func _lower_water(at: Vector2) -> int:
+func basin_water(at: Vector2) -> int:
 	var result := _rect_water(at, _canals)
 	if result == 1:
 		return result
@@ -520,7 +533,7 @@ func fob(at: Vector2, half: float, foreground := false, check_water := false) ->
 	var top = _hills.terrace_at(at)
 	if top == null:
 		if check_water:
-			var water := _lower_water(at)
+			var water := basin_water(at)
 			if water != 2:
 				return water
 		return 1 if _rock(rect, foreground) else 2
