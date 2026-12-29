@@ -6,8 +6,7 @@ const TIMEOUT_MS := 6000
 
 var _api
 var _owner: Node
-var _pending := {}
-var _late := {}
+var _waiting_seq := 0
 var _deadline := 0
 var _latest := 0
 
@@ -16,13 +15,12 @@ func _init(api, owner: Node) -> void:
 	_owner = owner
 
 func clear() -> void:
-	_pending.clear()
-	_late.clear()
+	_waiting_seq = 0
 	_deadline = 0
 
 func update() -> void:
 	if _deadline > 0 and Time.get_ticks_msec() >= _deadline:
-		_deadline = 0
+		clear()
 		_api.show_toast("Supply route confirmation timed out.", "warn")
 
 func request(f: Fob, source: Dictionary) -> bool:
@@ -44,9 +42,7 @@ func request(f: Fob, source: Dictionary) -> bool:
 	if not _api.in_battle(ACTION, intent):
 		_api.show_toast("Could not send supply route edit.", "warn")
 		return false
-	if not _pending.is_empty():
-		_late = _pending
-	_pending = intent
+	_waiting_seq = intent.seq
 	_deadline = Time.get_ticks_msec() + TIMEOUT_MS
 	return true
 
@@ -85,29 +81,22 @@ func receive(reply: Dictionary, net: SupplyNet) -> void:
 			or net != _owner._route_supply or not reply.get("seq") is int or reply.seq <= 0):
 		return
 	var seq: int = reply.seq
-	var intent: Dictionary
-	if seq == _pending.get("seq", 0):
-		intent = _pending
-		_pending = {}
-		_deadline = 0
-	elif seq == _late.get("seq", 0):
-		# A late commit may still bring the window up to date. It cannot
-		# release the current request, and it must match the installed base.
-		intent = _late
-		_late = {}
-	else:
-		return
+	var waiting := seq == _waiting_seq
+	if waiting:
+		clear()
 	if reply.has("reason"):
-		_api.show_toast(reply.reason, "warn")
+		if waiting:
+			_api.show_toast(reply.reason, "warn")
 		return
-	var f := net.game.net_game.obj(intent.id) as Fob
+
+	# Successful world events arrive in order, even after the UI stops waiting.
+	if seq <= int(net.get_meta("bp_route_last_applied", 0)):
+		return
+	var f := _registered_fob(net.game, net, reply.get("id"))
 	var network = _owner._route_network
-	if (reply.get("id") != intent.id or not is_instance_valid(f) or f.net != net
-			or network == null or not network.split_editable(net, f)
-			or network.split_graph_stamp(net) != intent.stamp):
-		_api.show_toast("Supply route changed before confirmation.", "warn")
-		return
-	if not network.split_install(net, f, reply.get("state")):
+	if f != null and network != null and network.split_install(net, f, reply.get("state")):
+		net.set_meta("bp_route_last_applied", seq)
+	elif waiting:
 		_api.show_toast("Supply route result could not be installed.", "warn")
 
 func _encode_request(world: Node, source: Dictionary) -> Dictionary:

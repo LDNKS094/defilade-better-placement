@@ -5,6 +5,7 @@ func split_setup(api) -> bool:
 	routes_api = api
 	api.register_battle_action("routes_fixture", _route_fixture)
 	api.register_battle_action("routes_snapshot", _route_snapshot)
+	api.register_battle_action("routes_drop", _route_drop)
 	return api.where() == "battle"
 
 func _route_fixture(request: Dictionary) -> void:
@@ -32,6 +33,12 @@ func _route_fixture(request: Dictionary) -> void:
 	var keys: Array = [f.site_cell]
 	world.trench.works[f.site_cell].done = true
 	NetWorks.root(world, world.trench.finish_works.bind(keys), [NetWorks.Ev.DONE, keys])
+
+func _route_drop(request: Dictionary) -> void:
+	var world: Node = routes_api.get_game()
+	var f := world.net_game.obj(request.id) as Fob
+	if is_instance_valid(f):
+		world.supply.on_fob_lost(f)
 
 func _route_snapshot(request: Dictionary) -> void:
 	var world: Node = routes_api.get_game()
@@ -79,7 +86,7 @@ func _compare(f: Fob, step: int, count: int, expected_reason := "") -> bool:
 
 func _wait_reply(channel) -> bool:
 	for frame in 360:
-		if channel._pending.is_empty():
+		if channel._waiting_seq == 0:
 			return true
 		await wait_frames(1)
 	return false
@@ -150,9 +157,9 @@ func probe():
 	before = after
 	if not channel.request(f, {"points": PackedVector2Array([Vector2(99999, 99999)])}):
 		return "Could not request rejection"
-	var active: int = channel._pending.seq
+	var active: int = channel._waiting_seq
 	channel.receive({"seq": active - 1, "reason": "old"}, g.supply)
-	if channel._pending.get("seq") != active:
+	if channel._waiting_seq != active:
 		return "Old reply cleared pending request"
 	if not await _wait_reply(channel) or not await _compare(f, 3, 3, "Route changed or the edit is unavailable.") or _route_state(g, f) != before:
 		return "Rejected request changed route"
@@ -223,7 +230,7 @@ func _upstream_case(network, channel, f: Fob, points: PackedVector2Array) -> Str
 	var intent := {"seq": channel._latest + 1, "id": g.net_game.id_of(f),
 		"stamp": network.split_graph_stamp(g.supply), "request": {"kind": "upstream", "to_id": 2147483647}}
 	channel._latest = intent.seq
-	channel._pending = intent
+	channel._waiting_seq = intent.seq
 	channel._deadline = Time.get_ticks_msec() + channel.TIMEOUT_MS
 	if (not channel._api.in_battle(channel.ACTION, intent) or not await _wait_reply(channel)
 			or not await _compare(f, 8, 8, "Route changed or the edit is unavailable.") or _route_state(g, f) != before):
@@ -247,25 +254,65 @@ func _upstream_case(network, channel, f: Fob, points: PackedVector2Array) -> Str
 	return await _shared_case(network, channel, f, parent, child)
 
 func _timeout_case(channel, f: Fob) -> String:
-	var source := {"kind": "points", "points": PackedVector2Array([Vector2(99999, 99999)])}
+	var net: SupplyNet = g.supply
+	var network = net._bf_route_network
+	var other := await _build_route_fob(Vector3(-420, 0, -220))
+	if other == null or _upstream(f) == other:
+		return "Missing disposable FOB for delayed replay"
+	if not await _commit_upstream(network, channel, other, null):
+		return "Could not give disposable FOB an independent route"
+	var candidate := _candidate(network, f, 0.33, -8)
+	if candidate.is_empty():
+		return "Missing legal edit for delayed replay"
 	var before := _route_state(g, f)
+	var graph: String = network.split_graph_stamp(net)
+	var held := []
+	var original: Callable = net.get_meta("bp_receive_route_points")
+	net.set_meta("bp_receive_route_points", func(reply: Dictionary): held.append(reply))
+
 	var sent := []
 	for i in 3:
-		if not channel.request(f, source):
+		if not channel.request(f, {"kind": "points", "points": candidate.points}):
 			return "Could not queue timeout control request"
-		sent.append(channel._pending.seq)
+		sent.append(channel._waiting_seq)
 		if i < 2:
 			channel._deadline = 1
 			channel.update()
-	if channel._late.get("seq") != sent[1] or channel._pending.get("seq") != sent[2]:
-		return "Unexpected timeout tracking slots"
-	channel.receive({"seq": sent[0], "reason": "first delayed rejection"}, g.supply)
-	if channel._pending.get("seq") != sent[2] or channel._late.get("seq") != sent[1]:
-		return "First delayed response disturbed current tracking"
-	if (not await _wait_reply(channel)
-			or not await _compare(f, 13, 13, "Route changed or the edit is unavailable.") or _route_state(g, f) != before):
-		return "Third request did not recover from simulated timeouts"
-	print("PROBE timeout control first reply displaced after two timeouts and third request; third request completed")
+	for frame in 360:
+		if held.size() == 3:
+			break
+		await wait_frames(1)
+	net.set_meta("bp_receive_route_points", original)
+	if (held.map(func(reply): return reply.seq) != sent or held[0].has("reason")
+			or not held[1].has("reason") or not held[2].has("reason") or _route_state(g, f) != before):
+		return "Expected ordered success, rejection, rejection with unchanged window"
+	print("PROBE timeout replies arrived in order ", sent, "; first committed before stale retries")
+	var other_id: int = g.net_game.id_of(other)
+	var other_instance := other.get_instance_id()
+	if not routes_api.in_battle("routes_drop", {"id": other_id}):
+		return "Could not request native removal"
+	for frame in 360:
+		if not is_instance_id_valid(other_instance):
+			break
+		await wait_frames(1)
+	if is_instance_id_valid(other_instance) or network.split_graph_stamp(net) == graph or network.split_stamp(f) != before.stamp:
+		return "Unrelated LOST did not isolate the delayed world event"
+
+	original.call(held[0])
+	if channel._waiting_seq != sent[2] or network.current(f).points != candidate.points:
+		return "First success did not apply independently of third wait"
+	var applied := _route_state(g, f)
+	var revision: int = network._revision
+	original.call(held[0])
+	original.call(held[1])
+	if (channel._waiting_seq != sent[2] or network._revision != revision
+			or _route_state(g, f) != applied or int(net.get_meta("bp_route_last_applied")) != sent[0]):
+		return "Duplicate success or stale refusal disturbed installed state or third wait"
+	original.call(held[2])
+	if (channel._waiting_seq != 0 or channel._deadline != 0
+			or not await _compare(f, 13, 14, "Route changed or the edit is unavailable.")):
+		return "Third refusal did not release its wait or preserve parity"
+	print("PROBE timeout success replayed after unrelated LOST; duplicate ignored; only current refusal released wait")
 	return ""
 
 func _shared_compare(fobs: Array[Fob], step: int, count: int) -> bool:
@@ -287,7 +334,7 @@ func _shared_case(network, channel, b: Fob, a: Fob, c: Fob) -> String:
 	var anchor_error := await _anchor_only_case(network, channel, b, c, a)
 	if not anchor_error.is_empty():
 		return anchor_error
-	var count := 18
+	var count := 19
 	var host: Dictionary = network.current(c)
 	var initial := join_preview_midway(network, b, c, host.roads, PackedVector2Array(), d, int(host.editable_count * 0.5))
 	if initial.is_empty() or not network.apply(b, initial.candidate) or not await _wait_reply(channel):
@@ -374,11 +421,11 @@ func _anchor_only_case(network, channel, b: Fob, host: Fob, upstream: Fob) -> St
 	var after: Dictionary = network.current(host)
 	if (not join_rejoin_routes(network, net, b, host, upstream, at)
 			or not network._solver.same_roads(route.roads, after.roads)
-			or not await _compare(host, 160, 17) or not await _compare(b, 161, 17)):
+			or not await _compare(host, 160, 18) or not await _compare(b, 161, 18)):
 		return "Anchor-only host change failed to replay"
 	if (not await _commit_upstream(network, channel, b, upstream)
 			or not network.current(host).shared_indices.is_empty()
-			or not await _compare(host, 162, 18) or not await _compare(b, 163, 18)):
+			or not await _compare(host, 162, 19) or not await _compare(b, 163, 19)):
 		return "Anchor-only host did not release its final user"
 	print("PROBE split anchor-only host, invalid final row atomic rejection and final user release passed")
 	return ""
