@@ -19,6 +19,23 @@ func _facility_fixture(request: Dictionary) -> void:
 	world.trench.works[fob.site_cell].done = true
 	NetWorks.root(world, world.trench.finish_works.bind(keys), [NetWorks.Ev.DONE, keys])
 
+func _facility_river(c) -> String:
+	if g.arena.water == null or not g.arena.water.has_water() or g.arena.water.rivers.is_empty():
+		return "River fixture needs an active WaterNet"
+	for f: Fob in g.supply.fobs:
+		if f.team == c.team and f.built:
+			c._test_ground = f.global_position
+			break
+	for tool in [CommandLayer.Tool.FACTORY, CommandLayer.Tool.BARRACKS, CommandLayer.Tool.DOCKS]:
+		if not c.tool_available(tool):
+			print("PROBE river locked tool=", tool)
+			continue
+		_cold_facility(c, tool)
+		var error := await _wait_facility(c, "river", -1, true)
+		if not error.is_empty():
+			return error
+	return ""
+
 func _facility_slices(c) -> String:
 	c._bf_placement._api.set_setting("diagnostics", true)
 	var request := {"at": Vector3(-190, 0, 280)}
@@ -65,6 +82,17 @@ func _facility_slices(c) -> String:
 		return error
 	if b._asked[previous] == 0:
 		return "Factory progress was lost on re-entry"
+	# Exercise every mapped facility the fixture can actually select.
+	for tool in CommandLayer.TOOL_FACILITY.size():
+		if tool in [CommandLayer.Tool.FACTORY, CommandLayer.Tool.BARRACKS, CommandLayer.Tool.RESEARCH] or CommandLayer.TOOL_FACILITY[tool] < 0:
+			continue
+		if not c.tool_available(tool):
+			print("PROBE P67 unavailable facility tool=", tool)
+			continue
+		_cold_facility(c, tool)
+		error = await _wait_facility(c, "mapped", -1, true)
+		if not error.is_empty():
+			return error
 	for tool in [CommandLayer.Tool.BARRACKS, CommandLayer.Tool.RESEARCH]:
 		_cold_facility(c, tool)
 		error = await _wait_facility(c, "cold", -1, true)
@@ -94,7 +122,27 @@ func _facility_slices(c) -> String:
 		return "Local fountain did not clear an old green"
 	key = b._key
 	error = await _wait_facility(c, "local_removed", key, false)
-	return error if not error.is_empty() or b._asked[cell] == 2 else "Removed fountain left an old rejection"
+	if not error.is_empty():
+		return error
+	if b._asked[cell] != 2:
+		return "Removed fountain left an old rejection"
+	var scheduler = b._scheduler
+	c.build_mode = false
+	var tool := CommandLayer.Tool.FACTORY
+	var warmed := 0
+	for frame in 600:
+		warmed = 0
+		for site in scheduler.sites._sites.values():
+			warmed += int(site.grids.has(tool))
+		if warmed >= 2:
+			break
+		await wait_frames(1)
+	if warmed < 2:
+		return "Factory terrain prewarm did not cover both friendly FOBs"
+	print("PROBE P67 factory prewarm sites=",warmed)
+	c.tool = tool
+	c.build_mode = true
+	return await _wait_facility(c, "prewarmed", -1, true)
 
 func _cold_facility(c, tool: int) -> void:
 	var s = c.build_mask._scheduler
@@ -166,8 +214,38 @@ func _facility_single_slice(b) -> String:
 	var pixels: PackedByteArray = b._px.duplicate()
 	var raster = b.command._bf_placement._large_range.new()
 	var grid = b.command._bf_placement._range_batch.new()
+	var cells := _facility_visible_cells(b)
+	var differing := 0
+	var tool: int = b._tool
+	var kind: int = CommandLayer.TOOL_FACILITY[tool]
+	var checks = b.command._bf_placement._checks
+	var factory := tool == CommandLayer.Tool.FACTORY
+	var scoped: bool = not factory and tool != CommandLayer.Tool.DOCKS and checks.begin_sample(g, tool)
+	if factory:
+		g.set_meta("bp_facility_turn", b._angles)
+	for k in cells:
+		var at: Vector2 = b._sampling._point(b, k)
+		var p := Vector3(at.x, 0, at.y)
+		var ok: bool
+		if factory:
+			ok = b._angles.query(p, b)
+		elif tool == CommandLayer.Tool.DOCKS:
+			ok = DocksVisual.placement_error(g, p, b._team).is_empty()
+		else:
+			ok = Facility.placement_error(g, p, b._team, kind).is_empty()
+		if answers[k] != (2 if ok else 1) or pixels[k] != (255 if ok else 0):
+			differing += 1
+	if factory or scoped:
+		g.remove_meta("bp_facility_turn")
+	var native_us := Time.get_ticks_usec() - started
+	# Reproduce the pre-change conservative review gate for this water fixture.
+	var before := Time.get_ticks_usec()
+	var mismatches := 0
+	var sites = b._scheduler.sites
+	var live: Dictionary = sites._sites
+	sites._sites = {}
 	for box: Rect2i in b._cells:
-		var cells := PackedInt32Array()
+		var pending := PackedInt32Array()
 		var lo := box.end
 		var hi := box.position
 		for y in range(box.position.y, box.end.y):
@@ -175,17 +253,19 @@ func _facility_single_slice(b) -> String:
 				var k: int = y * b._n + x
 				if b._cand[k] == 0:
 					continue
-				cells.append(k)
+				pending.append(k)
 				lo = lo.min(Vector2i(x,y))
 				hi = hi.max(Vector2i(x,y))
-		if cells.is_empty():
+		if pending.is_empty():
 			continue
 		raster.prepare_facility(b, grid, Rect2i(lo, hi - lo + Vector2i.ONE))
-		raster._facilities.step(b, cells, 0, 9223372036854775807, true)
-		for k in cells:
+		raster._facilities._water_review = true
+		raster._facilities.step(b, pending, 0, 9223372036854775807, true)
+		for k in pending:
 			if answers[k] != b._asked[k] or pixels[k] != b._px[k]:
-				b._asked = answers
-				b._px = pixels
-				return "Sliced and uninterrupted facility answers differ at " + str(k)
-	print("PROBE P67 reference tool=", b._tool, " unsliced_wall_us=", Time.get_ticks_usec()-started)
-	return ""
+				mismatches += 1
+	sites._sites = live
+	b._asked = answers
+	b._px = pixels
+	print("PROBE P67 reference tool=", tool, " cells=", cells.size(), " native_us=", native_us, " old_gate_us=", Time.get_ticks_usec()-before, " native_differences=", differing, " old_gate_differences=", mismatches)
+	return "" if mismatches == 0 and differing == 0 else "Facility result differs from reference for tool %d: native=%d old=%d" % [tool, differing, mismatches]

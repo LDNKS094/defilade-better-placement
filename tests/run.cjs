@@ -50,6 +50,8 @@ const modifiers = new Map([
   ['--static', null],
   ['--one', '--range-jobs'],
   ['--facility-slices', '--range-jobs'],
+  ['--facility-sites', '--range-jobs'],
+  ['--facility-river', '--range-jobs'],
   ['--keep', null],
   ['--no-fade', '--follow'],
   ['--factory-four-way', '--split-factory'],
@@ -138,6 +140,9 @@ function main(args) {
     .replace('const FACTORY_FREE := true', () => 'const FACTORY_FREE := ' + factoryFree)
     .replace('const FACTORY_PREVIEWS := true', () => 'const FACTORY_PREVIEWS := ' + previews)
     .replace('const OUTPOST_ROCKS := false', () => 'const OUTPOST_ROCKS := ' + outpostRocks)
+    .replace('# Include range_sites.gd', () => read(path.join(__dirname, 'range_sites.gd')))
+    .replace('const FACILITY_RIVER := false', () => 'const FACILITY_RIVER := ' + flags.has('--facility-river'))
+    .replace('const FACILITY_SITES := false', () => 'const FACILITY_SITES := ' + flags.has('--facility-sites'))
     .replace('# Include range_facilities.gd', () => read(path.join(__dirname, 'range_facilities.gd')))
     .replace('const FACILITY_SLICES := false', () => 'const FACILITY_SLICES := ' + flags.has('--facility-slices'))
     .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')))
@@ -197,7 +202,7 @@ function main(args) {
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
   const split = (rangeJobs && !flags.has('--one')) || splitRouteSave || probe === 'split_crossings.gd' || splitDynamics || splitInflight || probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
   let fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
-    .replaceAll('SOVIET CITY', (bridges || splitDynamics) ? 'DESERT RIVER' : outpostRocks || splitInflight || rangeJobs || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
+    .replaceAll('SOVIET CITY', (bridges || splitDynamics || flags.has('--facility-river')) ? 'DESERT RIVER' : outpostRocks || splitInflight || rangeJobs || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
     throw Error('Close Defilade before starting the isolated match');
   const dev = fs.realpathSync(path.join(game, 'dev'));
@@ -286,6 +291,16 @@ function main(args) {
       '\treturn _test_ground if _test_ground.is_finite() else super._ground_under_mouse()',
       ''
     ].join('\n'));
+  }
+  if (flags.has('--facility-sites')) {
+    const warm = local('mods/better_placement/preview/range/facility_warm.gd');
+    const apply = '\t\tfor row in height:';
+    const warmCode = read(warm);
+    if (warmCode.split(apply).length !== 2) throw Error('Missing facility reuse anchor');
+    write(warm, warmCode.replace(apply, [
+      '\t\tsource.set_meta("test_reads", source.get_meta("test_reads", 0) + 1)',
+      apply,
+    ].join('\n')));
   }
   if (rangeJobs) {
     const edge = local('mods/better_placement/preview/range/edge_view.gd');

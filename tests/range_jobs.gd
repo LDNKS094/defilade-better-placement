@@ -1,4 +1,7 @@
 
+const FACILITY_RIVER := false
+const FACILITY_SITES := false
+# Include range_sites.gd
 const FACILITY_SLICES := false
 # Include range_facilities.gd
 
@@ -10,6 +13,8 @@ var _recovered_samples := {}
 func split_setup(api) -> bool:
 	range_api = api
 	api.register_battle_action("range_shore", _battle_shore)
+	if FACILITY_SITES:
+		api.register_battle_action("range_site", _site_action)
 	if FACILITY_SLICES:
 		api.register_battle_action("range_facility_fixture", _facility_fixture)
 	return api.where() == "battle"
@@ -218,6 +223,10 @@ func probe():
 	if g.supply.fobs.size() < 2 or range_api.where() not in ["window", "both"]:
 		return "Expected playable command and two initial FOBs"
 	var c = g.command
+	if FACILITY_RIVER:
+		return await _facility_river(c)
+	if FACILITY_SITES:
+		return await _facility_sites(c)
 	if FACILITY_SLICES:
 		return await _facility_slices(c)
 	var at := Vector3(-453.9282, 0, 387.1094)
@@ -326,7 +335,7 @@ func _watch_rotation(b, result: Dictionary) -> void:
 
 func _facility_warm_progress(c, pit) -> void:
 	var s = c.build_mask._scheduler
-	for tool: int in s._cache.BASE:
+	for tool: int in s._cache.base_tools:
 		var slot := Vector2i(tool, c.team)
 		var answers := PackedByteArray()
 		if s.started and s.tool == tool:
