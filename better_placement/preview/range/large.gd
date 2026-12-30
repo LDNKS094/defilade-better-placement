@@ -247,6 +247,7 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, 
 func _mark_fort_water(mask: BuildMask, foot: Rect2) -> void:
 	if _fort_water == null:
 		_fort_water = mask.command._bf_placement._range_terrain.new(mask, false, foot)
+		_fort_water.prioritize_fort_hits()
 		_fort_water_regions = _fort_water.capture_basin_water()
 	for region in _fort_water_regions:
 		var q := _clip(region.grow(0.01))

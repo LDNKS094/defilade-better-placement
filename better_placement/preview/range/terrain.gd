@@ -25,7 +25,8 @@ var _pool_reach: float
 var _rock_sample_reach: float
 var _stream_reach: float
 var _ponds := {}
-var _causeways: Array[Rect2] = []
+var _causeways := {}
+var _fort_rock_offsets := PackedVector2Array()
 var _stream_bins := {}
 var _stream_centres := {}
 var _stream_points := PackedVector2Array()
@@ -266,8 +267,10 @@ func _capture_pools(regions_only: bool) -> Array[Rect2]:
 		if pool is OasisLake and absf(pool.ground) < 1.5:
 			for stone: Rect2 in (pool as OasisLake).stone:
 				var causeway := stone.grow(1.5)
-				_causeways.append(causeway)
-				regions.append(_review_centres(causeway, samples))
+				var centres := _review_centres(causeway, samples)
+				if not regions_only:
+					_index_water(_causeways, centres.grow(WATER_EPS), causeway.grow(WATER_EPS))
+				regions.append(centres)
 	return regions
 
 func _capture_stream(bounds: Rect2, candidates_only := false) -> Array[Rect2]:
@@ -341,7 +344,7 @@ func _capture_stream(bounds: Rect2, candidates_only := false) -> Array[Rect2]:
 func _review_centres(water: Rect2, footprint: Rect2) -> Rect2:
 	return Rect2(water.position - footprint.end, water.size + footprint.size)
 
-func _index_water(index: Dictionary, region: Rect2, value: Array) -> void:
+func _index_water(index: Dictionary, region: Rect2, value: Variant) -> void:
 	var lo := Vector2i(((region.position - Vector2.ONE * WATER_EPS) / WATER_BUCKET).floor())
 	var hi := Vector2i(((region.end + Vector2.ONE * WATER_EPS) / WATER_BUCKET).floor())
 	for y in range(lo.y, hi.y + 1):
@@ -445,6 +448,22 @@ func _pool_shore(p: Vector2, pool: Array) -> float:
 func basin_water(at: Vector2) -> int:
 	return _sample_banks(at, _base.position, _water_offsets, _canals)
 
+# Only the main-thread fort sampler may reorder samples. The two tests
+# favour different offsets and never reuse a verdict at a new position.
+func prioritize_fort_hits() -> void:
+	_fort_rock_offsets = _water_offsets.duplicate()
+
+func _prefer(offsets: PackedVector2Array, hit: Vector2) -> void:
+	if hit != offsets[0]:
+		var i := offsets.find(hit)
+		offsets[i] = offsets[0]
+		offsets[0] = hit
+
+func _wet_hit(offsets: PackedVector2Array, hit: Vector2) -> int:
+	if not _fort_rock_offsets.is_empty():
+		_prefer(offsets, hit)
+	return 1
+
 func _sample_banks(at: Vector2, origin: Vector2, offsets: PackedVector2Array, canals: Array[Rect2]) -> int:
 	var result := _rect_water(at, canals)
 	if result == 1:
@@ -452,8 +471,9 @@ func _sample_banks(at: Vector2, origin: Vector2, offsets: PackedVector2Array, ca
 	var key := Vector2i((at / WATER_BUCKET).floor())
 	var ponds: Array = _ponds.get(key, [])
 	var brooks: Array = _brook_segments.get(key, [])
+	var causeways: Array = _causeways.get(key, [])
 	var stream_near := _stream_centres.has(key)
-	if not stream_near and ponds.is_empty() and brooks.is_empty() and _causeways.is_empty():
+	if not stream_near and ponds.is_empty() and brooks.is_empty() and causeways.is_empty():
 		return result
 	var start := at + origin
 	for offset in offsets:
@@ -461,7 +481,7 @@ func _sample_banks(at: Vector2, origin: Vector2, offsets: PackedVector2Array, ca
 		if stream_near:
 			var stream := _main_stream(p)
 			if stream == 1:
-				return stream
+				return _wet_hit(offsets, offset)
 			if stream == FULL_REVIEW:
 				result = FULL_REVIEW
 		for brook: Array in brooks:
@@ -470,7 +490,7 @@ func _sample_banks(at: Vector2, origin: Vector2, offsets: PackedVector2Array, ca
 				continue
 			var shore := Geometry2D.get_closest_point_to_segment(p, brook[0], brook[1]).distance_to(p) - float(brook[2])
 			if shore < -WATER_EPS and bounds.grow(-WATER_EPS).has_point(p):
-				return 1
+				return _wet_hit(offsets, offset)
 			if shore <= WATER_EPS:
 				result = FULL_REVIEW
 		for pool: Array in ponds:
@@ -479,11 +499,11 @@ func _sample_banks(at: Vector2, origin: Vector2, offsets: PackedVector2Array, ca
 				continue
 			var shore := _pool_shore(p, pool) - _pool_reach
 			if maxf(radial, shore) < -WATER_EPS:
-				return 1
+				return _wet_hit(offsets, offset)
 			if shore <= WATER_EPS:
 				result = FULL_REVIEW
-		for causeway in _causeways:
-			if causeway.grow(WATER_EPS).has_point(p):
+		for causeway: Rect2 in causeways:
+			if causeway.has_point(p):
 				result = FULL_REVIEW
 	return result
 
@@ -600,8 +620,11 @@ func _rock(r: Rect2, foreground := false) -> bool:
 		return true
 	if _rock_sample_reach > 0.0 and r.size == _base.size and _pit_offsets.is_empty():
 		# The fixed footprint uses the same 3 m subdivision and 0.5 m clearance.
-		for offset in _water_offsets:
+		var samples := _water_offsets if _fort_rock_offsets.is_empty() else _fort_rock_offsets
+		for offset in samples:
 			if rocks.near(r.position + offset, _rock_sample_reach):
+				if not _fort_rock_offsets.is_empty():
+					_prefer(samples, offset)
 				return true
 		return false
 	var cells := Vector2i((r.size / 3.0).ceil())

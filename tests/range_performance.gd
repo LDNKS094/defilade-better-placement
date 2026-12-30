@@ -19,8 +19,13 @@ const PERF_BUFFER_M := 8.0
 class RangeClock extends RefCounted:
 	var stage := "outside"
 	var phases := {}
+	var wait_frames := {}
+	var pre_draw_us := -1
 	var workers := {}
 	var edge_jobs := []
+
+	func mark_pre_draw() -> void:
+		pre_draw_us = Time.get_ticks_usec()
 
 	func dispatched(worker, tool: int, team: int, tiles: int) -> void:
 		workers[str(worker.get_instance_id())] = {"tool": tool, "team": team, "tiles": tiles,
@@ -203,6 +208,8 @@ func _perf_wait(c: CommandLayer, point: Vector3, stage: String, limit: int) -> D
 	var seen := {}
 	var previous := begin
 	var intervals := []
+	var samples := []
+	var resumed := begin
 	while Time.get_ticks_usec() - begin < 2400000:
 		await RenderingServer.frame_post_draw
 		last_draw = Engine.get_process_frames()
@@ -210,6 +217,9 @@ func _perf_wait(c: CommandLayer, point: Vector3, stage: String, limit: int) -> D
 		var now := Time.get_ticks_usec()
 		var elapsed := now - begin
 		intervals.append(now - previous)
+		# The first interval starts at wait entry, subsequent ones at process_frame.
+		var pre := perf_clock.pre_draw_us
+		samples.append([last_draw, resumed, pre if pre >= resumed else -1, now])
 		previous = now
 		if seen.covered and first < 0:
 			first = elapsed
@@ -217,6 +227,8 @@ func _perf_wait(c: CommandLayer, point: Vector3, stage: String, limit: int) -> D
 			settled = elapsed
 			break
 		await get_tree().process_frame
+		resumed = Time.get_ticks_usec()
+	perf_clock.wait_frames[stage] = samples
 	var data := _perf_result(stage, first_frame, last_draw)
 	data.merge({"first_us": first, "complete_us": settled, "state": seen,
 		"wall_p95_us": _perf_pct(intervals, 0.95), "wall_peak_us": _perf_pct(intervals, 1.0)}, true)
@@ -607,6 +619,7 @@ func probe():
 			return "Missing native facility tool " + str(Tool.find_key(tool))
 	var c: CommandLayer = g.command
 	Engine.set_meta("bp_range_perf_clock", perf_clock)
+	RenderingServer.frame_pre_draw.connect(perf_clock.mark_pre_draw)
 	if _perf_tool(c, Tool.BUNKER_FORT, PERF_SHORE):
 		var cold := await _perf_wait(c, PERF_SHORE, "fort_shore_cold", PERF_COLD_US)
 		_perf_record(cold)
@@ -712,12 +725,13 @@ func probe():
 	if perf_fort_coverage[0] > 0 and perf_fort_coverage.has(0):
 		_perf_fail("Fort shore windows lacked wet/dry or rock/non-rock coverage", {"counts": perf_fort_coverage})
 	c.build_mode = false
+	RenderingServer.frame_pre_draw.disconnect(perf_clock.mark_pre_draw)
 	Engine.remove_meta("bp_range_perf_clock")
 	if not perf_clock.balanced():
 		_perf_fail("Unbalanced range timing scopes", {})
 	var file := FileAccess.open("user://range-performance.json", FileAccess.WRITE)
 	file.store_string(JSON.stringify({"phases": perf_rows, "skips": perf_skips, "failures": perf_failures,
-		"stage_costs": perf_clock.phases, "worker_returns": perf_clock.workers, "edge_jobs": perf_clock.edge_jobs,
+		"wait_frames": perf_clock.wait_frames, "stage_costs": perf_clock.phases, "worker_returns": perf_clock.workers, "edge_jobs": perf_clock.edge_jobs,
 		"frame_costs": perf_clock.frames, "fort_buckets": perf_clock.buckets, "unclosed_scopes": perf_clock.depth,
 		"playability": perf_ready, "publications": perf_clock.publications, "pit_windows": perf_clock.windows}))
 	file.close()

@@ -85,9 +85,57 @@ func check_tile_import(bp) -> String:
 	return ""
 
 
+# Isolate the causeway review band from other water sources. A centre in the
+# next bucket can still touch the stone through the outermost footprint sample.
+func check_causeway_buckets(bp) -> String:
+	var foot := Rect2(-6, -6, 12, 12)
+	var terrain = bp._range_terrain.new(null, false, foot)
+	terrain.prioritize_fort_hits()
+	var original: Vector2 = terrain._water_offsets[0]
+	var wet: Vector2 = terrain._water_offsets[1]
+	var rock: Vector2 = terrain._fort_rock_offsets[2]
+	terrain._wet_hit(terrain._water_offsets, wet)
+	var samples: PackedVector2Array = terrain._fort_rock_offsets
+	terrain._prefer(samples, rock)
+	if terrain._water_offsets[0] != wet or terrain._water_offsets[1] != original \
+			or terrain._fort_rock_offsets[0] != rock or terrain._fort_rock_offsets[2] != original:
+		return "Fort sample hints did not persist independently"
+	var eps: float = terrain.WATER_EPS
+	var stones: Array[Rect2] = []
+	for side: int in [-1, 1]:
+		var corner: Vector2 = Vector2.ONE * (side * terrain.WATER_BUCKET + 4.5)
+		var stone := Rect2(corner, Vector2(3, 3))
+		stones.append(stone)
+		var centres: Rect2 = terrain._review_centres(stone, terrain._water_samples)
+		terrain._index_water(terrain._causeways, centres.grow(eps), stone.grow(eps))
+	var hits := 0
+	var checks := 0
+	for stone in stones:
+		for corner: Vector2 in [stone.position, stone.end]:
+			for offset: Vector2 in terrain._water_offsets:
+				for delta: float in [-2.0, -0.5, 0.0, 0.5, 2.0]:
+					var at: Vector2 = corner - foot.position - offset + Vector2.ONE * (delta * eps)
+					var expected := 2
+					for sample: Vector2 in terrain._water_offsets:
+						var point := (at + foot.position) + sample
+						for other in stones:
+							if other.grow(eps).has_point(point):
+								expected = terrain.FULL_REVIEW
+					if terrain.basin_water(at) != expected:
+						return "Causeway bucket mismatch at " + str(at)
+					checks += 1
+					if expected == terrain.FULL_REVIEW:
+						hits += 1
+	if hits == 0 or hits == checks:
+		return "Missing causeway boundary coverage"
+	return ""
+
 func probe():
 	var c = g.command
 	var bp = c._bf_placement
+	var bucket_error := check_causeway_buckets(bp)
+	if not bucket_error.is_empty():
+		return bucket_error
 	var import_error := check_tile_import(bp)
 	if not import_error.is_empty():
 		return import_error
