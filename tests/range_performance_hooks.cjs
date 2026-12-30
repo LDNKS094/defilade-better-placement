@@ -12,6 +12,82 @@ module.exports = function instrumentRangePerformance(mod, {profile = false} = {}
     if (source.split(anchor).length !== 2) throw Error('Missing or ambiguous range performance hook: ' + anchor);
     return source.replace(anchor, () => next);
   }
+  if (profile) {
+    edit('main.gd', source => {
+      const entry = 'func _measure(category: StringName):';
+      return replace(source, entry, entry + `
+	if _diagnostics == null and OS.get_thread_caller_id() == OS.get_main_thread_id() and Engine.has_meta("bp_range_perf_clock"):
+		var clock = Engine.get_meta("bp_range_perf_clock")
+		if clock.depth > 0:
+			return clock.measure("range." + str(category))`);
+    });
+    // Only the worker writes these timestamps. Read after a successful locked
+    // take or after join. Never access the main-thread clock on the worker.
+    edit('preview/range/worker.gd', source => {
+      const run = 'func run(tiles: Dictionary) -> void:';
+      source = replace(source, run, `var perf_started_us := 0
+var perf_ready_us := 0
+
+${run}
+	perf_started_us = Time.get_ticks_usec()`);
+      const ready = '\t\t\t_ready[id] = data';
+      return replace(source, ready, ready + `
+			if perf_ready_us == 0:
+				perf_ready_us = Time.get_ticks_usec()`);
+    });
+    edit('preview/range/edge_warm.gd', source => {
+      const call = '\t\t_task = WorkerThreadPool.add_task(_sample.bind(_source, n, atlas.SIDE), false, "Placement edges")';
+      source = replace(source, call, `		_perf_edge = {}
+		if Engine.has_meta("bp_range_perf_clock"):
+			var clock = Engine.get_meta("bp_range_perf_clock")
+			_perf_edge = {"tool": atlas._tool, "team": atlas._team, "tiles": _tiles.size(),
+				"dispatch_us": Time.get_ticks_usec(), "dispatch_stage": clock.stage}
+			clock.edge_jobs.append(_perf_edge)
+${call.replace('_sample.bind', '_perf_sample.bind')}
+		if _task < 0:
+			_perf_edge.failed = true`);
+      const join = '\t\tWorkerThreadPool.wait_for_task_completion(_task)';
+      if (source.split(join).length !== 3) throw Error('Expected two edge joins');
+      return source.replaceAll(join, join + `
+		if not _perf_edge.is_empty() and Engine.has_meta("bp_range_perf_clock"):
+			_perf_edge.start_us = _perf_start
+			_perf_edge.end_us = _perf_end
+			_perf_edge.join_us = Time.get_ticks_usec()
+			_perf_edge.join_stage = Engine.get_meta("bp_range_perf_clock").stage`) + `
+
+var _perf_edge := {}
+var _perf_start := 0
+var _perf_end := 0
+
+func _perf_sample(worker, n: int, stride: int) -> void:
+	_perf_start = Time.get_ticks_usec()
+	_sample(worker, n, stride)
+	_perf_end = Time.get_ticks_usec()
+`;
+    });
+    edit('preview/range/atlas.gd', source => {
+      const dispatch = '\t_task = WorkerThreadPool.add_task(_worker.run.bind(tiles), false, "Better Placement range")';
+      source = replace(source, dispatch, `	if Engine.has_meta("bp_range_perf_clock"):
+		Engine.get_meta("bp_range_perf_clock").dispatched(_worker, _tool, _team, queued.size())
+${dispatch}
+	if _task < 0:
+		_perf_return("failed")`);
+      const take = '\t\tdata = _worker.take(id)';
+      source = replace(source, take, take + `
+		if not data.is_empty():
+			_perf_return("take")`);
+      const close = '\t\tWorkerThreadPool.wait_for_task_completion(_task)';
+      source = replace(source, close, close + '\n\t\t_perf_return("close")');
+      const drain = '\tvar results: Dictionary = _worker.drain()';
+      return replace(source, drain, drain + `
+	_perf_return("drain" if not results.is_empty() else "empty")`) + `
+
+func _perf_return(path: String) -> void:
+	if Engine.has_meta("bp_range_perf_clock"):
+		Engine.get_meta("bp_range_perf_clock").returned(_worker, path, _retiring)
+`;
+    });
+  }
   edit('preview/range/mask.gd', source => {
     for (const [signature, name] of [
       ['tick(delta: float) -> void:', 'tick'],

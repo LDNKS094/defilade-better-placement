@@ -17,6 +17,42 @@ const PERF_FOLLOW_US := 50000
 const PERF_BUFFER_M := 8.0
 
 class RangeClock extends RefCounted:
+	var stage := "outside"
+	var phases := {}
+	var workers := {}
+	var edge_jobs := []
+
+	func dispatched(worker, tool: int, team: int, tiles: int) -> void:
+		workers[str(worker.get_instance_id())] = {"tool": tool, "team": team, "tiles": tiles,
+			"dispatch_stage": stage, "dispatch_us": Time.get_ticks_usec(), "path": "unobserved"}
+
+	func returned(worker, path: String, retiring: bool) -> void:
+		var entry: Dictionary = workers.get(str(worker.get_instance_id()), {})
+		if entry.is_empty():
+			return
+		if path in ["drain", "empty", "close"]:
+			entry.join_us = Time.get_ticks_usec()
+			entry.join_stage = stage
+			entry.join_path = path
+		if entry.path != "unobserved":
+			return
+		entry.return_us = Time.get_ticks_usec()
+		entry.return_stage = stage
+		entry.path = path
+		entry.retiring = retiring
+		entry.start_us = worker.perf_started_us
+		entry.ready_us = worker.perf_ready_us
+
+	func balanced() -> bool:
+		var totals := {}
+		for costs: Dictionary in phases.values():
+			for frame in costs:
+				totals[frame] = totals.get(frame, 0) + costs[frame].get("total", 0)
+		for frame in frames:
+			if frames[frame].get("total", 0) != totals.get(frame, 0):
+				return false
+		return depth == 0
+
 	var frames := {}
 	var buckets := {}
 	var depth := 0
@@ -27,6 +63,7 @@ class RangeClock extends RefCounted:
 	class Slice extends RefCounted:
 		var clock
 		var kind: String
+		var phase: String
 		var root: bool
 		var started: int
 		var frame: int
@@ -35,6 +72,7 @@ class RangeClock extends RefCounted:
 
 		func _init(owner, label: String, mask: BuildMask) -> void:
 			clock = owner
+			phase = owner.stage
 			kind = label
 			published_mask = mask
 			first_publication = owner.publications.size()
@@ -45,16 +83,20 @@ class RangeClock extends RefCounted:
 
 		func _notification(what: int) -> void:
 			if what == NOTIFICATION_PREDELETE:
-				clock.finish(frame, kind, Time.get_ticks_usec() - started, root)
+				clock.finish(frame, kind, Time.get_ticks_usec() - started, root, phase)
 				if published_mask != null:
 					clock.confirm(published_mask, first_publication)
 
 	func measure(kind: String, mask: BuildMask = null) -> Slice:
 		return Slice.new(self, kind, mask)
 
-	func finish(frame: int, kind: String, us: int, root: bool) -> void:
+	func finish(frame: int, kind: String, us: int, root: bool, phase: String) -> void:
 		depth -= 1
-		var row: Dictionary = frames.get_or_add(frame, {})
+		_accumulate(frames, frame, kind, us, root)
+		_accumulate(phases.get_or_add(phase, {}), frame, kind, us, root)
+
+	func _accumulate(target: Dictionary, frame: int, kind: String, us: int, root: bool) -> void:
+		var row: Dictionary = target.get_or_add(frame, {})
 		row[kind] = row.get(kind, 0) + us
 		row[kind + ".calls"] = row.get(kind + ".calls", 0) + 1
 		if root:
@@ -151,6 +193,7 @@ func _perf_observe(c: CommandLayer, target: Vector3) -> Dictionary:
 		"atlas": atlas != null, "detail_wait": b._detail != null and b._detail.waiting if "_detail" in b else false}
 
 func _perf_wait(c: CommandLayer, point: Vector3, stage: String, limit: int) -> Dictionary:
+	perf_clock.stage = stage
 	var begin := Time.get_ticks_usec()
 	var first := -1
 	var settled := -1
@@ -184,6 +227,7 @@ func _perf_wait(c: CommandLayer, point: Vector3, stage: String, limit: int) -> D
 	return data
 
 func _perf_result(stage: String, first_frame: int, last: int, continuous := false) -> Dictionary:
+	perf_clock.stage = "outside"
 	var costs := []
 	var fort := {}
 	for frame in range(first_frame, last + 1):
@@ -356,6 +400,7 @@ func _perf_record(data: Dictionary) -> void:
 	print("PROBE range-performance phase ", JSON.stringify(summary))
 
 func _perf_move(c: CommandLayer, targets: Array[Vector3], stage: String) -> Dictionary:
+	perf_clock.stage = stage
 	var first_frame := Engine.get_process_frames()
 	var late := []
 	var walls := []
@@ -399,6 +444,8 @@ func _perf_move(c: CommandLayer, targets: Array[Vector3], stage: String) -> Dict
 			gap = gap + dt if not seen.visible or seen.overflow else 0
 			late.append(gap)
 		samples.append([Engine.get_process_frames(), str(point), seen])
+		if samples.size() == targets.size():
+			perf_clock.stage = "outside"
 		await get_tree().process_frame
 	var data := _perf_result(stage, first_frame, last_draw, not stage.contains("cold"))
 	data.merge({"follow_p95_us": _perf_pct(late, 0.95), "follow_max_us": _perf_pct(late, 1.0),
@@ -653,8 +700,11 @@ func probe():
 		_perf_fail("Fort shore windows lacked wet/dry or rock/non-rock coverage", {"counts": perf_fort_coverage})
 	c.build_mode = false
 	Engine.remove_meta("bp_range_perf_clock")
+	if not perf_clock.balanced():
+		_perf_fail("Unbalanced range timing scopes", {})
 	var file := FileAccess.open("user://range-performance.json", FileAccess.WRITE)
 	file.store_string(JSON.stringify({"phases": perf_rows, "skips": perf_skips, "failures": perf_failures,
+		"stage_costs": perf_clock.phases, "worker_returns": perf_clock.workers, "edge_jobs": perf_clock.edge_jobs,
 		"frame_costs": perf_clock.frames, "fort_buckets": perf_clock.buckets, "unclosed_scopes": perf_clock.depth,
 		"playability": perf_ready, "publications": perf_clock.publications, "pit_windows": perf_clock.windows}))
 	file.close()
