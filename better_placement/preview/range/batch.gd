@@ -29,7 +29,7 @@ var _hall_area := Rect2()
 var _axis := PackedInt32Array()
 var outpost_ring_water := PackedByteArray()
 var _outpost_water_regions: Array[Rect2] = []
-var _outpost_water_ready := false
+var _outpost_water
 
 func rock_index(mask: BuildMask):
 	if not Terraces.on or Terraces.cur == null:
@@ -136,21 +136,24 @@ func outpost_clearance(game: Node, origin: Vector2, step: float, size: Vector2i,
 			for x in size.x:
 				if maxf(absf(origin.x + x * step), absf(z)) >= limit:
 					_flags[y * _width + x] |= BLOCK
+	var halls := _hall_window(REACH)
+	if halls.has_area():
+		_mark(halls, RUN)
+	for stone: Rect2 in cache.lying_stones:
+		_mark(stone.grow(REACH), RUN)
 	var clearance := _flags
-	_capture_outpost_ring_water(game, REACH + TrenchNet.DRY, clearance.size())
+	_capture_outpost_ring_water(game, clearance.size())
 	_flags = PackedByteArray()
 	return clearance
 
-# Enclose the whole native trench ring, including the radius of each check.
-# A water candidate must use the live ring, even if the centre itself is dry.
-func _capture_outpost_ring_water(game: Node, reach: float, count: int) -> void:
-	if not _outpost_water_ready:
-		var foot := Rect2(-reach, -reach, reach * 2.0, reach * 2.0)
-		var terrain = game.command._bf_placement._range_terrain.new(null, false, foot)
-		_outpost_water_regions = terrain.capture_basin_water()
-		_outpost_water_ready = true
+# Use native ring points for exact queries. Rectangles only nominate centres.
+func _capture_outpost_ring_water(game: Node, count: int) -> void:
+	if _outpost_water == null:
+		_outpost_water = game.command._bf_placement._range_terrain.new(null, false)
+		_outpost_water_regions = _outpost_water.capture_ring_water(0.6 + TrenchNet.DRY)
 	outpost_ring_water = PackedByteArray()
-	for region in _outpost_water_regions:
+	for water: Rect2 in _outpost_water_regions:
+		var region := water.grow(OutpostPlan.PIT_MAX)
 		var q := _clip(region.grow(EPS))
 		if not q.has_area():
 			continue

@@ -636,7 +636,7 @@ func key(tool: int) -> int:
 	elif tool in QUICK:
 		context.append(_nest_key if tool == Tool.HMG else _brush)
 	_pending = [hash(context), _facilities, links if outpost else {}, _posts]
-	var lying := lying_stones if tool in [Tool.TANKPIT, Tool.TRENCH, Tool.WIRE, Tool.TANKTRAP, Tool.HMG] else {}
+	var lying := lying_stones if tool in [Tool.OUTPOST, Tool.TANKPIT, Tool.TRENCH, Tool.WIRE, Tool.TANKTRAP, Tool.HMG] else {}
 	var pits := pit_regions if tool == Tool.TANKPIT else {}
 	var works := _dig_works if tool == Tool.TANKPIT else (_works if tool in QUICK else {})
 	var lines := _lines if tool in QUICK else {}
