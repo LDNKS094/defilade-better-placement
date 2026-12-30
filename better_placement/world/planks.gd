@@ -15,7 +15,7 @@ func _bf_blast_crossing_boards(at: Vector3, radius: float, power: float, ramming
 
 
 func _bf_reconcile_boards(s: Stroke, old: PackedVector2Array, fresh: PackedVector2Array,
-		link: OutpostLink) -> void:
+		link: OutpostLink, sections: Dictionary) -> bool:
 	var outpost := link
 	if link == null:
 		link = OutpostLink.new()
@@ -28,6 +28,7 @@ func _bf_reconcile_boards(s: Stroke, old: PackedVector2Array, fresh: PackedVecto
 	var half_width := TrenchBrush.width_of(s.kind) * 0.5 + 0.2
 	var damage: PackedVector2Array = s.get_meta(_BF_BOARD_DAMAGE, PackedVector2Array()).duplicate()
 	var remaining_damage := PackedVector2Array()
+	var remove: Array[int] = []
 	var pending: Array[Vector2i] = []
 	var laid := {}
 	for k in s.spans.size():
@@ -39,7 +40,7 @@ func _bf_reconcile_boards(s: Stroke, old: PackedVector2Array, fresh: PackedVecto
 		for interval in fresh:
 			fresh_pieces.append(_bf_board_overlap(span, interval))
 
-		for interval in old:
+		for interval in sections.get(k, old):
 			var piece := _bf_board_overlap(span, interval)
 			if piece.y - piece.x < _BF_BOARD_MIN_LENGTH:
 				continue
@@ -47,12 +48,14 @@ func _bf_reconcile_boards(s: Stroke, old: PackedVector2Array, fresh: PackedVecto
 			if planks == null or _bf_board_has_piece(fresh_pieces, piece):
 				continue
 			var index := _bf_board_zone_index(planks, link, piece, half_width)
+			if index == -2 or remove.has(index):
+				return false
 			if index < 0:
 				continue
 			var zone = planks.zones[index]
 			if zone.broken:
 				damage.append(piece)
-			_bf_remove_board_zone(planks, index)
+			remove.append(index)
 
 		for pi in fresh_pieces.size():
 			var piece := fresh_pieces[pi]
@@ -69,6 +72,10 @@ func _bf_reconcile_boards(s: Stroke, old: PackedVector2Array, fresh: PackedVecto
 			if not damaged and not _bf_board_has_piece(old_pieces, piece):
 				pending.append(key)
 
+	remove.sort()
+	remove.reverse()
+	for index in remove:
+		_bf_remove_board_zone(planks, index)
 	if had_zones and planks.zones.is_empty():
 		planks.clear()
 	for key in pending:
@@ -82,6 +89,7 @@ func _bf_reconcile_boards(s: Stroke, old: PackedVector2Array, fresh: PackedVecto
 	if outpost != null:
 		outpost.planks.assign(Array(fresh))
 		outpost._laid = laid
+	return true
 
 
 func _bf_lay_crossing(link: OutpostLink, span: Vector2, interval: Vector2) -> void:
@@ -115,7 +123,7 @@ func _bf_board_zone_index(planks: RoadPlanks, link: OutpostLink, piece: Vector2,
 				and a.distance_to(zone.a) <= _BF_BOARD_MATCH_EPSILON
 				and b.distance_to(zone.b) <= _BF_BOARD_MATCH_EPSILON):
 			if index >= 0:
-				return -1
+				return -2  # Ambiguous ownership. Retry after the overlap clears.
 			index = i
 	return index
 

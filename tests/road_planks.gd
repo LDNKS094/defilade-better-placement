@@ -209,9 +209,19 @@ func road_plank_case(network, net: SupplyNet, f: Fob, tr: TrenchNet, dig_first: 
 		return "%s: crossing lacked a dug trench and unique plank coverage" % label
 
 	var zone_count := zones.size()
+	var boards := RoadPlanks.of(g, false)
+	if dig_first:
+		boards.zones.append(zones[-1])
 	var cleared := PackedVector2Array()
 	if not road_plank_apply(network, net, f, cleared):
 		return "%s: could not withdraw the route" % label
+	if dig_first:
+		if road_plank_zones(stroke.line).size() != zone_count + 1 or boards.zones[-1] != zones[-1]:
+			return "%s: ambiguous withdrawal mutated boards" % label
+		boards.zones.pop_back()
+		if not tr.call(&"_bf_boards_pending"):
+			return "%s: ambiguous crossing was not scheduled for retry" % label
+		net.call(&"_bf_sync_road_changes", null)
 	await wait_frames(2)
 	link = net.links[f.get_instance_id()]
 	if (road_plank_hit(link.roads, stroke.line, hit).is_finite()

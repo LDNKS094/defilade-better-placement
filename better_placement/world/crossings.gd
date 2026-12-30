@@ -1,6 +1,10 @@
 extends TrenchNet
 
 const ROAD_SPANS := &"bp_road_spans"
+# An ambiguous match leaves the installed spans intact until the next road sync.
+# Track sections dug in the meantime with their own installed spans.
+var _bf_board_retries := {}
+
 const TRENCH_KIND := &"bp_trench_kind"
 const OUTPOST_STROKE := &"bp_crossing_outpost"
 
@@ -19,11 +23,20 @@ func plan_stroke(line: PackedVector2Array, kind: int, front: Vector2, team := 0,
 	return id
 
 
+func _bf_boards_pending() -> bool:
+	return not _bf_board_retries.is_empty()
+
+
 func _bf_sync_crossings(changes: Array) -> void:
+	for id in _bf_board_retries.keys():
+		if not strokes.has(id):
+			_bf_board_retries.erase(id)
+		else:
+			_bf_refresh_stroke(strokes[id])
 	if changes.is_empty():
 		return
 	for s: Stroke in strokes.values():
-		if not s.has_meta(ROAD_SPANS):
+		if not s.has_meta(ROAD_SPANS) or _bf_board_retries.has(s.id):
 			continue
 		var bounds: Rect2 = call(&"_bf_stroke_bounds", s)
 		for changed: Rect2 in changes:
@@ -35,13 +48,20 @@ func _bf_sync_crossings(changes: Array) -> void:
 func _bf_refresh_stroke(s: Stroke) -> void:
 	var old_spans: PackedVector2Array = s.get_meta(ROAD_SPANS, PackedVector2Array())
 	var new_spans: PackedVector2Array = call(&"_bf_road_spans", s)
-	s.set_meta(ROAD_SPANS, new_spans)
-	if old_spans == new_spans:
+	var sections: Dictionary = _bf_board_retries.get(s.id, {})
+	if old_spans == new_spans and sections.is_empty():
+		_bf_board_retries.erase(s.id)
+		if not s.has_meta(ROAD_SPANS):
+			s.set_meta(ROAD_SPANS, new_spans)
 		return
 	var link: OutpostLink
 	if s.has_meta(OUTPOST_STROKE):
 		link = _bf_crossing_outpost_link(s)
-	call(&"_bf_reconcile_boards", s, old_spans, new_spans, link)
+	if call(&"_bf_reconcile_boards", s, old_spans, new_spans, link, sections):
+		s.set_meta(ROAD_SPANS, new_spans)
+		_bf_board_retries.erase(s.id)
+	else:
+		_bf_board_retries[s.id] = sections
 
 
 func _bf_crossing_outpost_link(s: Stroke) -> OutpostLink:
@@ -60,6 +80,9 @@ func _dig_section(s: Stroke, k: int) -> Rect2:
 	if not first_dig or not s.has_meta(ROAD_SPANS) or s.has_meta(OUTPOST_STROKE):
 		return rect
 	var road_spans: PackedVector2Array = s.get_meta(ROAD_SPANS)
+	if _bf_board_retries.has(s.id):
+		road_spans = call(&"_bf_road_spans", s)
+		_bf_board_retries[s.id][k] = road_spans
 	if road_spans.is_empty():
 		return rect
 

@@ -64,7 +64,7 @@ func _bf_sync_road_changes(changing_hands: Fob) -> void:
 		changes = dirty.keys()
 	_bf_road_change_context = context
 	_bf_road_change_keys = current
-	if not changes.is_empty():
+	if not changes.is_empty() or trench.call(&"_bf_boards_pending"):
 		var previous = _bf_road_change_active
 		_bf_road_change_active = dynamic
 		trench.call("_bf_sync_crossings", changes)
