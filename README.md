@@ -22,7 +22,7 @@ Adds building rotation, translucent model previews and a placement range indicat
 
 ## Installation
 
-1. Install DefiladeSE.
+1. Install DefiladeSE and leave the process setting on **Auto**. Better Placement supports single-process play and SoloSplit in single-player games.
 2. Extract the ZIP into the game folder containing `Defilade.exe`, usually `SteamLibrary\steamapps\common\Defilade\`.
 
 ## Controls

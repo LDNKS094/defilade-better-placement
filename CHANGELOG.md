@@ -2,21 +2,17 @@
 
 ## Unreleased
 
-- Reduced frame stalls when previewing concrete bunkers near cliffs.
-- Improved how tank trench placement ranges follow the cursor during fast camera movement.
-
-- Fixed stuttering when previewing tank trenches in SoloSplit on maps with many buildings.
-
+- Added support for SoloSplit in single-player games. Building rotation, supply route edits and trench crossings now work in both process modes.
+- Reduced stuttering when previewing tank pits on built-up maps and concrete forts near cliffs.
+- Improved how quickly tank pit ranges follow the cursor and refresh after construction or demolition.
+- Sped up Outpost previews near trenches, buildings, supply roads and high ground. Fixed incorrect green areas near buildings.
+- Updated placement checks near rocky terrain and shorelines for Defilade EA 0.1.283.
+- Applied campaign defense lines to placement previews and angled tank pit orders.
+- Aligned mine and concrete wall previews with the game's placement checks.
+- Dragging a branch onto its shared supply road now moves the junction without doubling back through the old one.
 - Fixed valid supply route edits being rejected when the game omitted a short final stretch of road.
-- Dragging a private branch onto its shared road now moves the junction without doubling back through the old one.
-
-- Enforced campaign defense lines in placement previews and angled tank pit orders.
-- Aligned mine and concrete wall models with the game's placement checks.
-- Added recovery for a rejected SoloSplit supply route update when the battle route is still unchanged. The next edit refreshes the route and must be checked again.
-- Preserved ambiguous crossing planks for a later road sync instead of removing a potentially unrelated plank.
-- Reduced placement preview spikes after construction.
-- Sped up Outpost previews near trenches, buildings, supply roads and high ground.
-- Fixed false positives near buildings in Outpost range previews.
+- If SoloSplit fails to apply a route update, the next edit can restore the unchanged battle route. Check the route before retrying the edit.
+- When several crossing planks overlap, road updates now retry removal once the correct plank can be identified.
 
 ## v0.4.0
 

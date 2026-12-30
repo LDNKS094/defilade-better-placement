@@ -88,7 +88,7 @@ func _mod_init(api) -> void:
 	}))
 	process_priority = 100
 	get_tree().node_added.connect(_on_layer_added)
-	api.log_info("Better Placement loaded (0.4.0)")
+	api.log_info("Better Placement loaded (0.4.1)")
 
 func _set_diagnostics(enabled: bool) -> void:
 	if enabled == (_diagnostics != null):

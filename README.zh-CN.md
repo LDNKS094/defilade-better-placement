@@ -21,7 +21,7 @@
 
 ## 安装
 
-1. 安装 DefiladeSE。
+1. 安装 DefiladeSE，进程设置保留为 **Auto**。单人游戏支持单进程和 SoloSplit 双进程模式。
 2. 将压缩包解压到含有 `Defilade.exe` 的游戏根目录，通常为 `SteamLibrary\steamapps\common\Defilade\`。
 
 ## 操作
