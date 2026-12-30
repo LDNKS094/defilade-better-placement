@@ -92,7 +92,7 @@ func _step_facility_box(mask: BuildMask, until: int, paused: bool) -> void:
 		if _facility_cells.is_empty():
 			_facility_boxes.pop_front()
 			return
-		if mask.command._bf_placement._diagnostics != null:
+		if not mask._background and mask.command._bf_placement._diagnostics != null:
 			mask.command._bf_placement._diagnostics.samples(_facility_cells.size())
 		var top := _facility_cells[0] / mask._n
 		var bottom := _facility_cells[-1] / mask._n

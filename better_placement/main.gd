@@ -46,6 +46,7 @@ var _scheduler: GDScript
 var _sampling: GDScript
 var _range_batch: GDScript
 var _large_range: GDScript
+var _facility_sites: GDScript
 var _facility_range: GDScript
 var _nest_range: GDScript
 
@@ -212,6 +213,7 @@ func _attach_command(command: CommandLayer, window_preview := false) -> void:
 		_scheduler = _extensions.script_for("preview/range/scheduler.gd")
 		_sampling = _extensions.script_for("preview/range/sampling.gd")
 		_nest_range = _extensions.script_for("preview/range/nest.gd")
+		_facility_sites = _extensions.script_for("preview/range/facility_warm.gd")
 		_facility_range = _extensions.script_for("preview/range/facilities.gd")
 		_large_range = _extensions.script_for("preview/range/large.gd")
 		_range_batch = _extensions.script_for("preview/range/batch.gd")

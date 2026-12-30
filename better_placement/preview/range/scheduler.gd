@@ -26,6 +26,7 @@ var _projection_cells := {}
 var _job
 var _visible_job := false
 var houses
+var sites
 var _last := Tool.TANKPIT
 var _paused := {}
 var _served := {}
@@ -74,6 +75,7 @@ func import_visible(mask: BuildMask, boxes: Array):
 func _init(mask: BuildMask, cache) -> void:
 	_front = mask
 	_cache = cache
+	sites = mask.command._bf_placement._facility_sites.new()
 	_mask = _new_mask()
 	mask.tree_exiting.connect(close, CONNECT_ONE_SHOT)
 	mask.command._bf_placement.stop_range_jobs.connect(close, CONNECT_ONE_SHOT)
@@ -90,6 +92,7 @@ func close() -> void:
 		atlas.close()
 	finish(false)
 	_maps.clear()
+	sites.clear()
 	_projection_cells.clear()
 	for slot: Vector2i in _paused.keys():
 		_discard_paused(slot, false)
@@ -111,6 +114,8 @@ func finish(complete: bool) -> void:
 	if started:
 		if tool == Tool.OUTPOST:
 			_outpost_opened[_mask._team] = true
+		if tool in _cache.base_tools:
+			_mask._sampling.cancel_facilities()
 		if complete:
 			var slot := Vector2i(tool, _mask._team)
 			_warmed[slot] = _signature
@@ -138,7 +143,7 @@ func interrupt(c: CommandLayer) -> void:
 		finish(false)
 
 func _eligible(c: CommandLayer, t: int) -> bool:
-	if not c.tool_available(t):
+	if not sites.available(c, t):
 		return false
 	if t == Tool.OUTPOST:
 		return not _cache.links.is_empty() and _cache.selected == 0
@@ -174,6 +179,7 @@ func _world_wake(mark: Array[int]) -> bool:
 func begin_tick(c: CommandLayer, delta: float) -> bool:
 	interrupt(c)
 	if c.spectating:
+		sites.clear()
 		return false
 	var game = c.game
 	var tr: TrenchNet = game.trench
@@ -200,6 +206,7 @@ func begin_tick(c: CommandLayer, delta: float) -> bool:
 		return false
 	_timer = BuildMask.KEY_EVERY
 	_cache.capture(c, c.tool if c.build_mode else -1, true)
+	sites.sync(c, _cache.base_tools)
 	return true
 
 func edge_slot(c: CommandLayer) -> Vector2i:
@@ -259,9 +266,9 @@ func schedule(c: CommandLayer) -> void:
 	var current := false
 	# A regular turn follows a serviced priority turn, even during repeated edits.
 	var allow_priority := not _served_priority
-	var order: Array = _cache.BASE + _cache.FOLLOW
+	var order: Array = _cache.base_tools + _cache.FOLLOW
 	if _last == Tool.FOB:
-		order = _cache.BASE + [Tool.OUTPOST, Tool.TANKPIT, Tool.FOB]
+		order = _cache.base_tools + [Tool.OUTPOST, Tool.TANKPIT, Tool.FOB]
 	for t: int in order:
 		var slot := Vector2i(t, c.team)
 		if not _eligible(c, t):
@@ -378,7 +385,7 @@ func _start_job(c: CommandLayer) -> void:
 		_job = _maps[Vector2i(tool, c.team)]
 		_job.prepare(_front if _visible_job else _mask)
 
-func step(c: CommandLayer) -> bool:
+func step(c: CommandLayer, until: int) -> bool:
 	var _timing = c._bf_placement._measure(&"background_step")
 	if c._bf_placement._diagnostics != null:
 		c._bf_placement._diagnostics.background(tool)
@@ -402,7 +409,12 @@ func step(c: CommandLayer) -> bool:
 			finish(_current(c))
 		return true
 	_mask._active = true
-	var worked: bool = _mask._sample_step(false)
+	var worked := true
+	if tool in _cache.base_tools:
+		_mask._sampling.step_facilities(_mask, until, false)
+		_mask._walking = _mask._sampling.facility_pending()
+	else:
+		worked = _mask._sample_step(false)
 	_mask._active = false
 	if not _mask._walking:
 		finish(_current(c))

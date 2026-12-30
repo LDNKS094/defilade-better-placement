@@ -186,7 +186,7 @@ func _new_round(fresh: bool) -> void:
 				if not fresh and not _background and _ranges.only_new_spans and _stake_free():
 					_trench_update = command._bf_placement._trench_update.new(_ranges._main)
 				_ranges.invalidate_houses(_team, changes)
-			if not _background and (_tool in _ranges.BASE or _tool in _ranges.FOLLOW):
+			if not _background and (_tool in _ranges.base_tools or _tool in _ranges.FOLLOW):
 				_scheduler.release_visible()
 				if slot.y == _team and (not fresh or not saved.is_empty()):
 					_scheduler.invalidate(slot)
@@ -277,6 +277,9 @@ func _clear_regions(regions: Array[Rect2]) -> bool:
 func _restore_pixels(boxes: Array) -> void:
 	var _timing = command._bf_placement._measure(&"range_cache")
 	if _background:
+		if _tool in _ranges.base_tools:
+			_sampling.queue_facilities(boxes)
+			_walking = _sampling.facility_pending()
 		return
 	_project_move = false
 	_visible_atlas = _scheduler.import_visible(self, boxes)
@@ -691,7 +694,7 @@ func _background_due() -> bool:
 	var frame := Engine.get_process_frames()
 	if _background_frame == frame or (_idle_frame == frame and _range_us >= IDLE_US):
 		return false
-	return _scheduler.tool >= 0 or _nest.pending() or _scheduler.edge_slot(command).x >= 0
+	return _scheduler.sites.pending() or _scheduler.tool >= 0 or _nest.pending() or _scheduler.edge_slot(command).x >= 0
 
 func due() -> bool:
 	if _scheduler != null and _scheduler.closed:
@@ -729,7 +732,7 @@ func idle_step(paused := false) -> bool:
 	var frame := Engine.get_process_frames()
 	var until := start + IDLE_US - (_range_us if _idle_frame == frame else 0)
 	var edge: Vector2i = _scheduler.edge_slot(command)
-	var ready := [_scheduler.tool >= 0, _nest.pending(), edge.x >= 0]
+	var ready := [_scheduler.tool >= 0, _nest.pending(), edge.x >= 0, _scheduler.sites.pending()]
 	if Time.get_ticks_usec() >= until or game._idle_spent():
 		_spent(start)
 		return false
@@ -742,9 +745,10 @@ func idle_step(paused := false) -> bool:
 		_background_next = (lane + 1) % ready.size()
 		var worked := true
 		match lane:
-			0: worked = _scheduler.step(command)
+			0: worked = _scheduler.step(command, until)
 			1: _nest.warm(command)
 			2: _scheduler.edge_step(command, edge, until)
+			3: _scheduler.sites.step(self, until)
 		_spent(start)
 		return worked
 	return false

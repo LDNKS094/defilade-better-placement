@@ -145,10 +145,18 @@ func capture_fob_water(net: SupplyNet, team: int, half: float) -> Array[Rect2]:
 	return regions
 
 # OasisPool.in_way uses this geometry regardless of the caller’s terrain gate.
-func capture_basin_water() -> Array[Rect2]:
+func capture_facility_water(bounds: Rect2) -> Array[Rect2]:
+	# A facility can rotate its sample grid. Bound its reach by the native
+	# maximum for a three-metre step on each axis before pruning stream bins.
+	_pool_reach = 0.5 + Vector2(3.0, 3.0).length() * 0.5
+	_stream_reach = _pool_reach + 0.5
+	_water_samples = _base
+	return capture_basin_water(bounds)
+
+func capture_basin_water(bounds := Rect2()) -> Array[Rect2]:
 	var regions: Array[Rect2] = []
-	regions.append_array(_capture_pools())
-	regions.append_array(_capture_stream())
+	regions.append_array(_capture_pools(bounds.has_area()))
+	regions.append_array(_capture_stream(bounds))
 	if CityCanal.here != null:
 		var ground := _base.grow(-0.1)
 		var box := _review_centres(CityCanal.box, ground)
@@ -163,14 +171,15 @@ func capture_basin_water() -> Array[Rect2]:
 	regions.append_array(_canals)
 	return regions
 
-func _capture_pools() -> Array[Rect2]:
+func _capture_pools(regions_only: bool) -> Array[Rect2]:
 	var regions: Array[Rect2] = []
 	var samples := _water_samples
 	for pool: OasisPool in OasisPool.all:
 		if pool.ground < 1.0:
 			var radius := maxf(pool.half.x, pool.half.y) * 1.6 + _pool_reach
 			var region := _review_centres(Rect2(pool.mid, Vector2.ZERO).grow(radius), samples)
-			_index_water(_ponds, region, [pool.mid, pool.half, pool._c(), pool.basin, pool.bay.duplicate(), radius])
+			if not regions_only:
+				_index_water(_ponds, region, [pool.mid, pool.half, pool._c(), pool.basin, pool.bay.duplicate(), radius])
 			regions.append(region)
 		if pool is OasisLake and absf(pool.ground) < 1.5:
 			for stone: Rect2 in (pool as OasisLake).stone:
@@ -179,14 +188,26 @@ func _capture_pools() -> Array[Rect2]:
 				regions.append(_review_centres(causeway, samples))
 	return regions
 
-func _capture_stream() -> Array[Rect2]:
+func _capture_stream(bounds: Rect2) -> Array[Rect2]:
+	var regions_only := bounds.has_area()
 	var regions: Array[Rect2] = []
 	var stream := DesertStream.here
 	if stream == null and OasisPool.all.is_empty():
 		return regions
 	var samples := _water_samples
 	var square := Vector2.ONE * DesertStream.SQUARE
-	if stream != null:
+	if stream != null and regions_only:
+		# The native lookup only considers the bucket at the sample point.
+		# Mark occupied buckets conservatively without building answer data.
+		var sample_bounds := Rect2(bounds.position + samples.position, bounds.size + samples.size).grow(WATER_EPS)
+		var first := Vector2i((sample_bounds.position / square).floor())
+		var last := Vector2i((sample_bounds.end / square).floor())
+		for y in range(first.y, last.y + 1):
+			for x in range(first.x, last.x + 1):
+				var key := Vector2i(x, y)
+				if stream._squares.has(key):
+					regions.append(_review_centres(Rect2(Vector2(key) * square, square), samples))
+	elif stream != null:
 		_stream_points = stream.line.duplicate()
 		_stream_widths = stream.half.duplicate()
 		for i in _stream_points.size():
@@ -202,7 +223,9 @@ func _capture_stream() -> Array[Rect2]:
 	for brook: Array in DesertStream.brooks:
 		if not brook[3]:
 			continue
-		var bounds: Rect2 = (brook[0] as Rect2).grow(_stream_reach)
+		var brook_bounds: Rect2 = (brook[0] as Rect2).grow(_stream_reach)
+		if regions_only and not _review_centres(brook_bounds, samples).intersects(bounds, true):
+			continue
 		var line: PackedVector2Array = brook[1]
 		var widths: PackedVector2Array = brook[2]
 		for i in range(line.size() - 1):
@@ -214,10 +237,11 @@ func _capture_stream() -> Array[Rect2]:
 			for j in span:
 				var start := a.lerp(b, float(j) / span)
 				var end := a.lerp(b, float(j + 1) / span)
-				var strip := Rect2(start, Vector2.ZERO).expand(end).grow(radius).intersection(bounds)
+				var strip := Rect2(start, Vector2.ZERO).expand(end).grow(radius).intersection(brook_bounds)
 				if strip.has_area():
 					var region := _review_centres(strip, samples)
-					_index_water(_brook_segments, region, [a, b, radius, bounds])
+					if not regions_only:
+						_index_water(_brook_segments, region, [a, b, radius, brook_bounds])
 					regions.append(region)
 	return regions
 

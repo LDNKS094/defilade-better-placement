@@ -2,7 +2,7 @@ extends RefCounted
 
 # Shared world snapshot. Front and background walkers own separate active slots.
 const Tool = CommandLayer.Tool
-const BASE := [Tool.FACTORY, Tool.BARRACKS, Tool.MEDIC_TENT]
+var base_tools: Array[int] = []
 const SEARCH_RADIUS := 0.06
 const OUTPOST_FOOT_RADIUS := OutpostPlan.PIT_MAX + 1.4
 const OUTPOST_CLEARANCE := OutpostPlan.PIT_MAX + 2.4
@@ -60,7 +60,7 @@ var _stone_revision := 0
 var _changed_boxes := {}
 var _occupied_key := -1
 var _force: int
-var _facility_gate: int
+var _facility_gate := {}
 var _works := {}
 var _lines := {}
 var _brush := -1
@@ -72,6 +72,13 @@ var _strip_half := 0.0
 var _strip_count := 0
 var _strip_rebuild := -1
 
+
+func _init() -> void:
+	# Keep the expensive factory first, then cover the entire native tool map.
+	base_tools.append(Tool.FACTORY)
+	for tool in CommandLayer.TOOL_FACILITY.size():
+		if tool != Tool.FACTORY and CommandLayer.TOOL_FACILITY[tool] >= 0:
+			base_tools.append(tool)
 
 func _sync_strip_source(runs: TrenchRuns) -> void:
 	var source := runs.get_instance_id() if runs != null else 0
@@ -423,13 +430,15 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 			_nest_key = hash([_team, MgNest.lip_on, tr.parapets, tr._parapet_works.keys()])
 		_capture_works(tr, nests)
 		_capture_lines(tr.lines)
-	if tool == Tool.DOCKS:
+	if shared or tool == Tool.DOCKS:
 		var bridges := []
 		for bridge in g.arena.bridges:
 			bridges.append(is_instance_valid(bridge))
-		_facility_gate = hash(bridges)
-	elif tool in [Tool.HELIPAD, Tool.SILO]:
-		_facility_gate = hash([net.tech_open(_team), tool != Tool.SILO or NukeStrike.offered()])
+		_facility_gate[Tool.DOCKS] = hash(bridges)
+	if shared or tool in [Tool.HELIPAD, Tool.SILO]:
+		var tech: bool = net.tech_open(_team)
+		_facility_gate[Tool.HELIPAD] = tech
+		_facility_gate[Tool.SILO] = tech and NukeStrike.offered()
 	_spacing = maxf(net.own_spacing(), maxf(net.min_spacing(), net.enemy_spacing()))
 	var pit := TankPit.footprint(Vector3.ZERO, 0.0, TankPit.dims_for(_team, g))
 	_reach = maxf(pit.position.length(), pit.end.length()) + 3.0
@@ -540,7 +549,7 @@ func key(tool: int) -> int:
 		# A different upstream or ruin can change which native placement rule applies.
 		context.append_array([_gates, selected, _ruins])
 	if tool in [Tool.HELIPAD, Tool.SILO, Tool.DOCKS]:
-		context.append(_facility_gate)
+		context.append(_facility_gate[tool])
 	if tool == Tool.FOB:
 		context.append_array([stake_free, at_cap, _main, _spacing])
 	elif tool in QUICK:

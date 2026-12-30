@@ -7,6 +7,8 @@ const BLOCK := 1
 const CELL := 2
 const ROCK := 16
 const TURN := 32
+const DEFAULT_CLEAR := 64
+const RIGHT_CLEAR := 128
 var _r
 var _origin: Vector2
 var _width: int
@@ -42,7 +44,7 @@ func _circle(at: Vector3, radius: float) -> void:
 			if at.distance_to(Vector3(p.x, 0, p.y)) < radius:
 				_flags[y * _width + x] |= BLOCK
 
-func _common(mask: BuildMask, half: float, road_pad: float, reach: float) -> void:
+func _common(mask: BuildMask, half: float, road_pad: float) -> void:
 	var arena: Arena = mask.game.arena
 	var net: SupplyNet = mask.game.supply
 	var grid = _r._grid
@@ -65,10 +67,6 @@ func _common(mask: BuildMask, half: float, road_pad: float, reach: float) -> voi
 				for x in range(q.position.x, q.end.x):
 					if plan._seg_distance(_origin + Vector2(x, y) * STEP, road.a, road.b) < pad:
 						_flags[y * _width + x] |= BLOCK
-	if Terraces.on and SupplyNet.rock_rule_on and Terraces.cur != null:
-		grid._rocks(Terraces.cur, reach + Terraces.FOOT + 0.5)
-		for top in Terraces.cur.terraces:
-			grid._mark(top.bounds, ROCK)
 
 # A factory can use any tested heading. The inscribed circle blocks all of
 # them. Keep uncertain corners and cells with all cardinal exits blocked.
@@ -151,8 +149,9 @@ func _prepare(mask: BuildMask) -> void:
 				_pad_block(house.rect.grow(1.0), h)
 		elif Facility.shed_ground_on:
 			_r._block(house.rect.grow(1.0), foot)
-	_common(mask, h, SupplyNet.ROAD_CLEAR + h, reach)
+	_common(mask, h, SupplyNet.ROAD_CLEAR + h)
 	var shed := Facility.shed_ground(Vector3.ZERO, kind)
+	mask._scheduler.sites.apply(mask, grid, reach, shed, self)
 	for rect: Rect2 in mask._ranges.shut_regions:
 		if rect.has_area():
 			grid._mark(Rect2(rect.position - shed.end, rect.size + shed.size), TURN)
@@ -173,8 +172,9 @@ func _prepare(mask: BuildMask) -> void:
 		if not is_instance_valid(base):
 			continue
 		var at := base.global_position
-		if base.team == team and base.built and base.hp > 0 and host_area.has_point(Vector2(at.x, at.z)) and SupplyNet.counts_for(int(base.force), force_id):
-			hosts.append(base)
+		if base.team == team and base.built and base.hp > 0 and SupplyNet.counts_for(int(base.force), force_id):
+			if host_area.grow(Facility.house_more(base)).has_point(Vector2(at.x, at.z)):
+				hosts.append(base)
 		var rect := Facility.base_ground(base)
 		var dp := base.delivery_point()
 		if factory:
@@ -210,16 +210,38 @@ func _prepare(mask: BuildMask) -> void:
 	if hosts.is_empty() and not _solo:
 		return
 	_single = hosts[0] if hosts.size() == 1 else null
-	if _single != null:
+	if _single != null and not _has_house_room(_single):
 		_circle(_single.global_position, _single.pad() * 0.5 + h + 3)
-	_water_review = (Facility.shed_water_on and arena.water != null and arena.water.has_water()) or (
-		Terraces.on and SupplyNet.rock_rule_on and Terraces.cur != null and
-		(CityCanal.here != null or not OasisPool.all.is_empty() or DesertStream.here != null))
+	# The native WaterNet distance-field path also checks factory exit lanes.
+	_water_review = Facility.shed_water_on and arena.water != null and arena.water.has_water()
 	_min_side = arena.half - 8.0
 	_arena_half = arena.half
 	_reach = reach
 	_force_id = force_id
 	_mode = FACILITY
+
+func _has_house_room(host: Fob) -> bool:
+	return Facility.house_room and host.house != null and host.house.b != null
+
+func mark_terrain(mask: BuildMask, grid, reach: float, shed: Rect2) -> void:
+	if not Terraces.on or not SupplyNet.rock_rule_on or Terraces.cur == null:
+		return
+	grid._rocks(Terraces.cur, reach + Terraces.FOOT + 0.5)
+	for top in Terraces.cur.terraces:
+		grid._mark(top.bounds, ROCK)
+	var rivers: WaterNet = mask.game.arena.water
+	if Facility.shed_water_on and rivers != null and rivers.has_water():
+		return
+	if CityCanal.here == null and OasisPool.all.is_empty() and DesertStream.here == null and DesertStream.brooks.is_empty():
+		return
+	# rock_error takes shed_ground. Enclose all headings, including the
+	# factory coverage headings and footprints rotated by a local base.
+	var corner := shed.position.abs().max(shed.end.abs())
+	var radius := corner.length() + 0.1
+	var envelope := Rect2(-Vector2.ONE * radius, Vector2.ONE * (2.0 * radius))
+	var water = mask.command._bf_placement._range_terrain.new(null, false, envelope)
+	for rect: Rect2 in water.capture_facility_water(grid._bounds.grow(0.05)):
+		grid._mark(rect.grow(0.05), TURN)
 
 func step(mask: BuildMask, pending: PackedInt32Array, index: int, until: int, paused: bool) -> int:
 	var _timing = mask.command._bf_placement._measure(&"footprint_cells")
@@ -265,18 +287,24 @@ func _answer(mask: BuildMask, k: int, factory: bool, kind: int, h: float) -> boo
 	var p := _origin + Vector2(x, y) * STEP
 	var w := Vector3(p.x, 0, p.y)
 	var edge := maxf(absf(p.x), absf(p.y))
+	if kind == Facility.Kind.HELIPAD and Terraces.on and SupplyNet.ground_y(w) > 0.1:
+		return false
 	if edge > _min_side:
 		return false
-	if not _solo:
-		if is_instance_valid(_single):
-			if w.distance_to(_single.global_position) > Facility.NEAR_BASE:
-				return false
-		else:
-			var host := Facility.host_for(mask.game, w, mask._team, Facility.NEAR_BASE, _force_id)
-			if host == null or w.distance_to(host.global_position) < host.pad() * 0.5 + h + 3:
-				return false
 	var review := _water_review or _solo or (flags & (CELL | TURN | ROCK)) != 0
+	if not _solo:
+		var host := _single if is_instance_valid(_single) else Facility.host_for(mask.game, w, mask._team, Facility.NEAR_BASE, _force_id)
+		if host == null or Facility.base_gap(host, w) > Facility.NEAR_BASE:
+			return false
+		if w.distance_to(host.global_position) < host.pad() * 0.5 + h + 3:
+			if not _has_house_room(host):
+				return false
+			# Native placement applies the house clearance exception and door checks.
+			review = true
 	if factory:
+		# A cached heading must still have its corresponding exit.
+		if ((flags & DEFAULT_CLEAR) and (_exits[offset] & 2)) or ((flags & RIGHT_CLEAR) and (_exits[offset] & 1)):
+			review = true
 		review = review or _exits[offset] == 15 or edge + _reach >= _arena_half
 	if not review:
 		return true
