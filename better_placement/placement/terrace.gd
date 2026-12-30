@@ -1,6 +1,10 @@
 extends RefCounted
 
-static func check(at: Vector3, ground: Rect2, parts: Array, frame: Transform2D, geometry: GDScript) -> String:
+# Shared only by successive headings at one factory position.
+class BankProbe:
+	var hit := Vector2.INF
+
+static func check(at: Vector3, ground: Rect2, parts: Array, frame: Transform2D, geometry: GDScript, probe: BankProbe = null) -> String:
 	if not Terraces.on or not SupplyNet.rock_rule_on or Terraces.cur == null:
 		return ""
 	if is_zero_approx(frame.x.x) or is_zero_approx(frame.x.y):
@@ -11,7 +15,7 @@ static func check(at: Vector3, ground: Rect2, parts: Array, frame: Transform2D, 
 	var ts: TerraceSet = Terraces.cur
 	var top = ts.terrace_at(Vector2(at.x, at.z))
 	if top == null:
-		return _lowland(ts, ground, frame, geometry)
+		return _lowland(ts, ground, frame, geometry, probe)
 	if not ts.reachable(top):
 		return "NO ROAD UP THIS HILL"
 	if not SupplyNet.top_room_on or parts.is_empty():
@@ -48,7 +52,7 @@ static func _top_part(ts: TerraceSet, top, room: Rect2, footprint: Rect2, tight:
 	return ""
 
 
-static func _lowland(ts: TerraceSet, ground: Rect2, frame: Transform2D, geometry: GDScript) -> String:
+static func _lowland(ts: TerraceSet, ground: Rect2, frame: Transform2D, geometry: GDScript, probe: BankProbe) -> String:
 	if CityCanal.here != null:
 		var inner := ground.grow(-0.1)
 		if geometry.intersects(frame, inner, CityCanal.box) or geometry.intersects(frame, inner, CityCanal.feeder.grow(16.0)):
@@ -60,10 +64,24 @@ static func _lowland(ts: TerraceSet, ground: Rect2, frame: Transform2D, geometry
 	var step := ground.size / Vector2(cells)
 	var reach := 0.5 + step.length() * 0.5
 	if not OasisPool.all.is_empty() or DesertStream.here != null:
+		# Retest the nearest sample on this heading's own lattice. A
+		# previous hit changes the order only, never the water verdict.
+		var first := Vector2i(-1, -1)
+		if probe != null and probe.hit.is_finite():
+			var local := frame.inverse() * probe.hit
+			first = Vector2i(((local - ground.position) / step).floor()).clamp(Vector2i.ZERO, cells - Vector2i.ONE)
+			var sample := frame * (ground.position + (Vector2(first) + Vector2.ONE * 0.5) * step)
+			if OasisPool._by_banks(Vector3(sample.x, 0, sample.y), reach):
+				probe.hit = sample
+				return "IN THE WATER"
 		for j in cells.y:
 			for i in cells.x:
+				if j == first.y and i == first.x:
+					continue
 				var pt := frame * (ground.position + Vector2(i + 0.5, j + 0.5) * step)
 				if OasisPool._by_banks(Vector3(pt.x, 0, pt.y), reach):
+					if probe != null:
+						probe.hit = pt
 					return "IN THE WATER"
 	var pad := 0.5 + Terraces.FOOT
 	if not ts.rock_near(frame * ground.get_center(), pad + ground.size.length() * 0.5):

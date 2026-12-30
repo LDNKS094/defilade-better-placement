@@ -308,4 +308,4 @@ func _answer(mask: BuildMask, k: int, factory: bool, kind: int, h: float) -> boo
 		review = review or _exits[offset] == 15 or edge + _reach >= _arena_half
 	if not review:
 		return true
-	return mask._angles.query(w, mask) if factory else Facility.placement_error(mask.game, w, mask._team, kind).is_empty()
+	return mask._angles.query(w, mask, true) if factory else Facility.placement_error(mask.game, w, mask._team, kind).is_empty()

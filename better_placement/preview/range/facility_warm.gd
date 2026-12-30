@@ -18,6 +18,7 @@ class Job:
 	var cursor := 0
 	var headings := PackedVector2Array()
 	var heading := 0
+	var probe
 
 var _sites := {}
 var _team := -1
@@ -92,6 +93,7 @@ func _advance(mask: BuildMask, until: int) -> void:
 		if tool == Tool.FACTORY:
 			var bp = mask.command._bf_placement
 			job.headings = bp._coverage.new(mask, bp).directions
+			job.probe = bp._checks.terrace.BankProbe.new()
 		site.jobs[tool] = job
 	var grid = job.grid
 	var flags: PackedByteArray = grid._flags
@@ -128,7 +130,7 @@ func _advance(mask: BuildMask, until: int) -> void:
 				var front := job.headings[job.heading]
 				var turn := Transform2D(front.orthogonal(), front, Vector2.ZERO)
 				var frame: Transform2D = checks.geometry.around(at, turn)
-				if checks.terrace.check(at, ground, parts, frame, checks.geometry).is_empty():
+				if checks.terrace.check(at, ground, parts, frame, checks.geometry, job.probe).is_empty():
 					viable = true
 					if front.is_equal_approx(Vector2.DOWN):
 						flags[k] = sampler.DEFAULT_CLEAR
@@ -139,6 +141,7 @@ func _advance(mask: BuildMask, until: int) -> void:
 			if not viable:
 				flags[k] = sampler.BLOCK
 			job.heading = 0
+			job.probe.hit = Vector2.INF
 		job.cursor += 1
 	site.grids[tool] = grid
 	site.jobs.erase(tool)

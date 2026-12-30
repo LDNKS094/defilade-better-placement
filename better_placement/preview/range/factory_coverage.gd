@@ -96,7 +96,7 @@ func trench(world: Node, pad: Rect2) -> bool:
 		dig = pad
 	return false
 
-func _blocked(at: Vector3, front: Vector2) -> bool:
+func _blocked(at: Vector3, front: Vector2, probe) -> bool:
 	var side := front.orthogonal()
 	for rect in exits:
 		var h := rect.size * 0.5
@@ -129,18 +129,19 @@ func _blocked(at: Vector3, front: Vector2) -> bool:
 	for rect in wet:
 		if not checks.river(at, water, rect, keep).is_empty():
 			return true
-	return cliff.has_area() and not checks.rock(at, cliff, cliff_parts).is_empty()
+	return cliff.has_area() and not checks.rock(at, cliff, cliff_parts, probe).is_empty()
 
-func _fits(at: Vector3) -> bool:
+func _fits(at: Vector3, reorder: bool) -> bool:
 	if exits.is_empty() and pads.is_empty() and deliveries.is_empty() and turned.is_empty() and \
 			corners.is_empty() and wet.is_empty() and not cliff.has_area() and not dig.has_area():
 		return true
+	var probe = checks.terrace.BankProbe.new() if reorder and cliff.has_area() else null
 	for front in directions:
-		if not _blocked(at, front):
+		if not _blocked(at, front, probe):
 			return true
 	return false
 
-func query(at: Vector3, mask: BuildMask) -> bool:
+func query(at: Vector3, mask: BuildMask, reorder := false) -> bool:
 	pads.clear()
 	exits.clear()
 	deliveries.clear()
@@ -151,4 +152,4 @@ func query(at: Vector3, mask: BuildMask) -> bool:
 	cliff_parts = []
 	dig = Rect2()
 	var why := Facility.placement_error(game, at, mask._team, Facility.Kind.FACTORY)
-	return why.is_empty() and _fits(at)
+	return why.is_empty() and _fits(at, reorder)

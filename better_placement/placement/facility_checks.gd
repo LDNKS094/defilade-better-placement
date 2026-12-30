@@ -177,5 +177,5 @@ func trench(game: Node, pad: Rect2) -> bool:
 		z += step
 	return false
 
-func rock(at: Vector3, ground: Rect2, parts: Array) -> String:
-	return terrace.check(at, ground, parts, geometry.around(at, turn), geometry)
+func rock(at: Vector3, ground: Rect2, parts: Array, probe = null) -> String:
+	return terrace.check(at, ground, parts, geometry.around(at, turn), geometry, probe)
