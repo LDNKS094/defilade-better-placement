@@ -254,6 +254,45 @@ func _perf_verify(c: CommandLayer, cell: Vector2i, expected: int, stage: String)
 		_perf_fail(stage + " native, resolved and uploaded witnesses differ",
 			{"at": str(at), "native": why, "resolved": actual, "uploaded": uploaded, "expected": expected})
 
+func _perf_outpost_ring(c: CommandLayer) -> void:
+	var b = c.build_mask
+	var sampler = b._sampling
+	var box: Rect2i = sampler._outpost_area
+	var marks: PackedByteArray = sampler._outpost_ring_water
+	var checked := 0
+	var shore := 0
+	var allowed := 0
+	var differences := 0
+	var first := ""
+	var texture: Texture2D = b._mat.get_shader_parameter("mask")
+	var image := texture.get_image() if texture != null else null
+	if image == null or not sampler._outpost_auto:
+		_perf_fail("Missing automatic outpost mask", {})
+		return
+	# Check the whole disc independently of the candidate index, including unmarked dry cells.
+	for window: Rect2i in b._cells:
+		for y in range(window.position.y, window.end.y):
+			for x in range(window.position.x, window.end.x):
+				var k: int = y * b._n + x
+				if not b._cand[k]:
+					continue
+				var cell := Vector2i(x, y)
+				var at := _perf_ground(c, cell)
+				var why := c._area_error(at)
+				var ok := why in ["", "NOT ENOUGH SUPPLY"]
+				checked += 1
+				if box.has_point(cell) and not marks.is_empty() and marks[(y - box.position.y) * box.size.x + x - box.position.x]:
+					shore += 1
+					allowed += int(ok)
+				if b._asked[k] != (2 if ok else 1) or b._px[k] != (255 if ok else 0) or (image.get_pixelv(cell).r > 0.0) != ok:
+					differences += 1
+					if first.is_empty():
+						first = "%s %s" % [at, why]
+	var stats := {"stage": "outpost_ring_parity", "checked": checked, "shore": shore, "shore_allowed": allowed, "differences": differences, "first": first}
+	_perf_record(stats)
+	if allowed == 0 or allowed == shore or differences != 0:
+		_perf_fail("Automatic outpost shore comparison failed", stats)
+
 func _perf_fort_parity(c: CommandLayer, near: Vector3, stage: String) -> void:
 	var b = c.build_mask
 	if RANGE_PERFORMANCE_BASELINE:
@@ -580,9 +619,15 @@ func probe():
 		if tool in [Tool.BUNKER_FORT, Tool.TANKPIT]:
 			continue
 		if _perf_tool(c, tool, base):
-			_perf_record(await _perf_wait(c, base, str(Tool.find_key(tool)).to_lower() + "_open", PERF_COLD_US))
+			var opened := await _perf_wait(c, base, str(Tool.find_key(tool)).to_lower() + "_open", PERF_COLD_US)
+			_perf_record(opened)
+			if tool == Tool.OUTPOST and opened.complete_us >= 0 and not RANGE_PERFORMANCE_BASELINE:
+				_perf_outpost_ring(c)
 	if _perf_tool(c, Tool.BUNKER_FORT, PERF_SHORE):
-		_perf_record(await _perf_wait(c, PERF_SHORE, "fort_warm_reopen", PERF_WARM_US))
+		var reopened := await _perf_wait(c, PERF_SHORE, "fort_warm_reopen", PERF_WARM_US)
+		_perf_record(reopened)
+		if reopened.complete_us >= 0 and not RANGE_PERFORMANCE_BASELINE:
+			_perf_fort_parity(c, PERF_SHORE, "fort_warm_reopen_parity")
 
 	if not RANGE_PERFORMANCE_BASELINE and _perf_tool(c, Tool.TANKPIT, PERF_PIT):
 		var dynamic := await _perf_wait(c, PERF_PIT, "pit_warm_reopen", PERF_WARM_US)
