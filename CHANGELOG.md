@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Enforced campaign defense lines in placement previews and angled tank pit orders.
+- Aligned mine and concrete wall models with the game's placement checks.
+- Added recovery for a rejected SoloSplit supply route update when the battle route is still unchanged. The next edit refreshes the route and must be checked again.
+- Preserved ambiguous crossing planks for a later road sync instead of removing a potentially unrelated plank.
 - Reduced placement preview spikes after construction.
 - Sped up Outpost previews near trenches, buildings, supply roads and high ground.
 - Fixed false positives near buildings in Outpost range previews.
