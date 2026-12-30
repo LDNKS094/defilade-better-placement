@@ -10,8 +10,6 @@ var _outpost_area := Rect2i()
 var _outpost_missing := Rect2i()
 var _outpost_flags := PackedByteArray()
 var _outpost_ring_water := PackedByteArray()
-var _dig_stamp := -1
-var _dig_cells := {}
 var _crossing_frame := -1
 var _crossing_window
 
@@ -57,6 +55,19 @@ func prepare(mask: BuildMask, box: Rect2i) -> void:
 	else:
 		_batch.sample(mask, _pending, area)
 
+func pit_dependencies_changed(mask: BuildMask, changes: Array[Rect2]) -> bool:
+	var queued: Array[Rect2i] = _facility_boxes.duplicate()
+	if _large != null:
+		for group in _large._pit_groups:
+			queued.append(group[1])
+	for box: Rect2i in queued:
+		var world := Rect2(mask._origin + Vector2(box.position) * BuildMask.CELL_M, Vector2(box.size) * BuildMask.CELL_M)
+		var dependency := world.grow(mask._ranges._reach + BuildMask.CELL_M)
+		for change: Rect2 in changes:
+			if dependency.intersects(change):
+				return true
+	return false
+
 func queue_facilities(boxes: Array) -> void:
 	_facility_boxes.append_array(boxes)
 
@@ -70,6 +81,7 @@ func cancel_facilities() -> void:
 		_facility_index = 0
 		if _large != null:
 			_large._facilities = null
+			_large.cancel_pit()
 
 func step_facilities(mask: BuildMask, until: int, paused: bool) -> void:
 	while facility_pending() and Time.get_ticks_usec() < until and (paused or not mask.game._idle_spent()):
@@ -102,8 +114,17 @@ func _step_facility_box(mask: BuildMask, until: int, paused: bool) -> void:
 			_batch = mask.command._bf_placement._range_batch.new()
 		if _large == null:
 			_large = mask.command._bf_placement._large_range.new()
-		_large.prepare_facility(mask, _batch, Rect2i(left, top, right - left + 1, bottom - top + 1))
+		var area := Rect2i(left, top, right - left + 1, bottom - top + 1)
+		if mask._tool == Tool.TANKPIT:
+			_large.begin_pit(mask, _batch, _facility_cells, area)
+		else:
+			_large.prepare_facility(mask, _batch, area)
 		_facility_index = 0
+	if mask._tool == Tool.TANKPIT:
+		if _large.step_pit(mask, until, paused):
+			_facility_cells.clear()
+			_facility_boxes.pop_front()
+		return
 	var advanced: int = _large._facilities.step(mask, _facility_cells, _facility_index, until, paused)
 	mask.asked += advanced - _facility_index
 	_facility_index = advanced
@@ -194,27 +215,29 @@ func query(mask, at: Vector3) -> bool:
 # Each candidate keeps its automatic heading while the live ghost turns.
 # TankPit allows at most one failed excavation cell. Adjacent ground
 # samples share most of their snapped trench cells, including on turns.
-func dig_clear(mask, at: Vector3, yaw := INF) -> bool:
+func dig_clear(mask, at: Vector3, yaw := INF, team := -1) -> bool:
+	if team < 0:
+		team = mask._team
 	if not is_finite(yaw):
-		yaw = TankPit._yaw_for(mask.game, at, mask._team)
-	if _dig_stamp != mask._key:
-		_dig_stamp = mask._key
-		_dig_cells.clear()
+		yaw = TankPit._yaw_for(mask.game, at, team)
+	var cells: Dictionary = mask._ranges.dig_cells
 	var tr: TrenchNet = mask.game.trench
-	var dims := TankPit.dims_for(mask._team, mask.game)
+	var dims := TankPit.dims_for(team, mask.game)
 	var failed := false
 	for cell in TankPit._site_plan(tr, at, yaw, dims):
-		if not _dig_cells.has(cell):
-			_dig_cells[cell] = tr.can_place(cell)
-		if not _dig_cells[cell]:
+		if not cells.has(cell):
+			cells[cell] = tr.can_place(cell)
+		if not cells[cell]:
 			if failed:
 				return false
 			failed = true
 	return true
 
-func _pit_clear(mask, at: Vector3) -> bool:
+func _pit_clear(mask, at: Vector3, _team := -1) -> bool:
+	var timing = mask.command._bf_placement._measure(&"pit_clear")
 	var game: Node = mask.game
-	var _team: int = mask._team
+	if _team < 0:
+		_team = mask._team
 	var arena: Arena = game.arena
 	var trench: TrenchNet = game.trench
 	if absf(at.x) > arena.half - 6.0 or absf(at.z) > arena.half - 6.0:
@@ -254,7 +277,7 @@ func _pit_clear(mask, at: Vector3) -> bool:
 		var size := Vector2(box.size.x, box.size.z)
 		if live.intersects(Rect2(Vector2(box.center.x, box.center.z) - size * 0.5, size)):
 			return false
-	return not (SupplyNet.trench_rule_on and game.supply._on_trench(rect)) and dig_clear(mask, at, yaw)
+	return not (SupplyNet.trench_rule_on and game.supply._on_trench(rect)) and dig_clear(mask, at, yaw, _team)
 
 func reset_outpost(mask) -> void:
 	var g: Node = mask.game

@@ -52,6 +52,7 @@ var _focus: Array[Vector2i] = []
 var _cancelled := false
 
 func capture(mask, zones: Array[Vector3]) -> void:
+	var timing = mask.command._bf_placement._measure(&"worker_capture")
 	_pit = mask._tool == CommandLayer.Tool.TANKPIT
 	_scale = 2 if mask.command._bf_range_fade else 1
 	_cell = BuildMask.CELL_M / _scale
@@ -290,6 +291,26 @@ func _fob_obstacles() -> void:
 func base_index(cell: Vector2i) -> int:
 	return (cell.y * _side + cell.x) * _scale
 
+func refresh_pit_query() -> bool:
+	_lock.lock()
+	if not _cancelled and not _ready.is_empty():
+		can_query = true
+	var ready := can_query and not _cancelled
+	_lock.unlock()
+	return ready
+
+func live_pit_snapshot() -> bool:
+	return _pit and can_query and not _stopped()
+
+# A retained snapshot was fenced on the main thread before the task was
+# cancelled. Only its immutable raster and foreground terrain cache are read.
+func foreground_pit_code(cell: Vector2i, retained := false) -> int:
+	if not can_query or not _pit or _scale != 2 or (not retained and _stopped()):
+		return 0
+	if not Rect2i(Vector2i.ZERO, Vector2i.ONE * _side).has_point(cell):
+		return 0
+	return edge_answer(cell, true)
+
 func foreground_edge_blocked(cell: Vector2i) -> bool:
 	if not can_query or _scale != 2 or _stopped():
 		return false
@@ -338,6 +359,18 @@ func fob_answer(at: Vector2, k: int, foreground := false) -> int:
 		return REVIEW
 	return ROAD_ONLY if ground == REVIEW else CLEAR
 
+func _pit_sector_possible(rect: Rect2, rot: int) -> bool:
+	var lo := rect.position - _spawn
+	var hi := rect.end - _spawn
+	var x := maxf(0.0,maxf(lo.x,-hi.x))
+	var y := maxf(0.0,maxf(lo.y,-hi.y))
+	match rot:
+		0: return hi.y + EPS >= x
+		1: return hi.x + EPS >= y
+		2: return -lo.y + EPS >= x
+		3: return -lo.x + EPS >= y
+	return true
+
 func _pit_obstacles() -> void:
 	# Snapped dig cells can touch obstacles beyond the pit's live box.
 	for box in _boxes:
@@ -362,10 +395,14 @@ func _pit_obstacles() -> void:
 			if _stopped():
 				return
 			if box.has_area():
-				_solid(Rect2(box.position - live.end, box.size + live.size), 1 << rot)
+				var rect := Rect2(box.position-live.end,box.size+live.size)
+				if _pit_sector_possible(rect.grow(EPS), rot):
+					_solid(rect, 1 << rot)
 		# Parks can permit placement inside a reservation.
 		for r in _reservations:
-			_paint(_review, Rect2(r.position - ground.end, r.size + ground.size), 1 << rot)
+			var rect := Rect2(r.position-ground.end,r.size+ground.size)
+			if _pit_sector_possible(rect, rot):
+				_paint(_review, rect, 1 << rot)
 	for way in _ways:
 		if _stopped():
 			return
@@ -410,6 +447,11 @@ func _mark_roads() -> void:
 			_paint(_review, Rect2(a, delta).abs().grow(pad + EPS), 1)
 		for rot in _feet.size():
 			var foot := _feet[rot].grow(radius + ((0.25 if _easy else 1.0) if _pit else 0.0))
+			if _pit:
+				var segment := Rect2(a, delta).abs()
+				var envelope := Rect2(segment.position - foot.end, segment.size + foot.size)
+				if not _pit_sector_possible(envelope.grow(EPS), rot):
+					continue
 			for i in steps + 1:
 				var point := a + delta * (float(i) / steps)
 				_solid(Rect2(point - foot.end, foot.size), 1 << rot)
@@ -427,6 +469,9 @@ func _mark_way(a: Vector2, b: Vector2, width: float) -> void:
 		var steps := maxi(1, ceili(u.distance_to(v) / 3.0))
 		var reach := width * 0.5 + pad
 		var rect := Rect2(a, segment).abs().grow(reach + EPS)
+		var envelope := Rect2(rect.position - u.max(v), rect.size + u.max(v) - u.min(v))
+		if not _pit_sector_possible(envelope, rot):
+			continue
 		var lo := (rect.position - u.max(v) - _origin) / _cell - Vector2.ONE * 0.5
 		var hi := (rect.end - u.min(v) - _origin) / _cell - Vector2.ONE * 0.5
 		for y in range(maxi(0, ceili(lo.y)), mini(_side, ceili(hi.y))):

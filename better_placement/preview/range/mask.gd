@@ -156,7 +156,9 @@ func _begin(t: int, side: int) -> void:
 		_push_fade()
 
 func _new_round(fresh: bool) -> void:
-	_sampling.cancel_facilities()
+	var held_pit: bool = not _background and _tool == Tool.TANKPIT and _round_slot.x == Tool.TANKPIT and _round_slot.y == _team and _sampling.facility_pending()
+	if not held_pit:
+		_sampling.cancel_facilities()
 	_facility_extension = false
 	var _timing = command._bf_placement._measure(&"invalidation")
 	_trench_update = null
@@ -214,10 +216,20 @@ func _new_round(fresh: bool) -> void:
 		_detail.invalidate(changes if local else [], _origin)
 	var current: PackedByteArray = saved[1] if fresh and not saved.is_empty() else _asked
 	if local and not fresh and CommandLayer.TOOL_FACILITY[_tool] < 0 and (_tool != Tool.OUTPOST or _cursor.is_finite()):
-		if not _clear_regions(changes):
+		var visible_change := _clear_regions(changes)
+		if held_pit and not visible_change:
+			visible_change = _sampling.pit_dependencies_changed(self, changes)
+		if not visible_change:
+			if held_pit and _visible_atlas != null:
+				_visible_atlas.bind_pit_view(self)
+				_visible_atlas.retrack_pit_view(_cells)
 			return
+		if held_pit:
+			_sampling.cancel_facilities()
 		_restart_walk()
 	else:
+		if held_pit:
+			_sampling.cancel_facilities()
 		if local and not fresh:
 			current = _asked.duplicate()
 		super._new_round(fresh)
@@ -283,7 +295,15 @@ func _restore_pixels(boxes: Array) -> void:
 		return
 	_project_move = false
 	_visible_atlas = _scheduler.import_visible(self, boxes)
+	if _tool == Tool.TANKPIT and _visible_atlas != null:
+		_visible_atlas.bind_pit_view(self)
 	if CommandLayer.TOOL_FACILITY[_tool] >= 0:
+		_sampling.queue_facilities(boxes)
+		_walking = _sampling.facility_pending()
+		_dirty = true
+		_upload()
+		return
+	if _tool == Tool.TANKPIT:
 		_sampling.queue_facilities(boxes)
 		_walking = _sampling.facility_pending()
 		_dirty = true
@@ -356,7 +376,12 @@ func _extend(more: Array[Vector3]) -> void:
 	super._extend(more)
 	_restore_pixels(_cells.slice(first))
 
+func _release_pit_view() -> void:
+	if not _background and _visible_atlas != null and _tool == Tool.TANKPIT:
+		_visible_atlas.release_pit_view()
+
 func _stop_range() -> void:
+	_release_pit_view()
 	_facility_extension = false
 	if _sampling != null:
 		_sampling.cancel_facilities()
@@ -371,6 +396,8 @@ func _stop_range() -> void:
 func tick(delta: float) -> void:
 	if _scheduler != null and _scheduler.closed:
 		return
+	if not command.build_mode or command.tool != _tool or command.team != _team:
+		_release_pit_view()
 	var start := Time.get_ticks_usec()
 	var _timing = command._bf_placement._measure(&"range_tick")
 	var monitor = command._bf_placement._diagnostics
@@ -402,6 +429,7 @@ func tick(delta: float) -> void:
 			monitor.fob_tick_target = _pointer()
 		super.tick(delta)
 	if not _active and _tool >= 0:
+		_release_pit_view()
 		_facility_extension = false
 		_sampling.cancel_facilities()
 		_save_answers()
@@ -567,6 +595,8 @@ func _cover_pointer() -> void:
 		_follow(Vector3(at.x, at.y, RADIUS_M))
 
 func _move_region(disc: Vector3) -> void:
+	if _tool == Tool.TANKPIT:
+		_sampling.cancel_facilities()
 	if command._bf_placement._diagnostics != null:
 		command._bf_placement._diagnostics.pending(self, true)
 	if _detail != null:
@@ -712,6 +742,8 @@ func idle_step(paused := false) -> bool:
 			return false
 		if not command.build_mode or command.tool != _tool or command.team != _team:
 			return false
+		if _tool == Tool.TANKPIT and _visible_atlas != null:
+			_visible_atlas.collect_pit_ready(self, until, paused)
 		_sampling.step_facilities(self, until, paused)
 		if not _sampling.facility_pending():
 			var current := _key_now()

@@ -6,6 +6,17 @@ const OFFSETS := [Vector2i(1, 0), Vector2i(0, 1), Vector2i.ONE, Vector2i(2, 1), 
 const MIXED := 32
 
 var _source
+var _retained_pit
+var _retained_stale := {}
+
+func _forget_retained_pit() -> void:
+	_retained_pit = null
+	_retained_stale.clear()
+
+func _retain_pit_source() -> void:
+	if _source != null and _source.live_pit_snapshot():
+		_retained_pit = _source
+		_retained_stale = _stale.duplicate()
 var _changed := false
 var _stale := {}
 var _task := -1
@@ -38,8 +49,30 @@ func retire_source() -> void:
 # The base walker retains a partial snapshot after local edits. Its other
 # tiles are still usable, but these points need live placement checks.
 func invalidate(id: Vector2i) -> void:
+	if _retained_pit != null:
+		_retained_stale[id] = true
 	_stale[id] = true
 	_changed = true
+
+func refresh_pit_query() -> void:
+	if _source == null:
+		return
+	_source.refresh_pit_query()
+
+func has_pit_snapshot() -> bool:
+	return (_source != null and _source.live_pit_snapshot()) or _retained_pit != null
+
+func foreground_pit_code(id: Vector2i, point: Vector2i, stride: int) -> int:
+	var neighbour := point / (2 * stride)
+	if _source != null and _source.live_pit_snapshot():
+		if _retained_pit != null:
+			_forget_retained_pit()
+		if _stale.has(id) or _stale.has(neighbour):
+			return 0
+		return _source.foreground_pit_code(point)
+	if _retained_pit != null and not (_retained_stale.has(id) or _retained_stale.has(neighbour)):
+		return _retained_pit.foreground_pit_code(point, true)
+	return 0
 
 func foreground_blocked(id: Vector2i, point: Vector2i, stride: int) -> bool:
 	if _source == null or _stale.has(id) or _stale.has(point / (2 * stride)):
@@ -47,6 +80,7 @@ func foreground_blocked(id: Vector2i, point: Vector2i, stride: int) -> bool:
 	return _source.foreground_edge_blocked(point)
 
 func reset() -> void:
+	_forget_retained_pit()
 	if _task >= 0:
 		_stop.post()
 	_reviewed.clear()
@@ -131,6 +165,7 @@ func _dispatch(atlas, mask, answers: PackedByteArray, until: int) -> void:
 		_scan.clear()
 		_scan_index = 0
 		if _scan_done == count * count:
+			_forget_retained_pit()
 			_source = null
 
 func _sample(worker, n: int, stride: int) -> void:

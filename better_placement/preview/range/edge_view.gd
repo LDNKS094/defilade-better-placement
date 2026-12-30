@@ -182,6 +182,8 @@ func _sample(mask, atlas) -> void:
 	var plan = mask.game.arena.plan
 	var batch: bool = mask._tool == CommandLayer.Tool.TANKPIT and plan != null and not plan._batch_on
 	var until := Time.get_ticks_usec() + BuildMask.IDLE_US
+	if mask._tool == CommandLayer.Tool.TANKPIT and atlas.detail != null:
+		atlas.detail.refresh_pit_query()
 	if batch:
 		plan.batch_begin()
 	var n: int = mask._n

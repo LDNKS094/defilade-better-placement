@@ -215,7 +215,11 @@ func edge_slot(c: CommandLayer) -> Vector2i:
 	for t: int in [first, second]:
 		var slot := Vector2i(t, c.team)
 		var atlas = _maps.get(slot)
-		if atlas != null and not atlas.awaiting_refresh and atlas.detail != null and atlas.detail.pending(atlas) and not _edge_answers(slot).is_empty():
+		if atlas == null or atlas.awaiting_refresh or atlas.detail == null or not atlas.detail.pending(atlas):
+			continue
+		if t == Tool.TANKPIT and (atlas.dig_stamp != _cache._dig_stamp or not _eligible(c, t)):
+			continue
+		if not _edge_answers(slot).is_empty():
 			return slot
 	return Vector2i(-1, -1)
 

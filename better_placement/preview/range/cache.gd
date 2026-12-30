@@ -66,6 +66,10 @@ var _force: int
 var _facility_gate := {}
 var lying_stones := {}
 var _dig_works := {}
+# Main-thread walkers share excavation checks, even when edge review borrows
+# the foreground walker while a different tool is selected.
+var _dig_stamp := -1
+var dig_cells := {}
 var _works := {}
 var _lines := {}
 var _brush := -1
@@ -358,13 +362,13 @@ func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]
 func obstacle_key(arena: Arena) -> int:
 	return hash([arena.boxes.size(), arena.shape_changes])
 
-func _capture_works(tr: TrenchNet, nests: bool) -> void:
-	var stamp := hash([tr.works.keys(), tr.mines.keys(), tr.traps.keys(), tr.wire.keys(), tr.nests.keys() if nests else []])
+func _capture_works(tr: TrenchNet, nests: bool, work_cells: Array) -> void:
+	var stamp := hash([work_cells, tr.mines.keys(), tr.traps.keys(), tr.wire.keys(), tr.nests.keys() if nests else []])
 	if stamp == _occupied_key:
 		return
 	_occupied_key = stamp
 	_works = {}
-	for cell in tr.works:
+	for cell in work_cells:
 		var centre := tr.centre_of(cell)
 		_works[cell] = Vector2(centre.x, centre.z)
 	_dig_works = _works.duplicate()
@@ -445,21 +449,24 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 		context.append(g.arena.plan.roads.hash())
 	if g.arena.way != null:
 		context.append(g.arena.way.segs.hash())
+	# Replanning the same cells in a different order must not invalidate the pit atlas.
+	var work_cells := tr.works.keys()
+	work_cells.sort()
 	if tool in QUICK or tool == Tool.TANKPIT or shared:
 		_brush = c._brush_kind if tool == Tool.TRENCH else -1
 		var nests := shared or tool == Tool.HMG
 		if nests:
 			_nest_key = hash([_team, MgNest.lip_on, tr.parapets, tr._parapet_works.keys()])
-		_capture_works(tr, nests)
-		# Fallen monument slabs can appear or shatter without a box event.
-		lying_stones = {}
-		if not StoneMonuments.dig_under and is_instance_valid(g.arena.terraces):
-			var ruins := g.arena.terraces.ruins as StoneMonuments
-			if ruins != null:
-				for stone in ruins.lying:
-					if not stone.dead and stone.box == -1:
-						lying_stones[stone.rect] = lying_stones.get(stone.rect, 0) + 1
+		_capture_works(tr, nests, work_cells)
 		_capture_lines(tr.lines)
+	# Fallen monument slabs can appear or shatter without a box event.
+	lying_stones = {}
+	if not StoneMonuments.dig_under and is_instance_valid(g.arena.terraces):
+		var ruins := g.arena.terraces.ruins as StoneMonuments
+		if ruins != null:
+			for stone in ruins.lying:
+				if not stone.dead and stone.box == -1:
+					lying_stones[stone.rect] = lying_stones.get(stone.rect, 0) + 1
 	if shared or tool == Tool.DOCKS:
 		var bridges := []
 		for bridge in g.arena.bridges:
@@ -513,6 +520,12 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 				_ruins[id] = post
 	if shared or tool == Tool.OUTPOST:
 		_collect_links(c)
+	# An unrelated foreground capture can precede the next pit scheduling turn.
+	# Work cells and fallen slabs can change without an arena box event.
+	var dig_stamp := hash([_geometry, _obstacles, work_cells, lying_stones, _posts])
+	if dig_stamp != _dig_stamp:
+		_dig_stamp = dig_stamp
+		dig_cells.clear()
 
 func picked_id(c: CommandLayer) -> int:
 	if c._op_place == null:

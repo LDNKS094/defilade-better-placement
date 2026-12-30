@@ -17,6 +17,63 @@ var _origin: Vector2
 var _bounds: Rect2
 var _width: int
 var _flags: PackedByteArray
+var _pit_groups: Array = []
+var _pit_test: Callable
+var _pit_index := 0
+
+func cancel_pit() -> void:
+	_pit_groups.clear()
+	_pit_test = Callable()
+	_pit_index = 0
+
+func begin_pit(mask: BuildMask, grid, pending: PackedInt32Array, box: Rect2i) -> void:
+	cancel_pit()
+	var start := mask._origin + (Vector2(box.position) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+	_window(grid, start, BuildMask.CELL_M, box.size)
+	_pits(mask, pending, box, true)
+
+func step_pit(mask: BuildMask, until: int, paused: bool) -> bool:
+	var atlas = mask._visible_atlas
+	var snapshot: bool = atlas != null and atlas.prepare_pit_base_view(mask)
+	var dig_code: int = atlas._codes.DIG_ONLY if atlas != null and atlas._codes != null else -1
+	var plan: TownPlan = mask.game.arena.plan
+	var opened := plan != null and not plan._batch_on
+	if opened:
+		plan.batch_begin()
+	while not _pit_groups.is_empty() and Time.get_ticks_usec() < until and (paused or not mask.game._idle_spent()):
+		var group: Array = _pit_groups.front()
+		var cells: PackedInt32Array = group[0]
+		while _pit_index < cells.size() and Time.get_ticks_usec() < until and (paused or not mask.game._idle_spent()):
+			var k := cells[_pit_index]
+			if mask._cand[k] and not mask._asked[k]:
+				var code := 0
+				if atlas != null and atlas.pit_dig_only(mask, k):
+					code = dig_code
+				elif snapshot:
+					code = atlas.pit_base_code(k)
+				if code != 1 and code != 2 and code != dig_code:
+					if not _pit_test.is_valid():
+						_pit_test = _pit_prepare(mask, cells, group[1], group[2], group[3])
+						if Time.get_ticks_usec() >= until or (not paused and mask.game._idle_spent()):
+							break
+					_pit_test.call(k)
+				else:
+					var value := code
+					if code == dig_code:
+						var p := mask._origin + (Vector2(k % mask._n, k / mask._n) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+						value = 2 if mask._sampling.dig_clear(mask, Vector3(p.x, 0, p.y)) else 1
+					mask._asked[k] = value
+					mask._px[k] = 255 if value == 2 else 0
+				mask.asked += 1
+			_pit_index += 1
+		if _pit_index == cells.size():
+			_pit_groups.pop_front()
+			_pit_test = Callable()
+			_pit_index = 0
+	if opened:
+		plan.batch_end()
+	return _pit_groups.is_empty()
+
 var _facilities
 var _fort_water
 var _fort_water_regions: Array[Rect2] = []
@@ -179,10 +236,10 @@ func _mark_fort_water(mask: BuildMask, foot: Rect2) -> void:
 			for x in range(q.position.x, q.end.x):
 				_flags[y * _width + x] |= BANK
 
-func _pits(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
+func _pits(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, sliced := false) -> void:
 	var arena: Arena = mask.game.arena
 	var plan := arena.plan
-	var opened := plan != null and not plan._batch_on
+	var opened := not sliced and plan != null and not plan._batch_on
 	if opened:
 		plan.batch_begin()
 	var dims := TankPit.dims_for(mask._team, mask.game)
@@ -192,13 +249,13 @@ func _pits(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 	var delta := _bounds.get_center() - spawn
 	if absf(absf(delta.x) - absf(delta.y)) > (_bounds.size.x + _bounds.size.y) * 0.5 + EPS:
 		var yaw := TankPit._yaw_for(mask.game, Vector3(_origin.x, 0, _origin.y), mask._team)
-		_pit_direction(mask, pending, box, TankPit.footprint(Vector3.ZERO, yaw, dims), posmod(roundi(yaw / (PI * 0.5)), 4))
+		_pit_group(mask, pending, box, TankPit.footprint(Vector3.ZERO, yaw, dims), posmod(roundi(yaw / (PI * 0.5)), 4), sliced)
 	else:
-		_split_directions(mask, pending, box, spawn, dims)
+		_split_directions(mask, pending, box, spawn, dims, sliced)
 	if opened:
 		plan.batch_end()
 
-func _split_directions(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, spawn: Vector2, dims: Dictionary) -> void:
+func _split_directions(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, spawn: Vector2, dims: Dictionary, sliced: bool) -> void:
 	var groups := [PackedInt32Array(), PackedInt32Array(), PackedInt32Array(), PackedInt32Array()]
 	for k in pending:
 		var p := mask._origin + (Vector2(k % mask._n, k / mask._n) + Vector2.ONE * 0.5) * _step
@@ -214,9 +271,20 @@ func _split_directions(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, 
 	for rot in 4:
 		if not groups[rot].is_empty():
 			var foot := TankPit.footprint(Vector3.ZERO, rot * PI * 0.5, dims)
-			_pit_direction(mask, groups[rot], box, foot, rot)
+			_pit_group(mask, groups[rot], box, foot, rot, sliced)
+
+func _pit_group(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot: Rect2, rot: int, sliced: bool) -> void:
+	if sliced:
+		_pit_groups.append([pending, box, foot, rot])
+	else:
+		_pit_direction(mask, pending, box, foot, rot)
 
 func _pit_direction(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot: Rect2, rot: int) -> void:
+	var test := _pit_prepare(mask, pending, box, foot, rot)
+	for k in pending:
+		test.call(k)
+
+func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot: Rect2, rot: int) -> Callable:
 	var arena: Arena = mask.game.arena
 	var tr: TrenchNet = mask.game.trench
 	var rect := foot.grow(1.0)
@@ -280,7 +348,7 @@ func _pit_direction(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foo
 	for region: Rect2 in banks.dig_candidates:
 		_grid._mark(region, DIG)
 	var wet := arena.water != null and arena.water.has_water()
-	for k in pending:
+	return func(k: int) -> void:
 		var x := k % mask._n - box.position.x
 		var y := k / mask._n - box.position.y
 		var flags := _flags[y * _width + x]

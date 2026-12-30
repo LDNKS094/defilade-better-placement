@@ -15,6 +15,7 @@ var detail
 var distant := false
 var ready_turn := false
 var awaiting_refresh := false
+var dig_stamp := -1
 var _near := {}
 var _recheck := {}
 var _worker
@@ -55,12 +56,16 @@ func publish_edge(id: Vector2i, ticket: RefCounted, bits: PackedByteArray) -> bo
 	return true
 
 func reset(mask, changes: Array[Rect2]) -> void:
+	if _team != mask._team or _tool != mask._tool or changes.is_empty():
+		release_pit_view()
 	awaiting_refresh = false
 	ready_turn = false
 	_side = mask._n
 	_origin = mask._origin
 	_team = mask._team
 	_tool = mask._tool
+	if _tool == Tool.TANKPIT:
+		dig_stamp = mask._ranges._dig_stamp
 	_housing = null
 	_door_frame = -1
 	if changes.is_empty():
@@ -104,6 +109,8 @@ func reset(mask, changes: Array[Rect2]) -> void:
 	if not changes.is_empty():
 		_dispatch_pending = true
 		if _task >= 0 and not _retiring:
+			if _pit_view_key != null and detail != null:
+				detail._retain_pit_source()
 			_retiring = true
 			_worker.cancel()
 		_housing = null
@@ -336,6 +343,8 @@ func _start(mask) -> void:
 	if mask.command._bf_range_fade:
 		if detail == null:
 			detail = mask.command._bf_placement._edge_warm.new()
+		if _pit_view_key != null and front.command.build_mode and front.command.tool == _tool and front.command.team == _team:
+			detail._retain_pit_source()
 		detail.begin(_worker)
 	# The worker owns and mutates tiles after submission.
 	var queued := tiles.keys()
@@ -412,13 +421,80 @@ func import_visible(boxes: Array, answers: PackedByteArray) -> void:
 					_visible.append(id)
 					if _tool == Tool.FOB and _worker != null and not _retiring and _worker.can_query:
 						_worker.mark_fob_obstacles(_bounds(id).intersection(box), answers)
-	if _task >= 0 and not _retiring and _tool == Tool.FOB and not boxes.is_empty():
+	if _task >= 0 and not _retiring and _tool in [Tool.FOB, Tool.TANKPIT] and not boxes.is_empty():
 		_focus(boxes[0], _visible)
 
 func _focus(box: Rect2i, tiles: Array[Vector2i]) -> void:
 	var centre: Vector2i = box.get_center() / SIDE
 	tiles.sort_custom(func(a, b): return a.distance_squared_to(centre) > b.distance_squared_to(centre))
 	_worker.focus(tiles)
+
+func pit_dig_only(mask: BuildMask, k: int) -> bool:
+	if not _pit_view_current(mask):
+		return false
+	var cell := Vector2i(k % _side, k / _side)
+	var id := cell / SIDE
+	if not _review_tiles.has(id):
+		return false
+	var data: PackedByteArray = _review_tiles[id]
+	var local := cell - id * SIDE
+	return data[local.y * _bounds(id).size.x + local.x] == _codes.DIG_ONLY
+
+var _pit_view_key: Variant = null
+
+func bind_pit_view(mask: BuildMask) -> void:
+	_pit_view_key = mask._round_key
+
+func release_pit_view() -> void:
+	_pit_view_key = null
+	if detail != null:
+		detail._forget_retained_pit()
+
+func _pit_view_current(mask: BuildMask) -> bool:
+	return not _retiring and _pit_view_valid(mask)
+
+func _pit_view_valid(mask: BuildMask) -> bool:
+	return not awaiting_refresh and _tool == mask._tool and _team == mask._team and _pit_view_key != null and _pit_view_key == mask._round_key and _pit_view_key == mask._key
+
+func prepare_pit_base_view(mask: BuildMask) -> bool:
+	if not _pit_view_valid(mask) or detail == null:
+		return false
+	detail.refresh_pit_query()
+	return detail.has_pit_snapshot()
+
+func pit_base_code(k: int) -> int:
+	var cell := Vector2i(k % _side, k / _side)
+	return detail.foreground_pit_code(cell / SIDE, cell * 2, SIDE)
+
+func retrack_pit_view(boxes: Array) -> void:
+	_visible.clear()
+	for box: Rect2i in boxes:
+		var lo := box.position / SIDE
+		var hi := (box.end + Vector2i.ONE * (SIDE - 1)) / SIDE
+		for y in range(lo.y, hi.y):
+			for x in range(lo.x, hi.x):
+				var id := Vector2i(x, y)
+				if _pending.has(id) and not _visible.has(id):
+					_visible.append(id)
+	if _task >= 0 and not _retiring and not _visible.is_empty():
+		_focus(boxes[0], _visible)
+
+func collect_pit_ready(mask: BuildMask, until: int, paused: bool) -> void:
+	if not _pit_view_current(mask):
+		return
+	# The pending dispatch from reset belongs to this view. Use an existing idle turn.
+	if not paused and _task < 0 and _dispatch_pending:
+		_start(mask)
+		return
+	# No capture, dispatch or wait on the foreground budget. Use the normal permission checks.
+	for i in range(_visible.size() - 1, -1, -1):
+		if Time.get_ticks_usec() >= until or (not paused and mask.game._idle_spent()):
+			return
+		var id := _visible[i]
+		if not _pending.has(id):
+			_visible.remove_at(i)
+		elif _import_tile(id, mask._asked, mask):
+			_visible.remove_at(i)
 
 func collect_visible(mask: BuildMask) -> void:
 	_start(mask)
@@ -571,11 +647,17 @@ func edge_clear(mask, point: Vector2i, code := 0, previous := 0, front_tile := V
 	var p := _origin + (Vector2(point) + Vector2.ONE) * (CELL * 0.5)
 	var at := Vector3(p.x, 0, p.y)
 	if _tool == Tool.TANKPIT:
-		if front_tile.x >= 0 and detail != null and detail.foreground_blocked(front_tile, point, SIDE):
-			return false
+		if front_tile.x >= 0 and detail != null:
+			var probe: int = detail.foreground_pit_code(front_tile, point, SIDE)
+			if probe == _codes.BLOCKED:
+				return false
+			if probe == _codes.CLEAR:
+				return true
+			if probe == _codes.DIG_ONLY:
+				return mask._sampling.dig_clear(mask, at, INF, _team)
 		if code and code == _codes.DIG_ONLY:
-			return mask._sampling.dig_clear(mask, at)
-		return mask._sampling._pit_clear(mask, at)
+			return mask._sampling.dig_clear(mask, at, INF, _team)
+		return mask._sampling._pit_clear(mask, at, _team)
 	if previous:
 		var reused: int = mask._trench_update.answer(mask.game, p, previous)
 		if reused:
@@ -602,7 +684,7 @@ func _review_ground(mask, p: Vector2, code: int) -> int:
 	var w := Vector3(p.x, 0, p.y)
 	var net: SupplyNet = mask.game.supply
 	if code == _codes.DIG_ONLY:
-		return 2 if mask._sampling.dig_clear(mask, w) else 1
+		return 2 if mask._sampling.dig_clear(mask, w, INF, _team) else 1
 	if code == _codes.ROAD_ONLY:
 		return 2 if net._road_up_error(w, _team).is_empty() else 1
 	# Same offsets as FobDoors.any_open_at, sharing the obstacle list for
