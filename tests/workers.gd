@@ -108,8 +108,9 @@ func probe():
 		var cell = atlas._bounds(first).position
 		var key = cell.y * b._n + cell.x
 		b._asked[key] = 3
-		while atlas._task >= 0:
-			atlas.poll()
+		# poll() drains the payloads and releases the query snapshot. Let
+		# import_visible take one tile while the snapshot is still attached.
+		while not WorkerThreadPool.is_task_completed(atlas._task):
 			await wait_frames(1)
 		# Select a distant completed tile before the normal queue reaches it.
 		var last = atlas._pending.keys()[-1]
@@ -132,7 +133,7 @@ func probe():
 		if b._asked[key] != 3 or atlas._worker != null:
 			return "Stale tile or retained job"
 		b._asked[key] = 0
-		if b._asked.has(atlas._codes.ROAD_ONLY) or b._asked.has(atlas._codes.DOOR_ONLY):
+		if b._asked.has(atlas._codes.ROAD_ONLY) or b._asked.has(atlas._codes.DOOR_ONLY) or b._asked.has(atlas._codes.DIG_ONLY):
 			return "Internal road marker reached the foreground"
 		for id in atlas._review_tiles:
 			var box: Rect2i = atlas._bounds(id)
@@ -154,7 +155,7 @@ func probe():
 				continue
 			var p = b._origin + Vector2(k % b._n + 0.5, int(k / b._n) + 0.5) * BuildMask.CELL_M
 			var at := Vector3(p.x, 0, p.y)
-			var ok = c.ground_error(tool, at, c.team).is_empty() if tool == Tool.FOB else b._sampling._pit_clear(g, c.team, at)
+			var ok = c.ground_error(tool, at, c.team).is_empty() if tool == Tool.FOB else b._sampling._pit_clear(b, at)
 			if b._asked[k] != (2 if ok else 1):
 				wrong += 1
 				if wrong <= 3:
@@ -217,7 +218,7 @@ func check_pit_change(c, b, atlas) -> String:
 		cell = Vector2i(((Vector2(x, 0) - b._origin) / BuildMask.CELL_M).floor())
 		var p: Vector2 = atlas._at(cell)
 		var here := Vector3(p.x, 0, p.y)
-		if atlas._pending.has(cell / atlas.SIDE) and b._sampling._pit_clear(g, c.team, here):
+		if atlas._pending.has(cell / atlas.SIDE) and b._sampling._pit_clear(b, here):
 			at = here
 			break
 	if not at.is_finite():
@@ -292,7 +293,7 @@ class EdgeBudget:
 		checks_left -= 1
 		return false
 
-	func _pit_clear(_game, _team: int, _at: Vector3) -> bool:
+	func _pit_clear(_mask, _at: Vector3) -> bool:
 		return true
 
 # Use a mixed cell that crosses both tile boundaries after the base snapshot is gone.

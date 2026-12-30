@@ -16,6 +16,7 @@ const probes = new Map([
   ['--background', 'background.gd'],
   ['--range-jobs', 'range_jobs.gd'],
   ['--range-obstacles', 'range_obstacles.gd'],
+  ['--range-water-tools', 'range_water_tools.gd'],
   ['--split', 'split.gd'],
   ['--split-pit', 'split_pit.gd'],
   ['--split-tower', 'split_tower.gd'],
@@ -48,7 +49,7 @@ const probes = new Map([
 ]);
 const modifiers = new Map([
   ['--static', null],
-  ['--one', '--range-jobs'],
+  ['--one', null],
   ['--facility-slices', '--range-jobs'],
   ['--facility-switch', '--range-jobs'],
   ['--facility-sites', '--range-jobs'],
@@ -107,6 +108,7 @@ function main(args) {
   const game = path.resolve(__dirname, '../../../..');
   checkFiles(game);
   if (flags.has('--static')) return;
+  if (flags.has('--one') && !['--range-jobs','--range-water-tools'].includes(selection)) throw new Error('--one requires --range-jobs or --range-water-tools');
   const keep = flags.has('--keep');
   const factoryOnly = selection === '--save-factory';
   const fourWay = selection === '--save-four-way';
@@ -117,7 +119,7 @@ function main(args) {
   const save = routeSave || probe === 'save.gd';
   const bridges = probe === 'bridges.gd';
   const inflight = probe === 'inflight.gd';
-  const rangeJobs = ['range_jobs.gd', 'range_obstacles.gd'].includes(probe);
+  const rangeJobs = ['range_jobs.gd', 'range_obstacles.gd', 'range_water_tools.gd'].includes(probe);
   const edits = flags.has('--edits');
   const vanilla = flags.has('--vanilla');
   const outpostRocks = selection === '--outpost-rocks';
