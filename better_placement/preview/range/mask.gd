@@ -182,6 +182,8 @@ func _new_round(fresh: bool) -> void:
 	var changes: Array[Rect2] = []
 	var reuse: bool = fresh and not saved.is_empty() and saved[0] == _key
 	if _managed(_tool):
+		if not fresh and not _background and _tool == Tool.TANKPIT:
+			_clip_pit_boxes(slot)
 		changes = _ranges.changes(slot)
 		if not reuse:
 			if _tool == Tool.FOB:
@@ -241,6 +243,55 @@ func _new_round(fresh: bool) -> void:
 	if monitor != null and not _background:
 		monitor.pending(self, false)
 	_restore_pixels(_cells)
+
+# Only edit the image already on screen. A move can have a different draft
+# window and a partially sampled buffer while this image is still visible.
+func _clip_pit_boxes(slot: Vector2i) -> void:
+	var ids: Dictionary = _ranges.pit_box_changes(slot)
+	if ids.is_empty() or not _published.is_finite() or not _pass.visible:
+		return
+	var image: Image = _img
+	var texture: ImageTexture = _tex
+	var first := _origin + Vector2.ONE * (CELL_M * 0.5)
+	var step: float = CELL_M
+	if _detail != null:
+		image = _detail.pit_image
+		texture = _detail._texture
+		first += Vector2(_detail.pit_origin) * CELL_M
+		step *= 0.5
+	if image == null or texture == null:
+		return
+	var view := Rect2(first, Vector2(image.get_size()) * step)
+	if _detail == null:
+		view = view.intersection(Rect2(_published, Vector2.ZERO).grow(RADIUS_M + CELL_M))
+	var dims := TankPit.dims_for(_team, game)
+	# The ramp offsets the footprint. All four headings swap or reflect its extents.
+	var foot := TankPit.footprint(Vector3.ZERO, 0.0, dims).grow(0.5)
+	var extent := foot.position.abs().max(foot.end.abs())
+	var reach := maxf(extent.x, extent.y) + 0.001
+	var changed := false
+	for id: int in ids:
+		var solid: Rect2 = _ranges._box_rects[id]
+		if not solid.has_area():
+			continue
+		var area := view.intersection(solid.grow(reach))
+		if not area.has_area():
+			continue
+		var lo := Vector2i(((area.position - first) / step).floor()).max(Vector2i.ZERO)
+		var hi := Vector2i(((area.end - first) / step).ceil()).min(image.get_size())
+		for y in range(lo.y, hi.y):
+			for x in range(lo.x, hi.x):
+				if image.get_pixel(x, y).r8 == 0:
+					continue
+				var p := first + Vector2(x, y) * step
+				var at := Vector3(p.x, 0, p.y)
+				var yaw := TankPit._yaw_for(game, at, _team)
+				var live := TankPit.footprint(at, yaw, dims).grow(1.0).grow(-0.5)
+				if live.intersects(solid):
+					image.set_pixel(x, y, Color.BLACK)
+					changed = true
+	if changed:
+		texture.update(image)
 
 func _clear_regions(regions: Array[Rect2]) -> bool:
 	var previous: PackedByteArray = _scheduler.previous_cells(_round_slot)

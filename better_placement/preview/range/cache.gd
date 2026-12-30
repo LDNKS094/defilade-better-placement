@@ -244,7 +244,6 @@ func _capture_boxes(arena: Arena) -> void:
 	for index: int in _changed_boxes:
 		if index < start:
 			_update_box(arena, index, dirty, stones)
-	_changed_boxes.clear()
 	for index in range(start, arena.boxes.size()):
 		_update_box(arena, index, dirty, stones)
 	if not stones.is_empty():
@@ -254,6 +253,15 @@ func _capture_boxes(arena: Arena) -> void:
 		var state: Array = states[slot]
 		if state.size() > 4:
 			state[4].boxes.merge(stones if slot.x == Tool.FOB else dirty)
+			if slot.x == Tool.TANKPIT:
+				state[4].pit_boxes.merge(_changed_boxes)
+				for index in range(start, arena.boxes.size()):
+					state[4].pit_boxes[index] = true
+	_changed_boxes.clear()
+
+func pit_box_changes(slot: Vector2i) -> Dictionary:
+	var state: Array = states.get(slot, [])
+	return state[4].pit_boxes if state.size() > 4 else {}
 
 func _update_box(arena: Arena, index: int, dirty: Dictionary, stones: Dictionary) -> void:
 	var old := _box_rects[index]
@@ -652,7 +660,7 @@ func key(tool: int) -> int:
 		"failed_search": _failed_search if outpost else Vector3.INF,
 		"failed_reach": SEARCH_RADIUS + snap_margin,
 		"road_blocks": _road_blocks if tool == Tool.FOB else {},
-		"terrain": _fob_terrain if tool == Tool.FOB else _terrain, "dug": _dug, "bases": _bases, "boxes": {},
+		"terrain": _fob_terrain if tool == Tool.FOB else _terrain, "dug": _dug, "bases": _bases, "boxes": {}, "pit_boxes": {},
 		"stone_foot": stone_foot if tool == Tool.FOB else Rect2(),
 		"shut": shut, "shut_feet": shut_bounds, "box_reach": box_reach,
 		"stakes": stakes, "staked_foot": Rect2(-stake_half, -stake_half, stake_half * 2.0, stake_half * 2.0),

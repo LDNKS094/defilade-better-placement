@@ -3,6 +3,8 @@ extends RefCounted
 # The local texture starts at the first base centre. Even pixels reproduce
 # the old samples. Line tools also resolve narrow gaps between equal corners.
 var _texture: ImageTexture
+var pit_image: Image
+var pit_origin := Vector2i.ZERO
 var _origin := Vector2i.ZERO
 var _width := 0
 var _pixels := PackedByteArray()
@@ -72,6 +74,9 @@ func _upload_texture(mask) -> void:
 		_texture = ImageTexture.create_from_image(image)
 	else:
 		_texture.update(image)
+	if mask._tool == CommandLayer.Tool.TANKPIT:
+		pit_image = image
+		pit_origin = _origin
 	mask._mat.set_shader_parameter("bp_detail", _texture)
 	mask._mat.set_shader_parameter("bp_grid", Vector3(_origin.x, _origin.y, _width))
 
