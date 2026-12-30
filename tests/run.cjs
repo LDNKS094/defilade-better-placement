@@ -433,7 +433,7 @@ function main(args) {
   }
   const profile = local('Godot/app_userdata/Defilade');
   fs.mkdirSync(profile,{recursive:true});
-  if (['routes.gd', 'upstream.gd', 'join.gd', 'road_planks.gd'].includes(probe) || inflight || splitInflight || pitPreview || bridges || rangeJobs || routeEndpoints) {
+  if (['routes.gd', 'upstream.gd', 'join.gd', 'road_planks.gd', 'follow.gd'].includes(probe) || inflight || splitInflight || pitPreview || bridges || rangeJobs || routeEndpoints) {
     write(path.join(profile, 'display.cfg'), '[reports]\nguide_seen=true\n');
     write(path.join(profile, 'help.cfg'), '[help]\nsupply_seen=true\n');
   }

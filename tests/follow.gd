@@ -221,6 +221,36 @@ func follow_edge_cache(c, b) -> Vector4i:
 	ref.free()
 	return Vector4i(first.x, first.y, cached.x, cached.y)
 
+func follow_pit_anomaly(c, b, tool: int, phase: int, i: int, target: Vector2, visible: bool, overflow: bool) -> Dictionary:
+	var candidates := 0
+	var resolved := 0
+	if not b._cells.is_empty():
+		var box: Rect2i = b._cells[0]
+		for y in range(box.position.y, box.end.y):
+			for k in range(y * b._n + box.position.x, y * b._n + box.end.x):
+				if b._cand[k] != 0:
+					candidates += 1
+					resolved += int(b._asked[k] != 0)
+	var hidden_parents: Array[String] = []
+	var parent: Node = b._pass.get_parent()
+	while parent != null:
+		if (parent is CanvasItem or parent is Node3D or parent is CanvasLayer) and not parent.get("visible"):
+			hidden_parents.append(str(parent.get_path()))
+		parent = parent.get_parent()
+	var aligned := {"active": bool(b._active), "tool": b._tool, "expected_tool": tool,
+		"team": b._team, "expected_team": c.team, "finite_target": target.is_finite(),
+		"cursor_error": b._cursor.distance_to(target)}
+	return {"phase": phase, "i": i, "frame": Engine.get_process_frames(),
+		"aligned_parts": aligned, "pass_in_tree_visible": b._pass.is_visible_in_tree(),
+		"hidden_parents": hidden_parents, "cursor_disc": str(b._disc()),
+		"sample_disc": str(b._discs[0]) if not b._discs.is_empty() else "",
+		"ground": str(c._test_ground), "target": str(target), "cursor": str(b._cursor),
+		"circle": str(b._mat.get_shader_parameter("bp_circle")), "published": str(b._published),
+		"visible": visible, "overflow": overflow, "pass_visible": b._pass.visible, "fade": b._fade,
+		"walking": b._walking, "project_move": b._project_move, "dirty": b._dirty,
+		"queued": RenderingServer.frame_pre_draw.is_connected(b._publish_move),
+		"asked_nonzero": resolved, "candidates": candidates}
+
 func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false, curved_stamp: bool = false) -> bool:
 	await wait_frames(1)
 	c.build_mode = false
@@ -245,6 +275,7 @@ func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false
 	var moved := 0
 	var hidden := 0
 	var stop_hidden := 0
+	var pit_anomalies: Array[Dictionary] = []
 	var overflow := 0
 	var error := -1.0
 	var peak_us := -1
@@ -385,9 +416,12 @@ func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false
 					var far := float(g.arena.half) - 12.0
 					distant = Vector2(far * direction, -far if start.y > 0.0 else far)
 				break
+			var out_of_buffer: bool = visible and c._bf_range_fade and b._published.distance_to(target) > b.BUFFER_M
+			if phase > 0 and tool == Tool.TANKPIT and (not visible or out_of_buffer):
+				pit_anomalies.append(follow_pit_anomaly(c, b, tool, phase, i, target, visible, out_of_buffer))
 			if phase > 0 and visible:
 				error = maxf(error, deviation)
-				if c._bf_range_fade and b._published.distance_to(target) > b.BUFFER_M:
+				if out_of_buffer:
 					overflow += 1
 			if moving:
 				var edit_index := -1
@@ -481,6 +515,8 @@ func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false
 		print("PROBE follow input ", label, " ground=", c._test_ground,
 				" start=", start, " cursor=", b._cursor, " published=", b._published, " offset=", offset,
 				" walking=", b._walking, " dirty=", b._dirty, " edge_wait=", b._detail != null and b._detail.waiting)
+	for anomaly in pit_anomalies:
+		print("PROBE follow PIT anomaly ", JSON.stringify(anomaly))
 	move_costs.sort()
 	var p95 := -1
 	var move_peak := -1
@@ -493,7 +529,38 @@ func follow_case(c, b, monitor, tool: int, brush: int, empty_stamp: bool = false
 			stop, stopped_us.x, stopped_us.y, stop_hidden, p95, move_peak, peak_us, peak_step, peak_step_us, "" if ok else " FAIL"])
 	return ok
 
+func _follow_ready() -> String:
+	var tree := get_tree()
+	var viewport := get_viewport()
+	var deadline := Time.get_ticks_msec() + 150000
+	var state := {}
+	while Time.get_ticks_msec() < deadline:
+		var command := g.command as CommandLayer
+		var scene: bool = not g._menu_backdrop and not g.match_over and is_instance_valid(command) and is_instance_valid(g.camera) and g.camera.is_current()
+		var loading := g.get_node_or_null("Loading") as CanvasLayer
+		var outgoing := g.get_node_or_null("LoadingGoing") as CanvasLayer
+		var clear := not (loading != null and loading.visible) and not (outgoing != null and outgoing.visible)
+		var unlocked: bool = not g._noinput and not tree.paused
+		var visible := is_instance_valid(command) and command.is_visible_in_tree()
+		state = {"scene": scene, "loading_clear": clear, "input_unlocked": unlocked, "command_visible": visible}
+		if scene and clear and unlocked and visible:
+			var at := viewport.get_visible_rect().get_center()
+			command.stage_pointer = at
+			var event := InputEventMouseMotion.new()
+			event.position = at
+			event.global_position = at
+			viewport.push_input(event, true)
+			if viewport.gui_get_hovered_control() == null:
+				print("PROBE follow ready frame=", Engine.get_process_frames(), " ", state)
+				return ""
+			state["viewport_unblocked"] = false
+		await tree.process_frame
+	return "Follow fixture did not become playable: " + str(state)
+
 func probe():
+	var problem := await _follow_ready()
+	if not problem.is_empty():
+		return problem
 	if TrenchBrush.is_line(STAMP) or not TrenchBrush.is_line(LINE) or TrenchBrush.width_of(LINE) <= 0.0:
 		return "Unexpected native stamp/line classification"
 	var c = g.command
