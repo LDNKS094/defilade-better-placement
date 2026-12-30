@@ -9,18 +9,27 @@ var _owner: Node
 var _waiting_seq := 0
 var _deadline := 0
 var _latest := 0
+# One authoritative transaction can be redelivered after an installation
+# failure. Never replay the edit itself or overwrite an intervening change.
+var _last_commit := {}
+var _failed_seq := 0
 
 func _init(api, owner: Node) -> void:
 	_api = api
 	_owner = owner
 
 func clear() -> void:
+	_last_commit.clear()
+	_failed_seq = 0
+	_end_wait()
+
+func _end_wait() -> void:
 	_waiting_seq = 0
 	_deadline = 0
 
 func update() -> void:
 	if _deadline > 0 and Time.get_ticks_msec() >= _deadline:
-		clear()
+		_end_wait()
 		_api.show_toast("Supply route confirmation timed out.", "warn")
 
 func request(f: Fob, source: Dictionary) -> bool:
@@ -39,6 +48,8 @@ func request(f: Fob, source: Dictionary) -> bool:
 	if stamp.is_empty():
 		return false
 	var intent := {"seq": _latest, "id": id, "request": request, "stamp": stamp}
+	if _failed_seq > 0:
+		intent["recover"] = _failed_seq
 	if not _api.in_battle(ACTION, intent):
 		_api.show_toast("Could not send supply route edit.", "warn")
 		return false
@@ -67,10 +78,26 @@ func battle_request(intent: Dictionary) -> void:
 	if (network != null and net == _owner._route_supply and is_instance_valid(layer)
 			and not world.match_over and is_instance_valid(f) and f.net == net
 			and f.team == layer.team and layer._ally_owns(f) and not request.is_empty()
-			and not str(intent.get("stamp", "")).is_empty() and intent.stamp == network.split_graph_stamp(net)):
-		result = network.split_commit(net, f, request)
-		if result.is_empty() and request.kind == "upstream":
-			reason = network.split_upstream_refusal(net, f, request.to, reason)
+			and not str(intent.get("stamp", "")).is_empty()):
+		var current: String = network.split_graph_stamp(net)
+		if intent.stamp == current:
+			result = network.split_commit(net, f, request)
+			if result.is_empty() and request.kind == "upstream":
+				reason = network.split_upstream_refusal(net, f, request.to, reason)
+			if not result.is_empty():
+				_last_commit = {"seq": seq, "id": id, "before": current,
+					"after": network.split_graph_stamp(net), "state": result.duplicate(true)}
+		elif (not _last_commit.is_empty() and intent.get("recover") == _last_commit.seq
+				and intent.stamp == _last_commit.before and current == _last_commit.after
+				and not current.is_empty()):
+			var original := _registered_fob(world, net, _last_commit.id)
+			if original == null or original.team != layer.team or not layer._ally_owns(original):
+				NetWorks.root(world, func(): return null, [NetWorks.Ev.CROSSINGS, TAG, {"seq": seq, "reason": reason}])
+				return
+			var retry := {"seq": seq, "id": _last_commit.id, "state": _last_commit.state,
+				"recover": _last_commit.seq}
+			NetWorks.root(world, func(): return null, [NetWorks.Ev.CROSSINGS, TAG, retry])
+			return
 	var reply := {"seq": seq, "reason": reason}
 	if not result.is_empty():
 		reply = {"seq": seq, "id": id, "state": result}
@@ -83,21 +110,25 @@ func receive(reply: Dictionary, net: SupplyNet) -> void:
 	var seq: int = reply.seq
 	var waiting := seq == _waiting_seq
 	if waiting:
-		clear()
+		_end_wait()
 	if reply.has("reason"):
 		if waiting:
 			_api.show_toast(reply.reason, "warn")
 		return
 
 	# Successful world events arrive in order, even after the UI stops waiting.
-	if seq <= int(net.get_meta("bp_route_last_applied", 0)):
+	if int(reply.get("recover", seq)) <= int(net.get_meta("bp_route_last_applied", 0)):
 		return
 	var f := _registered_fob(net.game, net, reply.get("id"))
 	var network = _owner._route_network
 	if f != null and network != null and network.split_install(net, f, reply.get("state")):
 		net.set_meta("bp_route_last_applied", seq)
-	elif waiting:
-		_api.show_toast("Supply route result could not be installed.", "warn")
+		_failed_seq = 0
+		if reply.has("recover"):
+			_api.show_toast("Supply routes restored. Check the route before editing again.", "warn")
+	else:
+		_failed_seq = int(reply.get("recover", seq))
+		_api.show_toast("Supply route update failed. Try editing again to refresh.", "warn")
 
 func _encode_request(world: Node, source: Dictionary) -> Dictionary:
 	match source.get("kind", "points"):

@@ -335,7 +335,7 @@ func _shared_case(network, channel, b: Fob, a: Fob, c: Fob) -> String:
 	var anchor_error := await _anchor_only_case(network, channel, b, c, a)
 	if not anchor_error.is_empty():
 		return anchor_error
-	var count := 19
+	var count := 20
 	var host: Dictionary = network.current(c)
 	var initial := join_preview_midway(network, b, c, host.roads, PackedVector2Array(), d, int(host.editable_count * 0.5))
 	if initial.is_empty() or not network.apply(b, initial.candidate) or not await _wait_reply(channel):
@@ -411,22 +411,31 @@ func _anchor_only_case(network, channel, b: Fob, host: Fob, upstream: Fob) -> St
 			var malformed: Dictionary = reply.state.duplicate(true)
 			malformed.rows.back()["base"] = "invalid late row"
 			var before: String = network.split_graph_stamp(net)
-			observed.append(not network.split_install(net, b, malformed)
-				and before == network.split_graph_stamp(net))
+			# Deliver only a damaged result. A new request must restore the committed
+			# transaction without applying a second edit to the battle graph.
+			var bad := reply.duplicate()
+			bad.state = malformed
+			channel._deadline = 1
+			channel.update()
+			original.call(bad)
+			observed.append(channel._failed_seq == reply.seq and before == network.split_graph_stamp(net))
+			return
 		original.call(reply))
 	var submitted: bool = network.apply(b, joined)
 	var replied := await _wait_reply(channel) if submitted else false
 	net.set_meta("bp_receive_route_points", original)
 	if not replied or observed != [true]:
 		return "Invalid final row was not rejected atomically"
+	if not channel.request(b, {"kind": "upstream", "to": upstream}) or not await _wait_reply(channel) or channel._failed_seq != 0:
+		return "Failed route installation did not recover on the next request"
 	var after: Dictionary = network.current(host)
 	if (not join_rejoin_routes(network, net, b, host, upstream, at)
 			or not network._solver.same_roads(route.roads, after.roads)
-			or not await _compare(host, 160, 18) or not await _compare(b, 161, 18)):
+			or not await _compare(host, 160, 19) or not await _compare(b, 161, 19)):
 		return "Anchor-only host change failed to replay"
 	if (not await _commit_upstream(network, channel, b, upstream)
 			or not network.current(host).shared_indices.is_empty()
-			or not await _compare(host, 162, 19) or not await _compare(b, 163, 19)):
+			or not await _compare(host, 162, 20) or not await _compare(b, 163, 20)):
 		return "Anchor-only host did not release its final user"
 	print("PROBE split anchor-only host, invalid final row atomic rejection and final user release passed")
 	return ""
