@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reduced frame stalls when previewing concrete bunkers near cliffs.
+- Improved how tank trench placement ranges follow the cursor during fast camera movement.
+
 - Fixed stuttering when previewing tank trenches in SoloSplit on maps with many buildings.
 
 - Fixed valid supply route edits being rejected when the game omitted a short final stretch of road.

@@ -19,6 +19,7 @@ var _index := 0
 var _queued_windows: Array[Rect2i] = []
 var _window_cells := PackedInt32Array()
 var _window_index := 0
+var _window_offset := Vector2i.ZERO
 
 func prepare(mask: BuildMask, box: Rect2i) -> void:
 	var _timing = mask.command._bf_placement._measure(&"range_samples")
@@ -88,6 +89,10 @@ func step_windows(mask: BuildMask, until: int, paused: bool) -> void:
 
 func _step_window(mask: BuildMask, until: int, paused: bool) -> void:
 	if _window_cells.is_empty():
+		if _batch == null:
+			_batch = mask.command._bf_placement._range_batch.new()
+		if _large == null:
+			_large = mask.command._bf_placement._large_range.new()
 		var box: Rect2i = _queued_windows.front()
 		var left := box.end.x
 		var right := box.position.x
@@ -109,12 +114,11 @@ func _step_window(mask: BuildMask, until: int, paused: bool) -> void:
 			mask.command._bf_placement._diagnostics.samples(_window_cells.size())
 		var top := _window_cells[0] / mask._n
 		var bottom := _window_cells[-1] / mask._n
-		if _batch == null:
-			_batch = mask.command._bf_placement._range_batch.new()
-		if _large == null:
-			_large = mask.command._bf_placement._large_range.new()
 		var area := Rect2i(left, top, right - left + 1, bottom - top + 1)
-		if mask._tool == Tool.TANKPIT:
+		if mask._tool == Tool.BUNKER_FORT:
+			_window_offset = area.position
+			_large.begin_fort(_batch, mask._origin + Vector2.ONE * BuildMask.CELL_M * 0.5, BuildMask.CELL_M, area)
+		elif mask._tool == Tool.TANKPIT:
 			_large.begin_pit(mask, _batch, _window_cells, area)
 		else:
 			_large.prepare_facility(mask, _batch, area)
@@ -124,7 +128,11 @@ func _step_window(mask: BuildMask, until: int, paused: bool) -> void:
 			_window_cells.clear()
 			_queued_windows.pop_front()
 		return
-	var advanced: int = _large._facilities.step(mask, _window_cells, _window_index, until, paused)
+	var advanced: int
+	if mask._tool == Tool.BUNKER_FORT:
+		advanced = _large._fort(mask, _window_cells, mask._px, mask._n, _window_offset, _window_index, until)
+	else:
+		advanced = _large._facilities.step(mask, _window_cells, _window_index, until, paused)
 	mask.asked += advanced - _window_index
 	_window_index = advanced
 	if _window_index == _window_cells.size():
@@ -138,11 +146,14 @@ func local_edges(mask) -> bool:
 		return TrenchBrush.is_line(mask._brush_kind)
 	return mask._tool in [Tool.BUNKER_FORT, Tool.MINE, Tool.CWALL, Tool.WIRE, Tool.TANKTRAP, Tool.HESCO]
 
-func sample_edges(mask, pending: PackedInt32Array, pixels: PackedByteArray, start: Vector2, width: int, box: Rect2i) -> void:
+func sample_edges(mask, pending: PackedInt32Array, pixels: PackedByteArray, start: Vector2, width: int, box: Rect2i, index: int) -> int:
 	if mask._tool == Tool.BUNKER_FORT:
-		_large.fort_edges(mask, _batch, pending, pixels, start, width, box)
-	else:
-		_batch.sample_edges(mask, pending, pixels, start, width, box)
+		var until: int = Time.get_ticks_usec() + mask.VISIBLE_US
+		if index == 0:
+			_large.begin_fort(_batch, start, 1.0, box)
+		return _large._fort(mask, pending, pixels, width, box.position, index, until)
+	_batch.sample_edges(mask, pending, pixels, start, width, box)
+	return pending.size()
 
 func next() -> int:
 	if _index == _pending.size():

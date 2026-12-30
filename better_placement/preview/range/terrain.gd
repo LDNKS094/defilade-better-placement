@@ -553,6 +553,17 @@ class RockIndex:
 					return true
 		return false
 
+# The fort sampler stays on the main thread. Bind the live terrain once per
+# arena instead of copying its rasters for each base and edge window.
+func fort_rock(r: Rect2) -> bool:
+	if not Terraces.on or Terraces.cur == null:
+		return false
+	if _hills != Terraces.cur:
+		_hills = Terraces.cur
+		_old_rect = UserArgs.args.has("--oldrockrect")
+		_rocks = RockIndex.new(_hills)
+	return _rock(r)
+
 func _rock(r: Rect2, foreground := false) -> bool:
 	var rocks := _front_rocks if foreground else _rocks
 	if _hills._px == 0:

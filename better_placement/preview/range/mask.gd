@@ -4,6 +4,9 @@ const Tool = CommandLayer.Tool
 const RADIUS_M := 54.0
 const BUFFER_M := 8.0
 const RECENTER_M := 4.0
+# While a large visible window owns the frame, reserve headroom below 4 ms
+# for dispatch and texture upload. Background work keeps the native budget.
+const VISIBLE_US := 3500
 
 # Four linear reads per sample. Keep the original 2 m kernel on the base grid.
 const FILTER := """
@@ -156,8 +159,8 @@ func _begin(t: int, side: int) -> void:
 		_push_fade()
 
 func _new_round(fresh: bool) -> void:
-	var held_pit: bool = not _background and _tool == Tool.TANKPIT and _round_slot.x == Tool.TANKPIT and _round_slot.y == _team and _sampling.windows_pending()
-	if not held_pit:
+	var held_window: bool = not _background and _tool in _ranges.LARGE and _round_slot.x == _tool and _round_slot.y == _team and _sampling.windows_pending()
+	if not held_window:
 		_sampling.cancel_windows()
 	_facility_extension = false
 	var _timing = command._bf_placement._measure(&"invalidation")
@@ -219,18 +222,18 @@ func _new_round(fresh: bool) -> void:
 	var current: PackedByteArray = saved[1] if fresh and not saved.is_empty() else _asked
 	if local and not fresh and CommandLayer.TOOL_FACILITY[_tool] < 0 and (_tool != Tool.OUTPOST or _cursor.is_finite()):
 		var visible_change := _clear_regions(changes)
-		if held_pit and not visible_change:
+		if held_window and _tool == Tool.TANKPIT and not visible_change:
 			visible_change = _sampling.pit_dependencies_changed(self, changes)
 		if not visible_change:
-			if held_pit and _visible_atlas != null:
+			if held_window and _visible_atlas != null:
 				_visible_atlas.bind_pit_view(self)
 				_visible_atlas.retrack_pit_view(_cells)
 			return
-		if held_pit:
+		if held_window:
 			_sampling.cancel_windows()
 		_restart_walk()
 	else:
-		if held_pit:
+		if held_window:
 			_sampling.cancel_windows()
 		if local and not fresh:
 			current = _asked.duplicate()
@@ -243,6 +246,9 @@ func _new_round(fresh: bool) -> void:
 	if monitor != null and not _background:
 		monitor.pending(self, false)
 	_restore_pixels(_cells)
+	# An obstacle refresh can replace the move queue before pre-draw.
+	if not fresh and _published.is_finite() and _tool in _ranges.LARGE and _projects_cursor():
+		_queue_projection(_discs[0])
 
 # Only edit the image already on screen. A move can have a different draft
 # window and a partially sampled buffer while this image is still visible.
@@ -348,7 +354,7 @@ func _restore_pixels(boxes: Array) -> void:
 	_visible_atlas = _scheduler.import_visible(self, boxes)
 	if _tool == Tool.TANKPIT and _visible_atlas != null:
 		_visible_atlas.bind_pit_view(self)
-	if CommandLayer.TOOL_FACILITY[_tool] >= 0 or _tool == Tool.TANKPIT:
+	if CommandLayer.TOOL_FACILITY[_tool] >= 0 or _tool in _ranges.LARGE:
 		_sampling.queue_windows(boxes)
 		_walking = _sampling.windows_pending()
 		_dirty = true
@@ -420,6 +426,8 @@ func _extend(more: Array[Vector3]) -> void:
 func _release_pit_view() -> void:
 	if not _background and _visible_atlas != null and _tool == Tool.TANKPIT:
 		_visible_atlas.release_pit_view()
+		if _detail != null:
+			_detail._clear_pit_test()
 
 func _stop_range() -> void:
 	_release_pit_view()
@@ -546,7 +554,10 @@ func _follow(view: Vector3) -> void:
 	_track_circle(view)
 	if not _discs.is_empty():
 		var d := _discs[0]
-		if Vector2(d.x - view.x, d.y - view.y).length_squared() <= RECENTER_M * RECENTER_M:
+		var threshold := RECENTER_M
+		if _tool in _ranges.LARGE and _sampling.windows_pending():
+			threshold = BUFFER_M
+		if Vector2(d.x - view.x, d.y - view.y).length_squared() <= threshold * threshold:
 			return
 	_move_region(_sample_disc(view))
 
@@ -585,7 +596,7 @@ func _projects_cursor() -> bool:
 	var point_cursor := not _background and _cursor.is_finite() and _tool in [Tool.TOWER, Tool.RADAR]
 	return not _discs.is_empty() and (
 		(_tool == Tool.FOB and _stake_free()) or (_tool == Tool.OUTPOST and _cursor.is_finite())
-		or (_tool == Tool.TANKPIT and _cursor.is_finite() and command._bf_range_fade) or point_cursor)
+		or (_tool in _ranges.LARGE and _cursor.is_finite() and command._bf_range_fade) or point_cursor)
 
 func _restart_walk() -> void:
 	if _quick:
@@ -636,7 +647,7 @@ func _cover_pointer() -> void:
 		_follow(Vector3(at.x, at.y, RADIUS_M))
 
 func _move_region(disc: Vector3) -> void:
-	if _tool == Tool.TANKPIT:
+	if _tool in _ranges.LARGE:
 		_sampling.cancel_windows()
 	if command._bf_placement._diagnostics != null:
 		command._bf_placement._diagnostics.pending(self, true)
@@ -654,6 +665,81 @@ func _move_region(disc: Vector3) -> void:
 				_px[cell] = 0
 	_restart_walk()
 	_restore_pixels(_cells)
+	if _tool in _ranges.LARGE and _projects_cursor():
+		_queue_projection(disc)
+
+func _queue_projection(disc: Vector3) -> void:
+	# A moving window can cross the buffer before its next idle slice. Project
+	# current answers only; leave the queued exact pass and dirty flag intact.
+	_project_move = Vector2(disc.x, disc.y) != _published
+	if _project_move and not RenderingServer.frame_pre_draw.is_connected(_publish_move):
+		RenderingServer.frame_pre_draw.connect(_publish_move)
+
+func _project_window_cells() -> bool:
+	# Never resurrect invalidated pixels or move the display to a mostly
+	# unknown window. A cold start must also have answers around the cursor.
+	var box: Rect2i = _cells[0]
+	var disc: Vector3 = _discs[0]
+	var center := Vector2i(((Vector2(disc.x, disc.y) - _origin) / CELL_M).floor())
+	center = center.clamp(box.position, box.end - Vector2i.ONE)
+	var active := 0
+	var resolved := 0
+	var missing := PackedInt32Array()
+	for y in range(box.position.y, box.end.y):
+		var row := y * _n
+		for k in range(row + box.position.x, row + box.end.x):
+			if not _cand[k]:
+				continue
+			active += 1
+			var answer := _asked[k]
+			_px[k] = 255 if answer == 2 else 0
+			if answer:
+				resolved += 1
+			elif _tool == Tool.TANKPIT:
+				missing.append(k)
+	if not missing.is_empty():
+		var start := Time.get_ticks_usec()
+		resolved += _fill_pit_projection(missing, center, ceili(active * 0.75) - resolved, start + IDLE_US / 2)
+		_spent(start)
+	return active > 0 and resolved * 4 >= active * 3 and _asked[center.y * _n + center.x] != 0
+
+# During a fast pan the next move may replace the queue before idle runs.
+# Resolve the cursor first, then finish snapshot answers to bridge
+# a small coverage gap. The normal walk skips these exact answers.
+func _fill_pit_projection(missing: PackedInt32Array, center: Vector2i, needed: int, until: int) -> int:
+	var k := center.y * _n + center.x
+	var filled := 0
+	if not _asked[k] and _cand[k]:
+		var p := _origin + (Vector2(center) + Vector2.ONE * 0.5) * CELL_M
+		var plan: TownPlan = game.arena.plan
+		var opened := plan != null and not plan._batch_on
+		if opened:
+			plan.batch_begin()
+		var clear: bool = _sampling._pit_clear(self, Vector3(p.x, 0, p.y), _team)
+		if opened:
+			plan.batch_end()
+		_asked[k] = 2 if clear else 1
+		_px[k] = 255 if clear else 0
+		filled += 1
+	if filled < needed and _visible_atlas != null:
+		var ready: bool = _visible_atlas.prepare_pit_base_view(self)
+		for cell in missing:
+			if Time.get_ticks_usec() >= until:
+				break
+			if cell == k:
+				continue
+			var code: int = _visible_atlas.pit_base_code(cell) if ready else 0
+			if (_visible_atlas._codes != null and code == _visible_atlas._codes.DIG_ONLY) or (code == 0 and _visible_atlas.pit_dig_only(self, cell)):
+				var at := _origin + (Vector2(cell % _n, cell / _n) + Vector2.ONE * 0.5) * CELL_M
+				code = 2 if _sampling.dig_clear(self, Vector3(at.x, 0, at.y)) else 1
+			if code == 1 or code == 2:
+				_asked[cell] = code
+				_px[cell] = 255 if code == 2 else 0
+				filled += 1
+				if filled >= needed:
+					break
+	asked += filled
+	return filled
 
 func _publish_move() -> void:
 	var _timing = command._bf_placement._measure(&"range_upload")
@@ -668,11 +754,18 @@ func _publish_move() -> void:
 		if _detail == null:
 			_detail = command._bf_placement._edge_view.new()
 			# Defer once at creation so the first complete view cannot starve.
-			if _tool == Tool.TANKPIT and not _published.is_finite() and _idle_frame == Engine.get_process_frames() and _range_us >= IDLE_US:
+			if (not moving and not _published.is_finite() and (_tool == Tool.TANKPIT or _tool in _ranges.QUICK)
+					and _idle_frame == Engine.get_process_frames() and _range_us >= IDLE_US):
 				RenderingServer.frame_pre_draw.connect(_publish_move)
 				return
+		if moving and _tool in _ranges.LARGE and _walking and not _project_window_cells():
+			_project_move = true # Retry when the base pass finishes.
+			return
 		if moving and _detail.snapshot(self, _visible_atlas):
-			if not _walking:
+			# Refresh once with all base cells before refining the last edges.
+			if _walking and _tool in _ranges.LARGE:
+				_project_move = true
+			elif not _walking:
 				RenderingServer.frame_pre_draw.connect(_publish_move)
 			_show_window()
 			_push_fade()
@@ -762,8 +855,14 @@ func _spent(start: int) -> void:
 func _background_due() -> bool:
 	if _background or _scheduler == null or command.spectating or game.get_tree().paused:
 		return false
+	# Input can change before tick installs the new foreground tool.
+	if _active and command.build_mode and command.tool != _tool:
+		return false
 	var frame := Engine.get_process_frames()
 	if _background_frame == frame or (_idle_frame == frame and _range_us >= IDLE_US):
+		return false
+	# The visible edge pass consumes the idle budget just before drawing.
+	if _active and not _walking and RenderingServer.frame_pre_draw.is_connected(_publish_move):
 		return false
 	return _scheduler.sites.pending() or _scheduler.tool >= 0 or _nest.pending() or _scheduler.edge_slot(command).x >= 0
 
@@ -778,7 +877,8 @@ func idle_step(paused := false) -> bool:
 	var _timing = command._bf_placement._measure(&"range_idle")
 	var start := Time.get_ticks_usec()
 	if _sampling != null and _sampling.windows_pending():
-		var until := start + IDLE_US - (_range_us if _idle_frame == Engine.get_process_frames() else 0)
+		var budget := VISIBLE_US if _tool in _ranges.LARGE and not _background else IDLE_US
+		var until := start + budget - (_range_us if _idle_frame == Engine.get_process_frames() else 0)
 		if (not paused and game._idle_spent()) or start >= until:
 			return false
 		if not command.build_mode or command.tool != _tool or command.team != _team:

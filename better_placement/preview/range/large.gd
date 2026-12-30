@@ -100,9 +100,8 @@ func prepare_facility(mask: BuildMask, grid, box: Rect2i) -> void:
 		_facilities = mask.command._bf_placement._facility_range.new()
 	_facilities.prepare(mask, self, box)
 
-func fort_edges(mask: BuildMask, grid, pending: PackedInt32Array, pixels: PackedByteArray, start: Vector2, width: int, box: Rect2i) -> void:
-	_window(grid, start + Vector2(box.position), 1.0, box.size)
-	_fort(mask, pending, pixels, width, box.position)
+func begin_fort(grid, origin: Vector2, step: float, box: Rect2i) -> void:
+	_window(grid, origin + Vector2(box.position) * step, step, box.size)
 
 func _window(grid, start: Vector2, step: float, size: Vector2i) -> void:
 	_grid = grid
@@ -149,11 +148,7 @@ func _point(at: Vector2, foot: Rect2) -> void:
 		for k in range(y * _width + lo.x, y * _width + hi.x):
 			_flags[k] |= BLOCK
 
-func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, stride: int, offset: Vector2i) -> void:
-	var arena: Arena = mask.game.arena
-	var net: SupplyNet = mask.game.supply
-	var r := FobBunker.REACH + 0.4
-	var foot := Rect2(-r, -r, r * 2, r * 2)
+func _mark_fort(mask: BuildMask, arena: Arena, net: SupplyNet, foot: Rect2, r: float) -> void:
 	_mark_fort_water(mask, foot)
 	if SupplyNet.shut_posts:
 		for rect: Rect2 in mask._ranges.shut_regions:
@@ -199,11 +194,21 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, 
 					if plan._seg_distance(p, road.a, road.b) < reach:
 						_flags[j * _width + i] |= BLOCK
 	_trenches(mask.game.trench, foot, mask._ranges)
-	if not HollowMountain.live.is_empty() and Terraces.cur != null:
-		_grid._rocks(Terraces.cur, r + Terraces.FOOT + 0.5)
+	if Terraces.on and not HollowMountain.live.is_empty() and Terraces.cur != null:
+		_grid._rocks(Terraces.cur, foot.size.length() * 0.5 + Terraces.FOOT + 0.5)
+
+func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, stride: int, offset: Vector2i, index := 0, until := 0) -> int:
+	var arena: Arena = mask.game.arena
+	var net: SupplyNet = mask.game.supply
+	var r := FobBunker.REACH + 0.4
+	var foot := Rect2(-r, -r, r * 2, r * 2)
+	if index == 0:
+		_mark_fort(mask, arena, net, foot, r)
 	var hills := Terraces.on and SupplyNet.rock_rule_on and Terraces.cur != null
 	var river := net.river != null
-	for k in pending:
+	while index < pending.size():
+		var k := pending[index]
+		index += 1
 		var x := k % stride - offset.x
 		var y := k / stride - offset.y
 		var flags := _flags[y * _width + x]
@@ -216,7 +221,7 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, 
 			if ok and hills:
 				ok = net.ground_y(Vector3(p.x, 0, p.y)) <= 0.1
 			if ok and (flags & GROUND):
-				ok = not Terraces.rect_on_rock(Rect2(p + foot.position, foot.size), 0.5)
+				ok = not _fort_water.fort_rock(Rect2(p + foot.position, foot.size))
 			if ok and (flags & BANK):
 				var water: int = _fort_water.basin_water(p)
 				if water == 1:
@@ -229,6 +234,9 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, 
 		if _step == BuildMask.CELL_M:
 			mask._asked[k] = 2 if ok else 1
 		pixels[k] = 255 if ok else 0
+		if until and (index & 7) == 0 and Time.get_ticks_usec() >= until:
+			break
+	return index
 
 # The shores are fixed for the lifetime of this mask. Only visit their
 # projected overlap with the base or half-grid window.
@@ -290,16 +298,37 @@ func _pit_direction(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foo
 	for k in pending:
 		test.call(k)
 
-func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot: Rect2, rot: int) -> Callable:
+# The detail pass owns a separate grid. Only prepare the remaining edge
+# rectangle when every point uses the same automatic orientation.
+func pit_edge_test(mask: BuildMask, pending: PackedInt32Array) -> Callable:
+	var lo := Vector2i.ONE * mask._n
+	var hi := Vector2i.ZERO
+	for k in pending:
+		var cell := Vector2i(k % mask._n, k / mask._n)
+		lo = lo.min(cell)
+		hi = hi.max(cell)
+	var box := Rect2i(lo * 2, (hi - lo) * 2 + Vector2i.ONE * 3)
+	var start := mask._origin + Vector2(box.position) + Vector2.ONE
+	var home: Vector3 = mask.game.arena.spawns[mask._team % mask.game.arena.spawns.size()]
+	var delta := start + Vector2(box.size) * 0.5 - Vector2(home.x, home.z)
+	if absf(absf(delta.x) - absf(delta.y)) <= (box.size.x + box.size.y) * 0.5 + EPS:
+		return Callable()
+	_window(mask.command._bf_placement._range_batch.new(), start, 1.0, box.size)
+	var yaw := TankPit._yaw_for(mask.game, Vector3(start.x, 0, start.y), mask._team)
+	var foot := TankPit.footprint(Vector3.ZERO, yaw, TankPit.dims_for(mask._team, mask.game))
+	return _pit_prepare(mask, pending, box, foot, posmod(roundi(yaw / (PI * 0.5)), 4), true)
+
+func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot: Rect2, rot: int, detail := false) -> Callable:
 	var arena: Arena = mask.game.arena
 	var tr: TrenchNet = mask.game.trench
 	var rect := foot.grow(1.0)
 	var ground := foot.grow(0.25) if TankPit.easy_place else rect
 	var live := rect.grow(-0.5)
 	var reach: float = mask._ranges._reach
-	_flags.fill(BLOCK)
-	for k in pending:
-		_flags[(k / mask._n - box.position.y) * _width + k % mask._n - box.position.x] = 0
+	if not detail:
+		_flags.fill(BLOCK)
+		for k in pending:
+			_flags[(k / mask._n - box.position.y) * _width + k % mask._n - box.position.x] = 0
 	for id in arena.box_indices_in(_bounds.grow(reach)):
 		var obstacle: Rect2 = mask._ranges._box_rects[id]
 		if obstacle.has_area():
@@ -354,9 +383,10 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 	for region: Rect2 in banks.dig_candidates:
 		_grid._mark(region, DIG)
 	var wet := arena.water != null and arena.water.has_water()
-	return func(k: int) -> void:
-		var x := k % mask._n - box.position.x
-		var y := k / mask._n - box.position.y
+	var stride := mask._n * (2 if detail else 1)
+	return func(k: int) -> bool:
+		var x := k % stride - box.position.x
+		var y := k / stride - box.position.y
 		var flags := _flags[y * _width + x]
 		var ok := not (flags & BLOCK)
 		if ok:
@@ -383,8 +413,10 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 				ok = not mask.game.supply._on_trench(Rect2(p + rect.position, rect.size))
 			if ok and (flags & (DIG | CELL | WAY | POINT | GROUND) or maxf(far.x, far.y) > arena.half - TrenchNet.CELL * 1.5):
 				ok = mask._sampling.dig_clear(mask, Vector3(p.x, 0, p.y), rot * PI * 0.5)
-		mask._asked[k] = 2 if ok else 1
-		mask._px[k] = 255 if ok else 0
+		if not detail:
+			mask._asked[k] = 2 if ok else 1
+			mask._px[k] = 255 if ok else 0
+		return ok
 
 func _way_clear(way: WayField, p: Vector2, foot: Rect2) -> bool:
 	if not TankPit.easy_place:

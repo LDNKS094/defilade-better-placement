@@ -9,11 +9,19 @@ var _origin := Vector2i.ZERO
 var _width := 0
 var _pixels := PackedByteArray()
 var _pending := PackedInt32Array()
+var _local := PackedInt32Array()
+var _local_box := Rect2i()
+var _local_index := 0
+var _pit_sampler
+var _pit_test: Callable
+var _pit_misses := 0
+var _pit_scanned := 0
 var _recent := {}
 var _used := {}
 var waiting := false
 
 func invalidate(changes: Array, origin: Vector2) -> void:
+	_clear_pit_test()
 	# Point keys lie on the one-metre grid between base sample centres.
 	if changes.is_empty():
 		_recent.clear()
@@ -26,7 +34,18 @@ func invalidate(changes: Array, origin: Vector2) -> void:
 				if local.has_point(Vector2(point)):
 					cache.erase(point)
 
+func _clear_pit_test() -> void:
+	_pit_test = Callable()
+	_pit_sampler = null
+	_pit_misses = 0
+	_pit_scanned = 0
+
 func reset() -> void:
+	_clear_pit_test()
+	if not _local.is_empty():
+		_used.clear()
+	_local.clear()
+	_local_index = 0
 	waiting = false
 	_pending.clear()
 
@@ -39,6 +58,8 @@ func snapshot(mask, atlas) -> bool:
 		return false
 	var n: int = mask._n
 	for k in _pending:
+		if atlas == null or atlas.prior_edges.is_empty():
+			break
 		var pos := Vector2i(k % n, k / n)
 		var old = atlas.prior_edges.get(pos / atlas.SIDE)
 		if old != null:
@@ -55,13 +76,16 @@ func publish(mask, atlas) -> bool:
 	if not waiting:
 		_build(mask, atlas)
 	if atlas == null:
-		_local_edges(mask)
+		if not _local_edges(mask):
+			waiting = true
+			return false
 	elif not _pending.is_empty():
 		_sample(mask, atlas)
 		if not _pending.is_empty():
 			waiting = true
 			return false
 	waiting = false
+	_clear_pit_test()
 	_upload_texture(mask)
 	_recent = _used
 	_used = {}
@@ -153,12 +177,28 @@ func _build(mask, atlas) -> void:
 						_pending.append(k)
 
 # Only evaluate new midpoints. Keep one window of exact answers.
-func _local_edges(mask) -> void:
-	var pending := PackedInt32Array()
+func _local_edges(mask) -> bool:
+	var first := _origin * 2
+	if _local.is_empty():
+		_queue_local(mask, first)
+	if _local.is_empty():
+		return true
+	var start: Vector2 = mask._origin + Vector2(first) + Vector2.ONE
+	var end: int = mask._sampling.sample_edges(mask, _local, _pixels, start, _width, _local_box, _local_index)
+	for i in range(_local_index, end):
+		var k := _local[i]
+		_used[first + Vector2i(k % _width, k / _width)] = _pixels[k]
+	_local_index = end
+	if end < _local.size():
+		return false
+	_local.clear()
+	_local_index = 0
+	return true
+
+func _queue_local(mask, first: Vector2i) -> void:
 	var n: int = mask._n
 	var lo := Vector2i.ONE * _width
 	var hi := Vector2i.ZERO
-	var first := _origin * 2
 	var offsets: Array = mask.command._bf_placement._edge_warm.OFFSETS
 	for cell in _pending:
 		var base := Vector2i(cell % n, cell / n) * 2
@@ -171,15 +211,11 @@ func _local_edges(mask) -> void:
 			if _recent.has(point):
 				_pixels[index] = _recent[point]
 			else:
-				pending.append(index)
+				_local.append(index)
 				lo = lo.min(local)
 				hi = hi.max(local)
 			_used[point] = _pixels[index]
-	if not pending.is_empty():
-		var start: Vector2 = mask._origin + Vector2(first) + Vector2.ONE
-		mask._sampling.sample_edges(mask, pending, _pixels, start, _width, Rect2i(lo, hi - lo + Vector2i.ONE))
-		for k in pending:
-			_used[first + Vector2i(k % _width, k / _width)] = _pixels[k]
+	_local_box = Rect2i(lo, hi - lo + Vector2i.ONE)
 	_pending.clear()
 
 func _write(x: int, y: int, bits: int) -> void:
@@ -190,17 +226,28 @@ func _write(x: int, y: int, bits: int) -> void:
 	_pixels[k + _width + 2] = 255 if bits & 8 else 0
 	_pixels[k + _width * 2 + 1] = 255 if bits & 16 else 0
 
+func pit_fallback(mask, point: Vector2i, at: Vector3) -> bool:
+	if _pit_test.is_valid():
+		return _pit_test.call(point.y * (2 * mask._n) + point.x)
+	_pit_misses += 1
+	return mask._sampling._pit_clear(mask, at, mask._team)
+
 func _sample(mask, atlas) -> void:
 	var plan = mask.game.arena.plan
 	var batch: bool = mask._tool == CommandLayer.Tool.TANKPIT and plan != null and not plan._batch_on
-	var until := Time.get_ticks_usec() + BuildMask.IDLE_US
+	var until: int = Time.get_ticks_usec() + (mask.VISIBLE_US if mask._tool == CommandLayer.Tool.TANKPIT else BuildMask.IDLE_US)
 	if mask._tool == CommandLayer.Tool.TANKPIT and atlas.detail != null:
 		atlas.detail.refresh_pit_query()
 	if batch:
 		plan.batch_begin()
+	# Wait for evidence of repeated snapshot misses before building a grid.
+	if _pit_misses >= maxi(12, _pit_scanned) and _pit_sampler == null and _pending.size() >= 16:
+		_pit_sampler = mask.command._bf_placement._large_range.new()
+		_pit_test = _pit_sampler.pit_edge_test(mask, _pending)
 	var n: int = mask._n
 	var offsets: Array = mask.command._bf_placement._edge_warm.OFFSETS
-	while not _pending.is_empty():
+	var remaining := _pending.size()
+	while not _pending.is_empty() and Time.get_ticks_usec() < until:
 		var k := _pending[_pending.size() - 1]
 		_pending.resize(_pending.size() - 1)
 		var pos := Vector2i(k % n, k / n)
@@ -217,7 +264,7 @@ func _sample(mask, atlas) -> void:
 				var point: Vector2i = pos * 2 + offsets[i]
 				if not _used.has(point):
 					var previous := (2 if old & (1 << i) else 1) if old else 0
-					_used[point] = _recent[point] if _recent.has(point) else atlas.edge_clear(mask, point, 0, previous, id)
+					_used[point] = _recent[point] if _recent.has(point) else atlas.edge_clear(mask, point, 0, previous, id, self)
 				if _used[point]:
 					bits |= 1 << i
 			# Retain exact foreground work across moves and tool switches.
@@ -227,7 +274,6 @@ func _sample(mask, atlas) -> void:
 				atlas.partial_edges[id] = partial
 			atlas.partial_edges[id][index] = bits | mask.command._bf_placement._edge_warm.MIXED
 		_write(pos.x, pos.y, bits)
-		if Time.get_ticks_usec() >= until:
-			break
+	_pit_scanned += remaining - _pending.size()
 	if batch:
 		plan.batch_end()

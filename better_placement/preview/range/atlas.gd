@@ -645,7 +645,7 @@ func finish_ground(mask, cell: Vector2i) -> int:
 		return 0
 	return _review_ground(mask, p, code)
 
-func edge_clear(mask, point: Vector2i, code := 0, previous := 0, front_tile := Vector2i(-1, -1)) -> bool:
+func edge_clear(mask, point: Vector2i, code := 0, previous := 0, front_tile := Vector2i(-1, -1), view = null) -> bool:
 	var p := _origin + (Vector2(point) + Vector2.ONE) * (CELL * 0.5)
 	var at := Vector3(p.x, 0, p.y)
 	if _tool == Tool.TANKPIT:
@@ -659,6 +659,8 @@ func edge_clear(mask, point: Vector2i, code := 0, previous := 0, front_tile := V
 				return mask._sampling.dig_clear(mask, at, INF, _team)
 		if code and code == _codes.DIG_ONLY:
 			return mask._sampling.dig_clear(mask, at, INF, _team)
+		if view != null:
+			return view.pit_fallback(mask, point, at)
 		return mask._sampling._pit_clear(mask, at, _team)
 	if previous:
 		var reused: int = mask._trench_update.answer(mask.game, p, previous)
