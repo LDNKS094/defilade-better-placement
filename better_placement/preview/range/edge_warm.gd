@@ -161,12 +161,19 @@ func _dispatch(atlas, mask, answers: PackedByteArray, until: int) -> void:
 		_tiles.reverse() # Review earlier imports first.
 		_stop = Semaphore.new()
 		_task = WorkerThreadPool.add_task(_sample.bind(_source, n, atlas.SIDE), false, "Placement edges")
+		if _task < 0:
+			# No worker owns these tickets. Never publish their uninitialized buffers.
+			for tile: Tile in _tiles:
+				if is_same(atlas.edges.get(tile.id), tile.ticket):
+					atlas.edges.erase(tile.id)
+			_tiles.clear()
+			_changed = true
+			push_error("Better Placement could not schedule edge sampling")
+			return
 	if _scan_index == _scan.size() and not _changed:
 		_scan.clear()
 		_scan_index = 0
-		if _scan_done == count * count:
-			_forget_retained_pit()
-			_source = null
+		_release_if_complete(atlas)
 
 func _sample(worker, n: int, stride: int) -> void:
 	for tile: Tile in _tiles:
@@ -230,3 +237,12 @@ func _review(atlas, mask, until: int) -> void:
 		_reviewed.clear()
 	if batch:
 		plan.batch_end()
+	_release_if_complete(atlas)
+
+# Keep the snapshot available until the last tickets have been reviewed.
+func _release_if_complete(atlas) -> void:
+	if _tiles.is_empty() and _scan.is_empty() and not _changed:
+		var count := ceili(float(atlas._side) / atlas.SIDE)
+		if _scan_done == count * count:
+			_forget_retained_pit()
+			_source = null

@@ -75,6 +75,8 @@ var _versions := {}
 var _waiting := {}
 
 func _event(data: Dictionary) -> void:
+	if _file == null:
+		return
 	if not _context.has("range_events"):
 		_context.range_events = []
 	_context.range_events.append(data)
@@ -133,7 +135,7 @@ func _report_display() -> void:
 
 func round_started(mask, fresh: bool, reuse: bool, local: bool, changes: Array[Rect2]) -> void:
 	var cache = mask._ranges
-	var slot := Vector2i(mask._tool, mask._team)
+	var slot: Vector2i = mask._round_slot
 	var state: Array = cache.states[slot]
 	var parts := {"rules": state[0], "geometry": cache._geometry, "boxes": cache._obstacles,
 			"facilities": hash(state[1]), "links": hash(state[2]), "posts": hash(state[3])}

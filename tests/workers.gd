@@ -200,6 +200,8 @@ func probe():
 	if error != "":
 		return error
 	scheduler.close()
+	if c._bf_placement.stop_range_jobs.is_connected(scheduler.close):
+		return "Closed scheduler still subscribed to range shutdown"
 	if atlas._task >= 0 or atlas._worker != null:
 		return "Unreaped worker"
 	print("PROBE interruption, road invalidation and shutdown passed")

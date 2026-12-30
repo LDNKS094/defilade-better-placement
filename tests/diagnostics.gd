@@ -75,6 +75,11 @@ func probe():
 	var m = bp._diagnostics
 	if m == null or not m.is_inside_tree():
 		return "Setting did not start monitor"
+	var manual := Vector2i(CommandLayer.Tool.OUTPOST, -c.team - 1)
+	var cache := {"states": {manual: [0, {}, {}, {}]}, "_geometry": 0, "_obstacles": 0, "_world": 0, "selected": 17}
+	m.round_started({"_round_slot": manual, "_team": c.team, "_tool": manual.x, "_ranges": cache, "_background": false}, true, false, false, [])
+	if not m._versions.has(manual) or m._versions[manual].rules != 17:
+		return "Diagnostics missed the selected outpost slot"
 	await wait_frames(7)
 	c.build_mode = true
 	c.tool = CommandLayer.Tool.WIRE

@@ -84,6 +84,9 @@ func close() -> void:
 	if closed:
 		return
 	closed = true
+	var stop: Signal = _front.command._bf_placement.stop_range_jobs
+	if stop.is_connected(close):
+		stop.disconnect(close)
 	var _timing = _front.command._bf_placement._measure(&"worker_shutdown")
 	_front._stop_range()
 	for atlas in _maps.values():
