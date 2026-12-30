@@ -20,6 +20,7 @@ var _near: Array = []
 var _single: Fob
 var _solo: bool
 var _water_review: bool
+var _banks
 var _min_side: float
 var _reach: float
 var _arena_half: float
@@ -152,6 +153,8 @@ func _prepare(mask: BuildMask) -> void:
 	_common(mask, h, SupplyNet.ROAD_CLEAR + h)
 	var shed := Facility.shed_ground(Vector3.ZERO, kind)
 	mask._scheduler.sites.apply(mask, grid, reach, shed, self)
+	if factory:
+		_banks = factory_banks(mask, grid, shed)
 	for rect: Rect2 in mask._ranges.shut_regions:
 		if rect.has_area():
 			grid._mark(Rect2(rect.position - shed.end, rect.size + shed.size), TURN)
@@ -222,6 +225,23 @@ func _prepare(mask: BuildMask) -> void:
 
 func _has_house_room(host: Fob) -> bool:
 	return Facility.house_room and host.house != null and host.house.b != null
+
+# Keep this independent of the per-cell flags. A blocked exit can require
+# testing other headings even when one heading already passed preheating.
+static func factory_banks(mask: BuildMask, grid, shed: Rect2):
+	var bp = mask.command._bf_placement
+	var probe = bp._checks.terrace.BankProbe.new()
+	var rivers: WaterNet = mask.game.arena.water
+	if not Terraces.on or not SupplyNet.rock_rule_on or Terraces.cur == null or (rivers != null and rivers.has_water()):
+		return probe
+	var radius := shed.position.abs().max(shed.end.abs()).length()
+	var bounds: Rect2 = grid._bounds.grow(radius + STEP * 0.5)
+	probe.bounds = bounds
+	var water = bp._range_terrain.new(null, false, Rect2(-0.5, -0.5, 1, 1))
+	for area: Rect2 in water.capture_facility_water(bounds):
+		if area.intersects(bounds, true):
+			probe.areas.append(area)
+	return probe
 
 func mark_terrain(mask: BuildMask, grid, reach: float, shed: Rect2) -> void:
 	if not Terraces.on or not SupplyNet.rock_rule_on or Terraces.cur == null:
@@ -308,4 +328,4 @@ func _answer(mask: BuildMask, k: int, factory: bool, kind: int, h: float) -> boo
 		review = review or _exits[offset] == 15 or edge + _reach >= _arena_half
 	if not review:
 		return true
-	return mask._angles.query(w, mask, true) if factory else Facility.placement_error(mask.game, w, mask._team, kind).is_empty()
+	return mask._angles.query(w, mask, _banks) if factory else Facility.placement_error(mask.game, w, mask._team, kind).is_empty()

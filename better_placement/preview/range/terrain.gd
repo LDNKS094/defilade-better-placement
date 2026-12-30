@@ -164,6 +164,11 @@ func capture_basin_water(bounds := Rect2()) -> Array[Rect2]:
 		for run: Array in CityCanal.here.runs:
 			var water := Rect2(run[0], Vector2.ZERO).expand(run[1]).grow(float(run[2]) + CityCanal.KERB)
 			var candidate := _review_centres(water, ground)
+			if bounds.has_area():
+				# A rotated shed can touch the canal and its broad-phase
+				# box at different points. Keep the entire run for previews.
+				regions.append(candidate)
+				continue
 			for limit in [box, feeder]:
 				var region: Rect2 = candidate.intersection(limit)
 				if region.has_area():

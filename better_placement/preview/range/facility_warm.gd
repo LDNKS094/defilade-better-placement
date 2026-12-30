@@ -93,7 +93,7 @@ func _advance(mask: BuildMask, until: int) -> void:
 		if tool == Tool.FACTORY:
 			var bp = mask.command._bf_placement
 			job.headings = bp._coverage.new(mask, bp).directions
-			job.probe = bp._checks.terrace.BankProbe.new()
+			job.probe = bp._facility_range.factory_banks(mask, job.grid, Facility.shed_ground(Vector3.ZERO, kind))
 		site.jobs[tool] = job
 	var grid = job.grid
 	var flags: PackedByteArray = grid._flags

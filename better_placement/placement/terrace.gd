@@ -1,17 +1,30 @@
 extends RefCounted
 
-# Shared only by successive headings at one factory position.
+# A factory window owns the candidate areas. Only the hit is per position.
 class BankProbe:
 	var hit := Vector2.INF
+	var bounds: Rect2
+	var areas: Array[Rect2] = []
+
+	func dry(rect: Rect2) -> bool:
+		if not bounds.encloses(rect):
+			return false
+		for area in areas:
+			if rect.intersects(area, true):
+				return false
+		return true
 
 static func check(at: Vector3, ground: Rect2, parts: Array, frame: Transform2D, geometry: GDScript, probe: BankProbe = null) -> String:
 	if not Terraces.on or not SupplyNet.rock_rule_on or Terraces.cur == null:
 		return ""
 	if is_zero_approx(frame.x.x) or is_zero_approx(frame.x.y):
+		var footprint := frame * ground
+		if probe != null and probe.dry(footprint) and Terraces.cur.terrace_at(Vector2(at.x, at.z)) == null:
+			return "AGAINST THE CLIFF" if Terraces.rect_on_rock(footprint, 0.5) else ""
 		var turned := []
 		for part: Array in parts:
 			turned.append([frame * part[0], part[1]])
-		return SupplyNet.rock_error(at, frame * ground, turned)
+		return SupplyNet.rock_error(at, footprint, turned)
 	var ts: TerraceSet = Terraces.cur
 	var top = ts.terrace_at(Vector2(at.x, at.z))
 	if top == null:
@@ -53,7 +66,8 @@ static func _top_part(ts: TerraceSet, top, room: Rect2, footprint: Rect2, tight:
 
 
 static func _lowland(ts: TerraceSet, ground: Rect2, frame: Transform2D, geometry: GDScript, probe: BankProbe) -> String:
-	if CityCanal.here != null:
+	var dry := probe != null and probe.dry(frame * ground)
+	if not dry and CityCanal.here != null:
 		var inner := ground.grow(-0.1)
 		if geometry.intersects(frame, inner, CityCanal.box) or geometry.intersects(frame, inner, CityCanal.feeder.grow(16.0)):
 			for run: Array in CityCanal.here.runs:
@@ -63,7 +77,7 @@ static func _lowland(ts: TerraceSet, ground: Rect2, frame: Transform2D, geometry
 	var cells := Vector2i((ground.size / 3.0).ceil()).max(Vector2i.ONE)
 	var step := ground.size / Vector2(cells)
 	var reach := 0.5 + step.length() * 0.5
-	if not OasisPool.all.is_empty() or DesertStream.here != null:
+	if not dry and (not OasisPool.all.is_empty() or DesertStream.here != null):
 		# Retest the nearest sample on this heading's own lattice. A
 		# previous hit changes the order only, never the water verdict.
 		var first := Vector2i(-1, -1)
