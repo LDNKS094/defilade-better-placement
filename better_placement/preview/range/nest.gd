@@ -109,7 +109,7 @@ func answer(c: CommandLayer, k: int) -> int:
 		var site := c.trench.nest_lip(Vector3(p.x, 0, p.y), c.team, Vector3.ZERO, NO_BAY)
 		c.trench.remove_meta("bp_nest_preview")
 		if not site.is_empty():
-			result = 2 if site.ok else 1
+			result = 2 if site.ok and not CommandLayer.DEFEND_LINE.closed(c.game, site.at, c.team) else 1
 	answers[k] = result
 	return result
 

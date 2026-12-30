@@ -163,12 +163,15 @@ func resolve(mask: BuildMask, cell: int) -> void:
 func query(mask, at: Vector3) -> bool:
 	if mask._tool == Tool.FACTORY:
 		mask._dirty = true
-		return mask._angles.query(at, mask)
+		return not CommandLayer.DEFEND_LINE.closed(mask.game, at, mask._team) and mask._angles.query(at, mask)
 	var c: CommandLayer = mask.command
 	var p := Vector2(at.x, at.z)
 	if mask._tool == Tool.HMG:
 		var site := c.trench.nest_lip(at, c.team)
-		return c.trench.can_place_nest(c.trench.cell_of(at)) if site.is_empty() else site.ok
+		if not site.is_empty():
+			return site.ok and not CommandLayer.DEFEND_LINE.closed(c.game, site.at, c.team)
+		var cell := c.trench.cell_of(at)
+		return not CommandLayer.DEFEND_LINE.closed(c.game, c.trench.centre_of(cell), c.team) and c.trench.can_place_nest(cell)
 	if mask._tool == Tool.TANKPIT:
 		return _pit_clear(mask, at)
 	if mask._tool == Tool.OUTPOST:
@@ -198,7 +201,7 @@ func query(mask, at: Vector3) -> bool:
 			return c._stamp_ok(c._stamp_at(p))
 		var radius := TrenchBrush.width_of(mask._brush_kind) * 0.5 + 0.15
 		var tr := c.trench
-		if maxf(absf(p.x), absf(p.y)) > tr.half - TrenchBrush.EDGE:
+		if CommandLayer.DEFEND_LINE.closed(c.game, at, c.team) or maxf(absf(p.x), absf(p.y)) > tr.half - TrenchBrush.EDGE:
 			return false
 		if mask._tool == Tool.TRENCH and c._bf_crossing_brush(mask._brush_kind) and tr._on_way(at, radius - TrenchNet.WAY_SHOULDER):
 			var frame := Engine.get_process_frames()
@@ -240,6 +243,8 @@ func _pit_clear(mask, at: Vector3, _team := -1) -> bool:
 		_team = mask._team
 	var arena: Arena = game.arena
 	var trench: TrenchNet = game.trench
+	if mask._ranges.defense != null and mask._ranges.defense.closed(Vector2(at.x, at.z)):
+		return false
 	if absf(at.x) > arena.half - 6.0 or absf(at.z) > arena.half - 6.0:
 		return false
 	var yaw := TankPit._yaw_for(game, at, _team)
@@ -346,6 +351,8 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 	return GroundResult.CLEAR
 
 func outpost_clear(c: CommandLayer, cache, at: Vector3, ground_screened := false, full_ring := false) -> bool:
+	if CommandLayer.DEFEND_LINE.closed(c.game, at, c.team):
+		return false
 	var ui = c.op_place()
 	var p: Vector3 = ui.snap(at)
 	# Keep native eligibility for ruins and explicit links outside the cached candidates.

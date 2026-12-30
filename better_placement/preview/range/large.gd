@@ -207,6 +207,8 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, 
 		if ok:
 			var p := _origin + Vector2(x, y) * _step
 			ok = maxf(absf(p.x), absf(p.y)) + r + 2.0 <= arena.half
+			if ok and mask._ranges.defense != null:
+				ok = not mask._ranges.defense.closed(p)
 			if ok and hills:
 				ok = net.ground_y(Vector3(p.x, 0, p.y)) <= 0.1
 			if ok and (flags & GROUND):
@@ -358,6 +360,8 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 			var base := Rect2(p + ground.position, ground.size)
 			var far := base.position.abs().max(base.end.abs())
 			ok = maxf(absf(p.x), absf(p.y)) <= arena.half - 6.0 and maxf(far.x, far.y) <= arena.half - 3.0
+			if ok and mask._ranges.defense != null:
+				ok = not mask._ranges.defense.closed(p)
 			if ok and flags & GROUND:
 				ok = arena.ground_free(base, 0)
 			elif ok:

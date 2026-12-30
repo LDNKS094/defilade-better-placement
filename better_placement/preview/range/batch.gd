@@ -305,11 +305,19 @@ func _grid(mask: BuildMask, box: Rect2i, pending: PackedInt32Array) -> void:
 					built = true
 				var flags := _flags[(y - first.y) * _width + x - first.x]
 				var cell := Vector2i(x, y)
-				_surface[id] = KNOWN | (_nest_bits(tr, cell, flags) if nest else _grid_bits(tr, cell, flags))
+				_surface[id] = KNOWN | _surface_bits(mask, tr, cell, flags)
 			if not (_surface[id] & bit):
 				answer = 2
 		mask._asked[k] = answer
 		mask._px[k] = 255 if answer == 2 else 0
+
+# Surface tools test the snapped trench cell, not the cursor sample.
+func _surface_bits(mask, tr: TrenchNet, cell: Vector2i, flags: int) -> int:
+	if mask._ranges.defense != null:
+		var w := tr.centre_of(cell)
+		if mask._ranges.defense.closed(Vector2(w.x, w.z)):
+			return BLOCK
+	return _nest_bits(tr, cell, flags) if mask._tool == Tool.HMG else _grid_bits(tr, cell, flags)
 
 # TrenchNet.can_place_nest checks roads and parapets but ignores ordinary boxes.
 func _nest_bits(tr: TrenchNet, cell: Vector2i, flags: int) -> int:
@@ -412,7 +420,7 @@ func sample_edges(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByte
 					_grid_window(mask, tr, first, end)
 					built = true
 				var local := cell - first
-				bits = KNOWN | _grid_bits(tr, cell, _flags[local.y * _width + local.x])
+				bits = KNOWN | _surface_bits(mask, tr, cell, _flags[local.y * _width + local.x])
 				_surface[id] = bits
 			pixels[k] = 255 if not (bits & bit) else 0
 		return
@@ -463,6 +471,8 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 			var p := _origin + Vector2(x, y) * _step
 			var w := Vector3(p.x, 0, p.y)
 			ok = maxf(absf(p.x), absf(p.y)) <= edge
+			if ok and mask._ranges.defense != null:
+				ok = not mask._ranges.defense.closed(p)
 			if ok and flags & POINT:
 				ok = not tr._on_point(w, radius)
 			if ok and flags & ROAD and tr._on_way(w, road_pad):

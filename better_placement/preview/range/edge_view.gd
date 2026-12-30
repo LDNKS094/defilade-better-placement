@@ -110,6 +110,10 @@ func _build(mask, atlas) -> void:
 	const Tool = CommandLayer.Tool
 	var lines: bool = mask._tool in [Tool.TRENCH, Tool.WIRE, Tool.TANKTRAP, Tool.HESCO]
 	var pit: bool = mask._tool == Tool.TANKPIT
+	var defense = mask._ranges.defense
+	var radius := BuildMask.CELL_M * 0.5
+	if mask._tool in [Tool.MINE, Tool.CWALL]:
+		radius += TrenchNet.CELL * 0.5
 	var extra := PackedByteArray()
 	if lines:
 		extra = mask.command._bf_placement._range_batch.new().line_detail(mask, box)
@@ -134,6 +138,9 @@ func _build(mask, atlas) -> void:
 						var a := source[k]
 						if a == source[k + 1] and a == source[k + n] and a == source[k + n + 1]:
 							var thin := lines and extra[(y - box.position.y) * box.size.x + x - box.position.x] != 0
+							if not thin and defense != null:
+								var center: Vector2 = mask._origin + Vector2(x + 1, y + 1) * BuildMask.CELL_M
+								thin = defense.crosses(center, radius)
 							if not thin and (not (lines or pit) or not _near_edge(source, k, n)):
 								continue
 							if warm and atlas.partial_edges.has(id):

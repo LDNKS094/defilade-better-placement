@@ -47,12 +47,14 @@ var _house := PackedByteArray()
 var _lock := Mutex.new()
 var _ready := {}
 # Main thread only. The first published tile fences all writes to the obstacle layers.
+var _defense
 var can_query := false
 var _focus: Array[Vector2i] = []
 var _cancelled := false
 
 func capture(mask, zones: Array[Vector3]) -> void:
 	var timing = mask.command._bf_placement._measure(&"worker_capture")
+	_defense = mask._ranges.defense
 	_pit = mask._tool == CommandLayer.Tool.TANKPIT
 	_scale = 2 if mask.command._bf_range_fade else 1
 	_cell = BuildMask.CELL_M / _scale
@@ -332,6 +334,8 @@ func mark_fob_obstacles(box: Rect2i, answers: PackedByteArray) -> void:
 				answers[k] = BLOCKED
 
 func fob_answer(at: Vector2, k: int, foreground := false) -> int:
+	if _defense != null and _defense.closed(at):
+		return BLOCKED
 	if absf(at.x) + _fh + 4.4 > _half or at.y - _fh - 4.4 < -_half or at.y + _door + 3.0 > _half:
 		return BLOCKED
 	if _house[k]:
@@ -410,6 +414,8 @@ func _pit_obstacles() -> void:
 		_mark_way(way[0], way[1], way[2])
 
 func _pit_answer(at: Vector2, k: int, foreground := false) -> int:
+	if _defense != null and _defense.closed(at):
+		return BLOCKED
 	if maxf(absf(at.x), absf(at.y)) > _half - 6.0:
 		return BLOCKED
 	var d := at - _spawn

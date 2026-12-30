@@ -287,7 +287,7 @@ func step(mask: BuildMask, pending: PackedInt32Array, index: int, until: int, pa
 			ok = _answer(mask, k, factory, kind, h)
 		elif _mode == DOCKS:
 			var p: Vector2 = mask._sampling._point(mask, k)
-			ok = DocksVisual.placement_error(g, Vector3(p.x, 0, p.y), team).is_empty()
+			ok = (mask._ranges.defense == null or not mask._ranges.defense.closed(p)) and DocksVisual.placement_error(g, Vector3(p.x, 0, p.y), team).is_empty()
 		mask._asked[k] = 2 if ok else 1
 		mask._px[k] = 255 if ok else 0
 		index += 1
@@ -305,6 +305,8 @@ func _answer(mask: BuildMask, k: int, factory: bool, kind: int, h: float) -> boo
 	if flags & BLOCK:
 		return false
 	var p := _origin + Vector2(x, y) * STEP
+	if mask._ranges.defense != null and mask._ranges.defense.closed(p):
+		return false
 	var w := Vector3(p.x, 0, p.y)
 	var edge := maxf(absf(p.x), absf(p.y))
 	if kind == Facility.Kind.HELIPAD and Terraces.on and SupplyNet.ground_y(w) > 0.1:

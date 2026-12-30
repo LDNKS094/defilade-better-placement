@@ -2,6 +2,23 @@ extends RefCounted
 
 # Shared world snapshot. Front and background walkers own separate active slots.
 const Tool = CommandLayer.Tool
+# DefendLine.plane resolves campaign nodes on the main thread. Workers
+# retain only the immutable origin and normal for their generation.
+class Defense:
+	var plane: PackedVector2Array
+
+	func _init(value: PackedVector2Array) -> void:
+		plane = value
+
+	func closed(point: Vector2) -> bool:
+		return (point - plane[0]).dot(plane[1]) < 0.0
+
+	# Equal blocked corners can hide a legal midpoint on the open side.
+	func crosses(center: Vector2, radius: float) -> bool:
+		var normal := plane[1]
+		return absf((center - plane[0]).dot(normal)) <= radius * (absf(normal.x) + absf(normal.y))
+
+var defense: Defense
 var base_tools: Array[int] = []
 const SEARCH_RADIUS := 0.06
 const OUTPOST_FOOT_RADIUS := OutpostPlan.PIT_MAX + 1.4
@@ -418,6 +435,11 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 	var net = g.supply
 	var tr: TrenchNet = g.trench
 	_team = c.team
+	var plane := CommandLayer.DEFEND_LINE.plane(g, _team)
+	if plane.is_empty():
+		defense = null
+	elif defense == null or defense.plane != plane:
+		defense = Defense.new(plane)
 	stake_free = net.stake_free()
 	at_cap = net.at_base_cap(_team)
 	_main = HescoFob.main_now() or net.hq_due_now(_team)
@@ -598,6 +620,8 @@ func shut_feet(tool: int) -> Array[Rect2]:
 func key(tool: int) -> int:
 	var outpost := tool == Tool.OUTPOST
 	var context := [_force]
+	if defense != null:
+		context.append(defense.plane)
 	if outpost:
 		# A different upstream or ruin can change which native placement rule applies.
 		context.append_array([_gates, selected, _ruins])

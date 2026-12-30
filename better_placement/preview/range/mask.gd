@@ -760,7 +760,7 @@ func _key_now() -> int:
 			_nest.refresh(command, _ranges, stamp)
 		return stamp
 	var key := super._key_now()
-	return hash([key, _brush_kind if _cursor.is_finite() else -1, game.trench.works.size(), _ranges.obstacle_key(game.arena)])
+	return hash([key, _brush_kind if _cursor.is_finite() else -1, game.trench.works.size(), _ranges.obstacle_key(game.arena), CommandLayer.DEFEND_LINE.plane(game, _team)])
 
 func _spent(start: int) -> void:
 	var frame := Engine.get_process_frames()

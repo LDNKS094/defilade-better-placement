@@ -37,6 +37,8 @@ static func check_site(c: CommandLayer, at: Vector3, yaw: float, slices: Callabl
 	var g = c.game
 	if g == null or g.arena == null or g.trench == null:
 		return "NO GROUND"
+	if CommandLayer.DEFEND_LINE.closed(g, at, c.team):
+		return CommandLayer.DEFEND_LINE.WORD
 	var half: float = g.arena.half - 6.0
 	if absf(at.x) > half or absf(at.z) > half:
 		return "OFF MAP"

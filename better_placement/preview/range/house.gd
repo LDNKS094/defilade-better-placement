@@ -74,6 +74,9 @@ func sample(mask, cell: int, houses_only := false) -> int:
 	var main: bool = mask._ranges._main
 	var half: float = game.arena.half
 	var h := Fob.foot_half(main)
+	if mask._ranges.defense != null and mask._ranges.defense.closed(p):
+		pending = -1
+		return 1
 	if absf(p.x) + h + 4.4 > half or p.y - h - 4.4 < -half or p.y + Fob.door_off(main) + 3.0 > half:
 		pending = -1
 		return 1
