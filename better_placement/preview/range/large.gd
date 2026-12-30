@@ -6,10 +6,11 @@ const BLOCK := 1
 const CELL := 2
 const POINT := 4
 const WAY := 8
-const GROUND := 16 # Includes the raster's ROCK bit and park exceptions.
+const GROUND := 16 # RangeBatch.ROCK
 const EPS := 0.001
 const BANK := 32
 const DIG := 64
+const PARK := 128
 
 var _grid
 var _step: float
@@ -79,6 +80,7 @@ func step_pit(mask: BuildMask, until: int, paused: bool) -> bool:
 	return _pit_groups.is_empty()
 
 var _facilities
+var _pit_rocks
 var _fort_water
 var _fort_water_regions: Array[Rect2] = []
 
@@ -362,7 +364,7 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 		if not _bounds.grow(reach).intersects(other):
 			continue
 		if arena._is_park(other):
-			_grid._mark(other.grow(reach), GROUND)
+			_grid._mark(other.grow(reach), PARK)
 		else:
 			_block(other, ground)
 	var plan := arena.plan
@@ -390,6 +392,9 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 		_grid._rocks(Terraces.cur, reach + Terraces.FOOT + 0.5)
 	_trenches(tr, rect, mask._ranges)
 	var banks = mask._ranges.pit_water(mask)
+	# Keep the live rock index off the water snapshot shared with workers.
+	if _pit_rocks == null:
+		_pit_rocks = mask.command._bf_placement._range_terrain.new(null, false)
 	for region: Rect2 in banks.pit_candidates:
 		_grid._mark(region.grow(banks.WATER_EPS), BANK)
 	for region: Rect2 in banks.dig_candidates:
@@ -408,10 +413,13 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 			ok = maxf(absf(p.x), absf(p.y)) <= arena.half - 6.0 and maxf(far.x, far.y) <= arena.half - 3.0
 			if ok and mask._ranges.defense != null:
 				ok = not mask._ranges.defense.closed(p)
-			if ok and flags & GROUND:
+			if ok and flags & PARK:
+				# Native park exceptions depend on the complete footprint.
 				ok = arena.ground_free(base, 0)
 			elif ok:
-				if wet:
+				if flags & GROUND:
+					ok = not _pit_rocks.ground_rock(base)
+				if ok and wet:
 					ok = arena.water.rect_dry(base, Arena.WATER_MARGIN)
 				if ok and flags & BANK:
 					var answer: int = banks.pit_water(p, rot)
@@ -423,7 +431,7 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 				ok = _way_clear(way, p, foot)
 			if ok and flags & CELL:
 				ok = not mask.game.supply._on_trench(Rect2(p + rect.position, rect.size))
-			if ok and (flags & (DIG | CELL | WAY | POINT | GROUND) or digging.get_bit(x, y) or maxf(far.x, far.y) > arena.half - TrenchNet.CELL * 1.5):
+			if ok and (flags & (DIG | CELL | WAY | POINT | GROUND | PARK) or digging.get_bit(x, y) or maxf(far.x, far.y) > arena.half - TrenchNet.CELL * 1.5):
 				ok = mask._sampling.dig_clear(mask, Vector3(p.x, 0, p.y), rot * PI * 0.5)
 		if not detail:
 			mask._asked[k] = 2 if ok else 1
