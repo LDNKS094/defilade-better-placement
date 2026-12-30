@@ -15,6 +15,11 @@ const FULL_REVIEW := 3
 const WATER_EPS := 0.003
 const WATER_BUCKET := 32.0
 var _water_offsets := PackedVector2Array()
+var _pit_origins := PackedVector2Array()
+var _pit_offsets: Array[PackedVector2Array] = []
+var _pit_canals: Array[Array] = []
+var pit_candidates: Array[Rect2] = []
+var dig_candidates: Array[Rect2] = []
 var _water_samples: Rect2
 var _pool_reach: float
 var _stream_reach: float
@@ -38,6 +43,8 @@ func _init(mask, pit: bool, water_foot := Rect2()) -> void:
 		_base = water_foot
 		_prepare_water_samples()
 		return
+	if mask == null:
+		return
 	var game = mask.game
 	var water: WaterNet = game.arena.water
 	if water != null and water.has_water() and (pit or game.supply.river != null):
@@ -58,10 +65,10 @@ func _init(mask, pit: bool, water_foot := Rect2()) -> void:
 				_prepare_top_part(_base, 0.0, 3.0, true)
 			_prepare_water_samples()
 
-func _prepare_water_samples() -> void:
+func _prepare_water_samples(pad := 0.5) -> void:
 	var count := Vector2i((_base.size / 3.0).ceil().max(Vector2.ONE))
 	var step := _base.size / Vector2(count)
-	_pool_reach = step.length() * 0.5 + 0.5
+	_pool_reach = step.length() * 0.5 + pad
 	_stream_reach = _pool_reach + 0.5
 	for y in count.y:
 		for x in count.x:
@@ -153,12 +160,27 @@ func capture_facility_water(bounds: Rect2) -> Array[Rect2]:
 	_water_samples = _base
 	return capture_basin_water(bounds)
 
+# OasisPool.by tests one point and an unshrunk canal square. Only
+# nominate cells here, leaving the actual shore test to the live query.
+func point_water_regions(bounds: Rect2, radius: float) -> Array[Rect2]:
+	_pool_reach = radius
+	_stream_reach = radius + 0.5
+	_water_samples = Rect2()
+	var regions := _capture_pools(true)
+	regions.append_array(_capture_stream(bounds))
+	regions.append_array(_capture_canals(bounds, Rect2().grow(radius)))
+	return regions
+
 func capture_basin_water(bounds := Rect2()) -> Array[Rect2]:
 	var regions: Array[Rect2] = []
 	regions.append_array(_capture_pools(bounds.has_area()))
 	regions.append_array(_capture_stream(bounds))
+	regions.append_array(_capture_canals(bounds, _base.grow(-0.1)))
+	return regions
+
+func _capture_canals(bounds: Rect2, ground: Rect2) -> Array[Rect2]:
+	var regions: Array[Rect2] = []
 	if CityCanal.here != null:
-		var ground := _base.grow(-0.1)
 		var box := _review_centres(CityCanal.box, ground)
 		var feeder := _review_centres(CityCanal.feeder.grow(16.0), ground)
 		for run: Array in CityCanal.here.runs:
@@ -175,6 +197,47 @@ func capture_basin_water(bounds := Rect2()) -> Array[Rect2]:
 					_canals.append(region)
 	regions.append_array(_canals)
 	return regions
+
+# A quarter turn swaps the grid axes but preserves the sampling radius.
+# Share one bank index over the union of the four sample windows.
+func capture_pit_water(grounds: Array[Rect2]) -> void:
+	# The digging grid snaps to trench centres and needs a wider dry bank.
+	# Use the full water buckets even when a bucket is dry for the smaller pad.
+	var cover := grounds[0]
+	for ground in grounds:
+		cover = cover.merge(ground)
+	cover = cover.grow(TrenchNet.CELL * 0.5)
+	_pool_reach = TrenchNet.CELL * 0.5 + TrenchNet.DRY
+	_stream_reach = _pool_reach + 0.5
+	_water_samples = cover
+	dig_candidates = _capture_pools(true)
+	dig_candidates.append_array(_capture_stream(Rect2(), true))
+	dig_candidates.append_array(_capture_canals(Rect2(), cover.grow(_pool_reach)))
+	_canals = []
+	if TrenchNet.hall_works_on:
+		for m in HollowMountain.live:
+			# floor_at uses one-metre texels, wet_or_rock uses m._px.
+			var extent := Vector2(m._tw, m._th).max(Vector2(m._w, m._h) * m._px)
+			var hall := Rect2(m.mid + Vector2(m._x0, m._z0), extent)
+			dig_candidates.append(_review_centres(hall.grow(TrenchNet.CELL * 0.5), cover))
+	var samples := Rect2()
+	for ground in grounds:
+		_base = ground
+		_water_offsets = PackedVector2Array()
+		# Arena.ground_free(r, 0) calls OasisPool.in_way(r, 0.3).
+		_prepare_water_samples(0.3)
+		samples = _water_samples if _pit_offsets.is_empty() else samples.merge(_water_samples)
+		_pit_origins.append(ground.position)
+		_pit_offsets.append(_water_offsets)
+		_canals = []
+		pit_candidates.append_array(_capture_canals(Rect2(), ground.grow(-0.1)))
+		_pit_canals.append(_canals)
+	_water_samples = samples
+	pit_candidates.append_array(_capture_pools(false))
+	pit_candidates.append_array(_capture_stream(Rect2()))
+
+func pit_water(at: Vector2, rot: int) -> int:
+	return _sample_banks(at, _pit_origins[rot], _pit_offsets[rot], _pit_canals[rot])
 
 func _capture_pools(regions_only: bool) -> Array[Rect2]:
 	var regions: Array[Rect2] = []
@@ -193,15 +256,18 @@ func _capture_pools(regions_only: bool) -> Array[Rect2]:
 				regions.append(_review_centres(causeway, samples))
 	return regions
 
-func _capture_stream(bounds: Rect2) -> Array[Rect2]:
-	var regions_only := bounds.has_area()
+func _capture_stream(bounds: Rect2, candidates_only := false) -> Array[Rect2]:
+	var regions_only := candidates_only or bounds.has_area()
 	var regions: Array[Rect2] = []
 	var stream := DesertStream.here
 	if stream == null and OasisPool.all.is_empty():
 		return regions
 	var samples := _water_samples
 	var square := Vector2.ONE * DesertStream.SQUARE
-	if stream != null and regions_only:
+	if stream != null and candidates_only:
+		for key: Vector2i in stream._squares:
+			regions.append(_review_centres(Rect2(Vector2(key) * square, square), samples))
+	elif stream != null and regions_only:
 		# The native lookup only considers the bucket at the sample point.
 		# Mark occupied buckets conservatively without building answer data.
 		var sample_bounds := Rect2(bounds.position + samples.position, bounds.size + samples.size).grow(WATER_EPS)
@@ -229,7 +295,7 @@ func _capture_stream(bounds: Rect2) -> Array[Rect2]:
 		if not brook[3]:
 			continue
 		var brook_bounds: Rect2 = (brook[0] as Rect2).grow(_stream_reach)
-		if regions_only and not _review_centres(brook_bounds, samples).intersects(bounds, true):
+		if bounds.has_area() and not _review_centres(brook_bounds, samples).intersects(bounds, true):
 			continue
 		var line: PackedVector2Array = brook[1]
 		var widths: PackedVector2Array = brook[2]
@@ -355,14 +421,17 @@ func _pool_shore(p: Vector2, pool: Array) -> float:
 	return (rho - edge) * (q.length() / rho if rho > 0.001 else minf(half.x, half.y))
 
 func basin_water(at: Vector2) -> int:
-	var result := _rect_water(at, _canals)
+	return _sample_banks(at, _base.position, _water_offsets, _canals)
+
+func _sample_banks(at: Vector2, origin: Vector2, offsets: PackedVector2Array, canals: Array[Rect2]) -> int:
+	var result := _rect_water(at, canals)
 	if result == 1:
 		return result
 	var key := Vector2i((at / WATER_BUCKET).floor())
 	var ponds: Array = _ponds.get(key, [])
 	var brooks: Array = _brook_segments.get(key, [])
-	var start := at + _base.position
-	for offset in _water_offsets:
+	var start := at + origin
+	for offset in offsets:
 		var p := start + offset
 		if not _stream_bins.is_empty():
 			var stream := _main_stream(p)
@@ -502,8 +571,8 @@ func _rock(r: Rect2, foreground := false) -> bool:
 				return true
 	return false
 
-func pit_blocked(foot: Rect2) -> bool:
-	return (not _water.is_empty() and _wet(foot, Arena.WATER_MARGIN)) or (_hills != null and _rock(foot))
+func pit_blocked(foot: Rect2, foreground := false) -> bool:
+	return (not _water.is_empty() and _wet(foot, Arena.WATER_MARGIN)) or (_hills != null and _rock(foot, foreground))
 
 # Neighbouring footprints with the same x reuse most sampled raster rows.
 # Each row stores its common masked height, or zero if the samples disagree.

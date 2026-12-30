@@ -136,6 +136,8 @@ static func _strips_clear(arena: Arena, strips: Array[AABB]) -> bool:
 			return false
 		if Terraces.on and Terraces.rect_on_rock(r, 0.5):
 			return false
+		if OasisPool.in_way(r, 0.3):
+			return false
 		if arena.water != null and not arena.water.rect_dry(r, Arena.WATER_MARGIN):
 			return false
 		if arena.plan != null and not arena.plan.rect_clear_of_roads(r, 0):

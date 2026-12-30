@@ -9,15 +9,20 @@ const BLOCKED := 1
 const CLEAR := 2
 const ROAD_ONLY := 3 # Internal tile result. Never publish as a BuildMask answer.
 const DOOR_ONLY := 4
+const DIG_ONLY := 5 # Footprint passed. Resolve snapped excavation cells on the main thread.
 const SOUTH := 16 # Review bit separate from boundary and obstacle flags.
 const EPS := 0.01
 const ALL := 15
 const WATER := 32
+const DIG := 64
 
 var _side: int
 var _origin: Vector2
 var _half: float
 var _pit: bool
+var _pit_water
+var _dig_regions: Array[Rect2] = []
+var _dig_reach: float
 var _terrain
 var _feet: Array[Rect2] = []
 var _spawn: Vector2
@@ -60,12 +65,19 @@ func capture(mask, zones: Array[Vector3]) -> void:
 	var reach: float
 	if _pit:
 		_easy = TankPit.easy_place
+		_pit_water = mask._ranges.pit_water(mask)
+		_water_regions = _pit_water.pit_candidates
 		var dims = TankPit.dims_for(mask._team, g)
 		for rot in 4:
 			_feet.append(TankPit.footprint(Vector3.ZERO, rot * PI * 0.5, dims))
 		var home: Vector3 = arena.spawns[mask._team % arena.spawns.size()]
 		_spawn = Vector2(home.x, home.z)
 		reach = mask._ranges._reach
+		_dig_reach = reach
+		for slab: Rect2 in mask._ranges.lying_stones:
+			_dig_regions.append(slab.grow(reach))
+		for centre: Vector2 in mask._ranges._dig_works.values():
+			_dig_regions.append(Rect2(centre, Vector2.ZERO).grow(reach))
 		_boxes = mask._ranges._box_rects.duplicate()
 		_reservations.assign(arena._no_build)
 		for sp in arena.spawns:
@@ -288,7 +300,7 @@ func foreground_edge_blocked(cell: Vector2i) -> bool:
 func edge_answer(cell: Vector2i, foreground := false) -> int:
 	var k := cell.y * _side + cell.x
 	var at := _origin + (Vector2(cell) + Vector2.ONE * 0.5) * _cell
-	return _pit_answer(at, k) if _pit else fob_answer(at, k, foreground)
+	return _pit_answer(at, k, foreground) if _pit else fob_answer(at, k, foreground)
 
 func mark_fob_obstacles(box: Rect2i, answers: PackedByteArray) -> void:
 	for row in range(box.position.y, box.end.y):
@@ -327,6 +339,22 @@ func fob_answer(at: Vector2, k: int, foreground := false) -> int:
 	return ROAD_ONLY if ground == REVIEW else CLEAR
 
 func _pit_obstacles() -> void:
+	# Snapped dig cells can touch obstacles beyond the pit's live box.
+	for box in _boxes:
+		if box.has_area():
+			_paint(_review, box.grow(_dig_reach), DIG)
+	var hills: TerraceSet = _terrain._hills
+	if hills != null:
+		var size := Vector2.ONE * TerraceSet.CCELL
+		for y in hills._cpx:
+			for x in hills._cpx:
+				if hills._c[y * hills._cpx + x]:
+					var tile := Rect2(hills._lo + Vector2(x, y) * size, size)
+					_paint(_review, tile.grow(_dig_reach + Terraces.FOOT + TerraceSet.CELL), DIG)
+	for r in _dig_regions:
+		_paint(_review, r, DIG)
+	for r: Rect2 in _pit_water.dig_candidates:
+		_paint(_review, r.grow(EPS), DIG)
 	for rot in 4:
 		var live := _feet[rot].grow(0.5)
 		var ground := _feet[rot].grow((0.25 if _easy else 1.0) + EPS)
@@ -341,9 +369,10 @@ func _pit_obstacles() -> void:
 	for way in _ways:
 		if _stopped():
 			return
+		_paint(_review, Rect2(way[0], Vector2.ZERO).expand(way[1]).grow(_dig_reach + way[2] * 0.5), DIG)
 		_mark_way(way[0], way[1], way[2])
 
-func _pit_answer(at: Vector2, k: int) -> int:
+func _pit_answer(at: Vector2, k: int, foreground := false) -> int:
 	if maxf(absf(at.x), absf(at.y)) > _half - 6.0:
 		return BLOCKED
 	var d := at - _spawn
@@ -357,9 +386,15 @@ func _pit_answer(at: Vector2, k: int) -> int:
 	foot.position += at
 	foot = foot.grow(0.25 if _easy else 1.0)
 	var far := foot.position.abs().max(foot.end.abs())
-	if maxf(far.x, far.y) > _half - 3.0 or _terrain.pit_blocked(foot):
+	if maxf(far.x, far.y) > _half - 3.0 or _terrain.pit_blocked(foot, foreground):
 		return BLOCKED
-	return REVIEW if _review[k] & flag else CLEAR
+	if _review[k] & flag:
+		return REVIEW
+	if _review[k] & WATER:
+		var water: int = _pit_water.pit_water(at, rot)
+		if water != CLEAR:
+			return REVIEW if water == _terrain.FULL_REVIEW else water
+	return DIG_ONLY if _review[k] & DIG or maxf(far.x, far.y) > _half - TrenchNet.CELL * 1.5 else CLEAR
 
 # TownPlan samples road centre lines at half-width intervals.
 func _mark_roads() -> void:

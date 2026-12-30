@@ -10,6 +10,8 @@ var _outpost_area := Rect2i()
 var _outpost_missing := Rect2i()
 var _outpost_flags := PackedByteArray()
 var _outpost_ring_water := PackedByteArray()
+var _dig_stamp := -1
+var _dig_cells := {}
 var _crossing_frame := -1
 var _crossing_window
 
@@ -147,7 +149,7 @@ func query(mask, at: Vector3) -> bool:
 		var site := c.trench.nest_lip(at, c.team)
 		return c.trench.can_place_nest(c.trench.cell_of(at)) if site.is_empty() else site.ok
 	if mask._tool == Tool.TANKPIT:
-		return _pit_clear(mask.game, mask._team, at)
+		return _pit_clear(mask, at)
 	if mask._tool == Tool.OUTPOST:
 		if _outpost_auto:
 			# A trench search only applies at its own site. Automatic fast sampling excludes ruins.
@@ -183,12 +185,36 @@ func query(mask, at: Vector3) -> bool:
 				_crossing_frame = frame
 				_crossing_window = tr._bf_crossing_window(Rect2(p, Vector2.ZERO))
 			var arena: Arena = tr.game.arena
-			return not _crossing_window.shut(tr.game, p, radius) and arena.building_at(at) == null
+			return (not _crossing_window.shut(tr.game, p, radius) and arena.building_at(at) == null
+					and not OasisPool.by(at, radius + TrenchNet.DRY) and not tr.hall_shut(at, radius)
+					and not StoneMonuments.stone_lies(arena, at, radius))
 		return not tr.blocked_at(at, radius)
 	return c._can_place(c.trench.cell_of(at))
 
 # Each candidate keeps its automatic heading while the live ghost turns.
-func _pit_clear(game: Node, _team: int, at: Vector3) -> bool:
+# TankPit allows at most one failed excavation cell. Adjacent ground
+# samples share most of their snapped trench cells, including on turns.
+func dig_clear(mask, at: Vector3, yaw := INF) -> bool:
+	if not is_finite(yaw):
+		yaw = TankPit._yaw_for(mask.game, at, mask._team)
+	if _dig_stamp != mask._key:
+		_dig_stamp = mask._key
+		_dig_cells.clear()
+	var tr: TrenchNet = mask.game.trench
+	var dims := TankPit.dims_for(mask._team, mask.game)
+	var failed := false
+	for cell in TankPit._site_plan(tr, at, yaw, dims):
+		if not _dig_cells.has(cell):
+			_dig_cells[cell] = tr.can_place(cell)
+		if not _dig_cells[cell]:
+			if failed:
+				return false
+			failed = true
+	return true
+
+func _pit_clear(mask, at: Vector3) -> bool:
+	var game: Node = mask.game
+	var _team: int = mask._team
 	var arena: Arena = game.arena
 	var trench: TrenchNet = game.trench
 	if absf(at.x) > arena.half - 6.0 or absf(at.z) > arena.half - 6.0:
@@ -228,8 +254,7 @@ func _pit_clear(game: Node, _team: int, at: Vector3) -> bool:
 		var size := Vector2(box.size.x, box.size.z)
 		if live.intersects(Rect2(Vector2(box.center.x, box.center.z) - size * 0.5, size)):
 			return false
-	# Use facility clearance for the mask. The live pit check also tests excavation cells.
-	return not (SupplyNet.trench_rule_on and game.supply._on_trench(rect))
+	return not (SupplyNet.trench_rule_on and game.supply._on_trench(rect)) and dig_clear(mask, at, yaw)
 
 func reset_outpost(mask) -> void:
 	var g: Node = mask.game

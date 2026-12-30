@@ -1,7 +1,7 @@
 extends RefCounted
 
 # The local texture starts at the first base centre. Even pixels reproduce
-# the old samples, odd pixels fill in only cells with a mixed boundary.
+# the old samples. Line tools also resolve narrow gaps between equal corners.
 var _texture: ImageTexture
 var _origin := Vector2i.ZERO
 var _width := 0
@@ -75,6 +75,19 @@ func _upload_texture(mask) -> void:
 	mask._mat.set_shader_parameter("bp_detail", _texture)
 	mask._mat.set_shader_parameter("bp_grid", Vector3(_origin.x, _origin.y, _width))
 
+# A snapped site plan can open a narrow gap one cell inside a boundary.
+func _near_edge(source: PackedByteArray, k: int, n: int) -> bool:
+	var x := k % n
+	if x == 0 or x + 2 >= n or k < n or k >= n * (n - 2):
+		return true
+	var a := source[k]
+	for row in range(k - n, k + 3 * n, n):
+		if source[row - 1] != a or source[row + 2] != a:
+			return true
+		if source[row] != a or source[row + 1] != a:
+			return true
+	return false
+
 func _build(mask, atlas) -> void:
 	var box: Rect2i = mask._cells[0]
 	var n: int = mask._n
@@ -89,6 +102,12 @@ func _build(mask, atlas) -> void:
 	var active: PackedByteArray = mask._cand
 	var stride: int = atlas.SIDE if atlas != null else n
 	var end := box.end - Vector2i.ONE
+	const Tool = CommandLayer.Tool
+	var lines: bool = mask._tool in [Tool.TRENCH, Tool.WIRE, Tool.TANKTRAP, Tool.HESCO]
+	var pit: bool = mask._tool == Tool.TANKPIT
+	var extra := PackedByteArray()
+	if lines:
+		extra = mask.command._bf_placement._range_batch.new().line_detail(mask, box)
 	for ty in range(box.position.y / stride, end.y / stride + 1):
 		for tx in range(box.position.x / stride, end.x / stride + 1):
 			var id := Vector2i(tx, ty)
@@ -104,16 +123,16 @@ func _build(mask, atlas) -> void:
 				for x in range(lo.x, hi.x):
 					var k := row + x
 					var bits: int = 0
-					if warm:
+					if tile != null:
 						bits = tile[local + x]
-						if not bits:
-							continue
-					else:
+					if not bits:
 						var a := source[k]
 						if a == source[k + 1] and a == source[k + n] and a == source[k + n + 1]:
-							continue
-						if tile != null:
-							bits = tile[local + x]
+							var thin := lines and extra[(y - box.position.y) * box.size.x + x - box.position.x] != 0
+							if not thin and (not (lines or pit) or not _near_edge(source, k, n)):
+								continue
+							if warm and atlas.partial_edges.has(id):
+								bits = atlas.partial_edges[id][local + x]
 					if not active[k] or not active[k + 1] or not active[k + n] or not active[k + n + 1]:
 						continue
 					if bits:
@@ -121,7 +140,7 @@ func _build(mask, atlas) -> void:
 					else:
 						_pending.append(k)
 
-# Only evaluate new midpoints along mixed cells. Keep one window of exact answers.
+# Only evaluate new midpoints. Keep one window of exact answers.
 func _local_edges(mask) -> void:
 	var pending := PackedInt32Array()
 	var n: int = mask._n
@@ -177,7 +196,7 @@ func _sample(mask, atlas) -> void:
 		var bits := 0
 		if tile is PackedByteArray:
 			bits = tile[index]
-		else:
+		if not bits:
 			var update = mask._trench_update
 			var old: int = update.edges[id][index] if update != null and update.edges.has(id) else 0
 			for i in offsets.size():

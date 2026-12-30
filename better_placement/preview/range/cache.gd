@@ -47,6 +47,9 @@ var _run_check := false
 var trench_bounds: Array[Rect2] = []
 var stroke_bounds := {}
 var pit_regions := {}
+var _pit_grounds: Array[Rect2] = []
+var _pit_water
+
 var _bases := {}
 var _box_rects: Array[Rect2] = []
 var stone_rects := {}
@@ -61,6 +64,8 @@ var _changed_boxes := {}
 var _occupied_key := -1
 var _force: int
 var _facility_gate := {}
+var lying_stones := {}
+var _dig_works := {}
 var _works := {}
 var _lines := {}
 var _brush := -1
@@ -79,6 +84,19 @@ func _init() -> void:
 	for tool in CommandLayer.TOOL_FACILITY.size():
 		if tool != Tool.FACTORY and CommandLayer.TOOL_FACILITY[tool] >= 0:
 			base_tools.append(tool)
+
+# Replaced as a unit. Active workers retain their read-only snapshot.
+func pit_water(mask: BuildMask):
+	var dims := TankPit.dims_for(mask._team, mask.game)
+	var grounds: Array[Rect2] = []
+	for rot in 4:
+		var foot := TankPit.footprint(Vector3.ZERO, rot * PI * 0.5, dims)
+		grounds.append(foot.grow(0.25 if TankPit.easy_place else 1.0))
+	if grounds != _pit_grounds:
+		_pit_grounds = grounds
+		_pit_water = mask.command._bf_placement._range_terrain.new(null, true)
+		_pit_water.capture_pit_water(grounds)
+	return _pit_water
 
 func _sync_strip_source(runs: TrenchRuns) -> void:
 	var source := runs.get_instance_id() if runs != null else 0
@@ -298,6 +316,9 @@ func _local_changes(before: Dictionary, after: Dictionary, regions: Array[Rect2]
 	for id in before.lines:
 		if before.lines[id] != after.lines.get(id):
 			regions.append(before.lines[id][0].grow(reach))
+	for rect: Rect2 in before.lying:
+		if before.lying[rect] != after.lying.get(rect):
+			regions.append(rect.grow(reach))
 	for bounds: Rect2 in before.pits:
 		if not after.pits.has(bounds):
 			regions.append(bounds)
@@ -346,6 +367,7 @@ func _capture_works(tr: TrenchNet, nests: bool) -> void:
 	for cell in tr.works:
 		var centre := tr.centre_of(cell)
 		_works[cell] = Vector2(centre.x, centre.z)
+	_dig_works = _works.duplicate()
 	for occupied in [tr.mines, tr.traps, tr.wire]:
 		for cell in occupied:
 			var w := tr.centre_of(cell)
@@ -423,12 +445,20 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 		context.append(g.arena.plan.roads.hash())
 	if g.arena.way != null:
 		context.append(g.arena.way.segs.hash())
-	if tool in QUICK or (shared and MgNest.lip_on and tr.runs != null):
+	if tool in QUICK or tool == Tool.TANKPIT or shared:
 		_brush = c._brush_kind if tool == Tool.TRENCH else -1
 		var nests := shared or tool == Tool.HMG
 		if nests:
 			_nest_key = hash([_team, MgNest.lip_on, tr.parapets, tr._parapet_works.keys()])
 		_capture_works(tr, nests)
+		# Fallen monument slabs can appear or shatter without a box event.
+		lying_stones = {}
+		if not StoneMonuments.dig_under and is_instance_valid(g.arena.terraces):
+			var ruins := g.arena.terraces.ruins as StoneMonuments
+			if ruins != null:
+				for stone in ruins.lying:
+					if not stone.dead and stone.box == -1:
+						lying_stones[stone.rect] = lying_stones.get(stone.rect, 0) + 1
 		_capture_lines(tr.lines)
 	if shared or tool == Tool.DOCKS:
 		var bridges := []
@@ -441,7 +471,9 @@ func capture(c: CommandLayer, tool := -1, background := false) -> void:
 		_facility_gate[Tool.SILO] = tech and NukeStrike.offered()
 	_spacing = maxf(net.own_spacing(), maxf(net.min_spacing(), net.enemy_spacing()))
 	var pit := TankPit.footprint(Vector3.ZERO, 0.0, TankPit.dims_for(_team, g))
-	_reach = maxf(pit.position.length(), pit.end.length()) + 3.0
+	# The outer dig samples lie inside the footprint. Allow half a cell
+	# for snapping plus the largest can_place radius (rock clearance).
+	_reach = maxf(pit.position.length(), pit.end.length()) + TrenchNet.CELL * 1.25
 	# Unfinished pits already block placement before any terrain or box changes.
 	if shared or tool == Tool.TANKPIT:
 		pit_regions = {}
@@ -555,8 +587,9 @@ func key(tool: int) -> int:
 	elif tool in QUICK:
 		context.append(_nest_key if tool == Tool.HMG else _brush)
 	_pending = [hash(context), _facilities, links if outpost else {}, _posts]
+	var lying := lying_stones if tool in [Tool.TANKPIT, Tool.TRENCH, Tool.WIRE, Tool.TANKTRAP, Tool.HMG] else {}
 	var pits := pit_regions if tool == Tool.TANKPIT else {}
-	var works := _works if tool in QUICK else {}
+	var works := _dig_works if tool == Tool.TANKPIT else (_works if tool in QUICK else {})
 	var lines := _lines if tool in QUICK else {}
 	var obstacles := hash([_road_blocks, _stone_revision]) if tool == Tool.FOB else _obstacles
 	var geometry := _fob_geometry if tool == Tool.FOB else _geometry
@@ -567,7 +600,7 @@ func key(tool: int) -> int:
 	var facility_kind: int = CommandLayer.TOOL_FACILITY[tool]
 	var checks_stakes := tool != Tool.DOCKS and facility_kind >= 0 and Facility.shed_ground_on and Facility.STAKED_GROUND.on
 	var stakes := staked_regions if checks_stakes else {}
-	var stamp := hash([_pending, _world if outpost else geometry, obstacles, pits, works, lines])
+	var stamp := hash([_pending, _world if outpost else geometry, obstacles, pits, works, lines, lying])
 	if not shut.is_empty() or not stakes.is_empty():
 		stamp = hash([stamp, shut, stakes])
 	var reach := _reach
@@ -610,7 +643,7 @@ func key(tool: int) -> int:
 		"stone_foot": stone_foot if tool == Tool.FOB else Rect2(),
 		"shut": shut, "shut_feet": shut_bounds, "box_reach": box_reach,
 		"stakes": stakes, "staked_foot": Rect2(-stake_half, -stake_half, stake_half * 2.0, stake_half * 2.0),
-		"spacing": spacing, "reach": reach, "pits": pits, "works": works, "lines": lines,
+		"spacing": spacing, "reach": reach, "pits": pits, "lying": lying, "works": works, "lines": lines,
 	})
 	return stamp
 

@@ -10,9 +10,11 @@ const POINT := 4
 const ROAD := 8
 const ROCK := 16
 const RUN := 32
+const SLAB := 64 # Line windows only.
 const KNOWN := 64
 const OUTPOST_HOUSE := KNOWN # Confirmed house overlap at the sampled Outpost cell centre.
 const CHECK_DUG := 128
+const BANK := 128 # Only in surface and line windows.
 const EPS := 0.001
 
 var _origin: Vector2
@@ -234,11 +236,38 @@ func _sync_surface(mask: BuildMask, tr: TrenchNet) -> void:
 		_stamp = mask._key
 		_surface.fill(0)
 
+# A thin obstruction or a gap between two obstacles can lie entirely
+# between equal base samples. Mark the local cells that might straddle one.
+func line_detail(mask, box: Rect2i) -> PackedByteArray:
+	var start: Vector2 = mask._origin + (Vector2(box.position) + Vector2.ONE) * BuildMask.CELL_M
+	_window(start, BuildMask.CELL_M, box.size)
+	var arena: Arena = mask.game.arena
+	var reach := 0.95
+	if mask._tool == Tool.TRENCH:
+		reach = TrenchBrush.width_of(mask._brush_kind) * 0.5 + 0.15
+	var pad := reach + BuildMask.CELL_M * 0.5
+	for id in arena.box_indices_in(_bounds.grow(pad)):
+		var rect: Rect2 = mask._ranges._box_rects[id]
+		if rect.has_area():
+			_mark(rect.grow(pad), BLOCK)
+	for stone: Rect2 in mask._ranges.lying_stones:
+		_mark(stone.grow(pad * sqrt(2.0)), BLOCK)
+	_mark_banks(mask.game, pad + TrenchNet.DRY)
+	return _flags
+
+func _mark_banks(game: Node, radius: float) -> void:
+	if CityCanal.here == null and DesertStream.here == null and OasisPool.all.is_empty():
+		return
+	var terrain = game.command._bf_placement._range_terrain.new(null, false)
+	for region: Rect2 in terrain.point_water_regions(_bounds, radius):
+		_mark(region, BANK)
+
 func _grid_window(mask: BuildMask, tr: TrenchNet, first: Vector2i, end: Vector2i) -> void:
 	var w := tr.centre_of(first)
 	var half := TrenchNet.CELL * 0.5
 	_window(Vector2(w.x, w.z), TrenchNet.CELL, end - first)
 	_obstacles(mask.game, half, half, TrenchNet.CELL * 0.75, mask._tool)
+	_mark_banks(mask.game, half + 0.3)
 
 # BuildMask samples and TrenchNet cells are aligned to different grids.
 # Cache their axis conversion once per match, without rounding cell boundaries.
@@ -292,6 +321,8 @@ func _nest_bits(tr: TrenchNet, cell: Vector2i, flags: int) -> int:
 	var w := tr.centre_of(cell)
 	if maxf(absf(w.x), absf(w.z)) > tr.half - TrenchNet.CELL:
 		return BLOCK
+	if TrenchNet.hall_works_on and ((flags & BANK and OasisPool.by(w, TrenchNet.CELL * 0.5 + 0.3)) or tr.hall_shut(w, TrenchNet.CELL * 0.5)):
+		return BLOCK
 	if (flags & ROAD and tr._on_way(w)) or (flags & POINT and tr._on_point(w, TrenchNet.CELL * 0.5)):
 		return BLOCK
 	if (tr.cells.has(cell) or flags & RUN) and tr.nest_over_channel(cell):
@@ -308,6 +339,8 @@ func _grid_bits(tr: TrenchNet, cell: Vector2i, flags: int) -> int:
 	if maxf(absf(w.x), absf(w.z)) > tr.half - TrenchNet.CELL or tr._carve_near(w, half):
 		return BLOCK
 	if (flags & POINT and tr._on_point(w, half)) or (flags & ROCK and Terraces.rock_near(w, TrenchNet.CELL * 0.75)):
+		return BLOCK
+	if (flags & BANK and OasisPool.by(w, half + 0.3)) or (not HollowMountain.live.is_empty() and tr.hall_shut(w, half)):
 		return BLOCK
 	if flags & RUN and not _clear_tile(tr.runs, w) and not tr._runs_clear(cell, TrenchNet.RUNS_SURFACE_CLEAR):
 		return BLOCK
@@ -412,6 +445,12 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 		_ground(tr, radius, mask._tool)
 		_line_ground(tr, channel, mask._ranges)
 		_lines(tr, handler, mask._tool, mask._ranges._lines)
+	var bank_radius := radius if hesco else radius + TrenchNet.DRY
+	_mark_banks(mask.game, bank_radius)
+	if not hesco:
+		for stone: Rect2 in mask._ranges.lying_stones:
+			_mark(stone.grow(radius * sqrt(2.0)), SLAB)
+	var halls := not hesco and not HollowMountain.live.is_empty()
 	var rocks = rock_index(mask)
 	var road_pad := radius - TrenchNet.WAY_SHOULDER
 	var water: WaterNet = mask.game.arena.water if hesco else null
@@ -430,6 +469,12 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 				ok = crossing and not crossing_window.shut(tr.game, p, radius)
 			if ok and flags & ROCK:
 				ok = not rocks.near(p, radius + Terraces.FOOT)
+			if ok and flags & BANK:
+				ok = not OasisPool.by(w, bank_radius)
+			if ok and flags & SLAB:
+				ok = not StoneMonuments.stone_lies(mask.game.arena, w, radius)
+			if ok and halls:
+				ok = not tr.hall_shut(w, radius)
 			if ok and stamp:
 				var dist: float = tr.runs.sdf(p.x, p.y)
 				ok = dist >= stamp_r + TrenchBrush.EARTH or dist < stamp_r - 0.4

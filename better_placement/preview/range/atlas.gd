@@ -441,8 +441,8 @@ func _import_tile(id: Vector2i, answers: PackedByteArray, visible: BuildMask = n
 	var box := _bounds(id)
 	var index := 0
 	# Only completed background samples can bypass pixel updates and review bookkeeping.
-	if (visible == null and box.size.x % 8 == 0 and not data.has(_codes.REVIEW)
-			and not data.has(_codes.ROAD_ONLY) and not data.has(_codes.DOOR_ONLY)):
+	var partial := data.has(_codes.ROAD_ONLY) or data.has(_codes.DOOR_ONLY) or data.has(_codes.DIG_ONLY)
+	if visible == null and box.size.x % 8 == 0 and not partial and not data.has(_codes.REVIEW):
 		for y in range(box.position.y, box.end.y):
 			var start := y * _side + box.position.x
 			for offset in range(start, start + box.size.x, 8):
@@ -474,7 +474,7 @@ func _import_tile(id: Vector2i, answers: PackedByteArray, visible: BuildMask = n
 	else:
 		levels[id] = 0
 		_remaining[id] = missing
-		if data.has(_codes.ROAD_ONLY) or data.has(_codes.DOOR_ONLY):
+		if partial:
 			_review_tiles[id] = data
 	return true
 
@@ -558,7 +558,7 @@ func finish_ground(mask, cell: Vector2i) -> int:
 		code = data[local.y * _bounds(id).size.x + local.x]
 		if code <= _codes.CLEAR:
 			return 0
-	elif _pending.has(id) and not _ready.has(id) and _worker != null and not _retiring and _worker.can_query:
+	elif _tool == Tool.FOB and _pending.has(id) and not _ready.has(id) and _worker != null and not _retiring and _worker.can_query:
 		# Only a still-authorized tile may use the in-flight snapshot.
 		code = _worker.fob_answer(p, _worker.base_index(cell), true)
 		if code <= _codes.CLEAR:
@@ -571,7 +571,11 @@ func edge_clear(mask, point: Vector2i, code := 0, previous := 0, front_tile := V
 	var p := _origin + (Vector2(point) + Vector2.ONE) * (CELL * 0.5)
 	var at := Vector3(p.x, 0, p.y)
 	if _tool == Tool.TANKPIT:
-		return mask._sampling._pit_clear(mask.game, _team, at)
+		if front_tile.x >= 0 and detail != null and detail.foreground_blocked(front_tile, point, SIDE):
+			return false
+		if code and code == _codes.DIG_ONLY:
+			return mask._sampling.dig_clear(mask, at)
+		return mask._sampling._pit_clear(mask, at)
 	if previous:
 		var reused: int = mask._trench_update.answer(mask.game, p, previous)
 		if reused:
@@ -597,6 +601,8 @@ func edge_clear(mask, point: Vector2i, code := 0, previous := 0, front_tile := V
 func _review_ground(mask, p: Vector2, code: int) -> int:
 	var w := Vector3(p.x, 0, p.y)
 	var net: SupplyNet = mask.game.supply
+	if code == _codes.DIG_ONLY:
+		return 2 if mask._sampling.dig_clear(mask, w) else 1
 	if code == _codes.ROAD_ONLY:
 		return 2 if net._road_up_error(w, _team).is_empty() else 1
 	# Same offsets as FobDoors.any_open_at, sharing the obstacle list for

@@ -8,7 +8,8 @@ const POINT := 4
 const WAY := 8
 const GROUND := 16 # Includes the raster's ROCK bit and park exceptions.
 const EPS := 0.001
-const FORT_WATER := 32
+const BANK := 32
+const DIG := 64
 
 var _grid
 var _step: float
@@ -153,7 +154,7 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, 
 				ok = net.ground_y(Vector3(p.x, 0, p.y)) <= 0.1
 			if ok and (flags & GROUND):
 				ok = not Terraces.rect_on_rock(Rect2(p + foot.position, foot.size), 0.5)
-			if ok and (flags & FORT_WATER):
+			if ok and (flags & BANK):
 				var water: int = _fort_water.basin_water(p)
 				if water == 1:
 					ok = false
@@ -176,7 +177,7 @@ func _mark_fort_water(mask: BuildMask, foot: Rect2) -> void:
 		var q := _clip(region.grow(0.01))
 		for y in range(q.position.y, q.end.y):
 			for x in range(q.position.x, q.end.x):
-				_flags[y * _width + x] |= FORT_WATER
+				_flags[y * _width + x] |= BANK
 
 func _pits(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 	var arena: Arena = mask.game.arena
@@ -191,7 +192,7 @@ func _pits(mask: BuildMask, pending: PackedInt32Array, box: Rect2i) -> void:
 	var delta := _bounds.get_center() - spawn
 	if absf(absf(delta.x) - absf(delta.y)) > (_bounds.size.x + _bounds.size.y) * 0.5 + EPS:
 		var yaw := TankPit._yaw_for(mask.game, Vector3(_origin.x, 0, _origin.y), mask._team)
-		_pit_direction(mask, pending, box, TankPit.footprint(Vector3.ZERO, yaw, dims))
+		_pit_direction(mask, pending, box, TankPit.footprint(Vector3.ZERO, yaw, dims), posmod(roundi(yaw / (PI * 0.5)), 4))
 	else:
 		_split_directions(mask, pending, box, spawn, dims)
 	if opened:
@@ -213,9 +214,9 @@ func _split_directions(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, 
 	for rot in 4:
 		if not groups[rot].is_empty():
 			var foot := TankPit.footprint(Vector3.ZERO, rot * PI * 0.5, dims)
-			_pit_direction(mask, groups[rot], box, foot)
+			_pit_direction(mask, groups[rot], box, foot, rot)
 
-func _pit_direction(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot: Rect2) -> void:
+func _pit_direction(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot: Rect2, rot: int) -> void:
 	var arena: Arena = mask.game.arena
 	var tr: TrenchNet = mask.game.trench
 	var rect := foot.grow(1.0)
@@ -229,11 +230,17 @@ func _pit_direction(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foo
 		var obstacle: Rect2 = mask._ranges._box_rects[id]
 		if obstacle.has_area():
 			_block(obstacle, live)
+			_grid._mark(obstacle.grow(reach), DIG)
+	for slab: Rect2 in mask._ranges.lying_stones:
+		_grid._mark(slab.grow(reach), DIG)
+	for centre: Vector2 in mask._ranges._dig_works.values():
+		_grid._mark(Rect2(centre, Vector2.ZERO).grow(reach), DIG)
 	for pit: TankPit in mask.game.pits:
 		if is_instance_valid(pit):
 			_block(pit.carve.grow(0.5 if TankPit.easy_place else 2.0), rect)
 	for carve in tr.carves:
 		_grid._rectangle(carve)
+		_grid._mark(carve.grow(reach), DIG)
 	for sp in arena.spawns:
 		_point(Vector2(sp.x, sp.z), ground.grow(Arena.SPAWN_CLEAR))
 	for other: Rect2 in arena._no_build:
@@ -267,6 +274,11 @@ func _pit_direction(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foo
 	if Terraces.on and Terraces.cur != null:
 		_grid._rocks(Terraces.cur, reach + Terraces.FOOT + 0.5)
 	_trenches(tr, rect, mask._ranges)
+	var banks = mask._ranges.pit_water(mask)
+	for region: Rect2 in banks.pit_candidates:
+		_grid._mark(region.grow(banks.WATER_EPS), BANK)
+	for region: Rect2 in banks.dig_candidates:
+		_grid._mark(region, DIG)
 	var wet := arena.water != null and arena.water.has_water()
 	for k in pending:
 		var x := k % mask._n - box.position.x
@@ -280,8 +292,12 @@ func _pit_direction(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foo
 			ok = maxf(absf(p.x), absf(p.y)) <= arena.half - 6.0 and maxf(far.x, far.y) <= arena.half - 3.0
 			if ok and flags & GROUND:
 				ok = arena.ground_free(base, 0)
-			elif ok and wet:
-				ok = arena.water.rect_dry(base, Arena.WATER_MARGIN)
+			elif ok:
+				if wet:
+					ok = arena.water.rect_dry(base, Arena.WATER_MARGIN)
+				if ok and flags & BANK:
+					var answer: int = banks.pit_water(p, rot)
+					ok = not OasisPool.in_way(base, 0.3) if answer == banks.FULL_REVIEW else answer == 2
 			if ok and flags & POINT:
 				var mid := p + rect.get_center()
 				ok = CapturePoints.ground_error(mask.game, Vector3(mid.x, 0, mid.y), maxf(rect.size.x, rect.size.y) * 0.5).is_empty()
@@ -289,6 +305,8 @@ func _pit_direction(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foo
 				ok = _way_clear(way, p, foot)
 			if ok and flags & CELL:
 				ok = not mask.game.supply._on_trench(Rect2(p + rect.position, rect.size))
+			if ok and (flags & (DIG | CELL | WAY | POINT | GROUND) or maxf(far.x, far.y) > arena.half - TrenchNet.CELL * 1.5):
+				ok = mask._sampling.dig_clear(mask, Vector3(p.x, 0, p.y), rot * PI * 0.5)
 		mask._asked[k] = 2 if ok else 1
 		mask._px[k] = 255 if ok else 0
 
