@@ -242,7 +242,7 @@ func _pit_clear(mask, at: Vector3, _team := -1) -> bool:
 		_team = mask._team
 	var arena: Arena = game.arena
 	var trench: TrenchNet = game.trench
-	if mask._ranges.defense != null and mask._ranges.defense.closed(Vector2(at.x, at.z)):
+	if CommandLayer.DEFEND_LINE.closed(game, at, _team):
 		return false
 	if absf(at.x) > arena.half - 6.0 or absf(at.z) > arena.half - 6.0:
 		return false

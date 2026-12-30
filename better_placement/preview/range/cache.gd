@@ -19,6 +19,10 @@ class Defense:
 		return absf((center - plane[0]).dot(normal)) <= radius * (absf(normal.x) + absf(normal.y))
 
 var defense: Defense
+
+func defense_matches(snapshot) -> bool:
+	return defense == snapshot or (defense != null and snapshot != null and defense.plane == snapshot.plane)
+
 var base_tools: Array[int] = []
 const SEARCH_RADIUS := 0.06
 const OUTPOST_FOOT_RADIUS := OutpostPlan.PIT_MAX + 1.4

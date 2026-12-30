@@ -16,6 +16,7 @@ var distant := false
 var ready_turn := false
 var awaiting_refresh := false
 var dig_stamp := -1
+var defense
 var _near := {}
 var _recheck := {}
 var _worker
@@ -61,6 +62,7 @@ func reset(mask, changes: Array[Rect2]) -> void:
 	awaiting_refresh = false
 	ready_turn = false
 	_side = mask._n
+	defense = mask._ranges.defense
 	_origin = mask._origin
 	_team = mask._team
 	_tool = mask._tool

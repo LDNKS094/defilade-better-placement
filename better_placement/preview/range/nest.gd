@@ -11,6 +11,8 @@ const OPEN := 3
 const NO_BAY := Vector2i(-2, -2)
 
 var _stamp := -1
+var _team := -1
+var _defense
 var _shape_key := -1
 var _geometry := {}
 var _sample: int
@@ -24,6 +26,8 @@ func refresh(c: CommandLayer, cache, stamp: int) -> void:
 	if _stamp == stamp:
 		return
 	_stamp = stamp
+	_team = c.team
+	_defense = cache.defense
 	# Separate snapshot so warming cannot consume the visible mask's changes.
 	var regions: Array[Rect2] = cache.changes(Vector2i(Tool.HMG, -1))
 	var runs: TrenchRuns = c.trench.runs
@@ -80,6 +84,8 @@ func pending() -> bool:
 	return not _queue.is_empty()
 
 func warm(c: CommandLayer) -> void:
+	if _team != c.team:
+		return
 	var until := Time.get_ticks_usec() + SLICE_US
 	var runs: TrenchRuns = c.trench.runs
 	while pending():
@@ -109,7 +115,7 @@ func answer(c: CommandLayer, k: int) -> int:
 		var site := c.trench.nest_lip(Vector3(p.x, 0, p.y), c.team, Vector3.ZERO, NO_BAY)
 		c.trench.remove_meta("bp_nest_preview")
 		if not site.is_empty():
-			result = 2 if site.ok and not CommandLayer.DEFEND_LINE.closed(c.game, site.at, c.team) else 1
+			result = 2 if site.ok and (_defense == null or not _defense.closed(Vector2(site.at.x, site.at.z))) else 1
 	answers[k] = result
 	return result
 

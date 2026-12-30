@@ -208,17 +208,24 @@ func begin_tick(c: CommandLayer, delta: float) -> bool:
 	if _timer > 0.0:
 		return false
 	_timer = BuildMask.KEY_EVERY
+	var previous = _cache.defense
 	_cache.capture(c, c.tool if c.build_mode else -1, true)
+	if not _cache.defense_matches(previous):
+		_front._key_t = 0.0
 	sites.sync(c, _cache.base_tools)
 	return true
 
 func edge_slot(c: CommandLayer) -> Vector2i:
+	if _cache._team != c.team:
+		return Vector2i(-1, -1)
 	var first := Tool.TANKPIT if _edge_last == Tool.FOB else Tool.FOB
 	var second := Tool.FOB if first == Tool.TANKPIT else Tool.TANKPIT
 	for t: int in [first, second]:
 		var slot := Vector2i(t, c.team)
 		var atlas = _maps.get(slot)
 		if atlas == null or atlas.awaiting_refresh or atlas.detail == null or not atlas.detail.pending(atlas):
+			continue
+		if not _cache.defense_matches(atlas.defense):
 			continue
 		if t == Tool.TANKPIT and (atlas.dig_stamp != _cache._dig_stamp or not _eligible(c, t)):
 			continue

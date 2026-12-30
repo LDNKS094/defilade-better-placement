@@ -86,6 +86,7 @@ func reset() -> void:
 	_reviewed.clear()
 	_scan.clear()
 	_scan_index = 0
+	_scan_done = 0
 	_stale.clear()
 	_source = null
 	_changed = false
@@ -167,6 +168,9 @@ func _dispatch(atlas, mask, answers: PackedByteArray, until: int) -> void:
 				if is_same(atlas.edges.get(tile.id), tile.ticket):
 					atlas.edges.erase(tile.id)
 			_tiles.clear()
+			_scan.clear()
+			_scan_index = 0
+			_scan_done = 0
 			_changed = true
 			push_error("Better Placement could not schedule edge sampling")
 			return
