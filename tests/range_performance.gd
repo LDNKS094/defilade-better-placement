@@ -696,6 +696,19 @@ func probe():
 			_perf_record(removed)
 			if removed.complete_us >= 0:
 				_perf_verify(c, witness, 2, "pit_obstacle_removed")
+				# The earlier reopen returns from a different window. Also measure
+				# reuse of the exact view after a completed local invalidation.
+				c.build_mode = false
+				await get_tree().process_frame
+				await RenderingServer.frame_post_draw
+				await get_tree().process_frame
+				if c.build_mask._active:
+					_perf_fail("Tank pit preview stayed active after close", {})
+				elif _perf_tool(c, Tool.TANKPIT, PERF_PIT):
+					var same := await _perf_wait(c, PERF_PIT, "pit_same_view_reopen", PERF_WARM_US)
+					_perf_record(same)
+					if same.complete_us >= 0:
+						_perf_verify(c, witness, 2, "pit_same_view_reopen")
 	if perf_fort_coverage[0] > 0 and perf_fort_coverage.has(0):
 		_perf_fail("Fort shore windows lacked wet/dry or rock/non-rock coverage", {"counts": perf_fort_coverage})
 	c.build_mode = false

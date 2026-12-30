@@ -114,6 +114,10 @@ func probe():
 		scheduler.reset_tiles(b, slot, changes)
 		var atlas = scheduler._maps[slot]
 		b._asked.fill(0)
+		var refresh: Vector2i = Vector2i.ONE * (b._n / (2 * atlas.SIDE))
+		var prefetch: bool = tool == Tool.TANKPIT and c._bf_range_fade
+		if prefetch:
+			atlas._recheck[refresh] = true
 		atlas.prepare(b)
 		if atlas._task < 0:
 			return "Missing worker"
@@ -144,7 +148,16 @@ func probe():
 					early[centre.y * b._n + centre.x] = answer
 			if not atlas._import_tile(id, b._asked):
 				return "Missing result"
+		var source = atlas._worker
+		if not source._edge_live.is_empty():
+			return "Half-grid hints visible before join"
 		atlas.poll()
+		if prefetch:
+			var hint_error := check_pit_hints(bp, source, refresh, atlas.SIDE)
+			if not hint_error.is_empty():
+				return hint_error
+		elif not source._edge_live.is_empty():
+			return "Unexpected half-grid hints"
 		if b._asked[key] != 3 or atlas._worker != null:
 			return "Stale tile or retained job"
 		b._asked[key] = 0
@@ -224,6 +237,34 @@ func probe():
 	c.build_mask.tick(0.31)
 	if c.build_mask.due() or c.build_mask.idle_step() or scheduler.tool >= 0:
 		return "Range work resumed after shutdown"
+	return ""
+
+func check_pit_hints(bp, source, id: Vector2i, stride: int) -> String:
+	if source._edge_live.size() != 1 or not source._edge_live.has(id):
+		return "Expected one refreshed pit tile"
+	var warm = bp._edge_warm.new()
+	warm.begin(source)
+	var start := id * (2 * stride)
+	for y in 2 * stride:
+		for x in 2 * stride:
+			var point := start + Vector2i(x, y)
+			if warm.foreground_pit_code(id, point, stride) != source.edge_answer(point, true):
+				return "Cached half-grid answer differs at " + str(point)
+	var left := id - Vector2i.RIGHT
+	var seam := start + Vector2i.DOWN
+	warm.invalidate(id)
+	if warm.foreground_pit_code(left, seam, stride) != 0:
+		return "Invalidated neighbour supplied a half-grid answer"
+	warm.begin(source)
+	warm.invalidate(left)
+	if warm.foreground_pit_code(left, seam, stride) != 0:
+		return "Invalidated owner accepted a half-grid answer"
+	var cancelled = bp._range_worker.new()
+	cancelled._edge_built[id] = source._edge_live[id]
+	cancelled.cancel()
+	cancelled.drain()
+	if not cancelled._edge_live.is_empty() or not cancelled._edge_built.is_empty():
+		return "Cancelled tile exposed or retained half-grid hints"
 	return ""
 
 func check_pit_change(c, b, atlas) -> String:

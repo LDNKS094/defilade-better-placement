@@ -46,6 +46,12 @@ var _review := PackedByteArray()
 var _house := PackedByteArray()
 var _lock := Mutex.new()
 var _ready := {}
+# Only drain() publishes these hints after join. The main thread still resolves
+# DIG_ONLY and REVIEW, and the atlas checks both tiles before querying a point.
+var _edge_ids: Array[Vector2i] = []
+var _edge_width := 0
+var _edge_built := {}
+var _edge_live := {}
 # Main thread only. The first published tile fences all writes to the obstacle layers.
 var _defense
 var can_query := false
@@ -176,11 +182,25 @@ func take(id: Vector2i) -> PackedByteArray:
 
 func drain() -> Dictionary:
 	# The atlas calls this after joining the completed task.
+	if not _cancelled:
+		_edge_live = _edge_built
+	_edge_built = {}
 	var results := _ready
 	if not _cancelled and not results.is_empty():
 		can_query = true
 	_ready = {}
 	return results
+
+# Limit speculative work to previously imported tiles in this local refresh.
+func queue_pit_edges(queued: Array, recheck: Dictionary, stride: int) -> void:
+	if not _pit or _scale != 2 or recheck.is_empty():
+		return
+	_edge_width = stride * 2
+	for id: Vector2i in queued:
+		if recheck.has(id):
+			_edge_ids.append(id)
+			if _edge_ids.size() == 8:
+				break
 
 func run(tiles: Dictionary) -> void:
 	if _stopped():
@@ -230,6 +250,20 @@ func run(tiles: Dictionary) -> void:
 		_lock.unlock()
 		if stop:
 			return
+
+	# Base tiles always go first. Skip even/even positions already sampled above.
+	for id in _edge_ids:
+		var first := id * _edge_width
+		var extent := (Vector2i.ONE * _side - first).min(Vector2i.ONE * _edge_width)
+		var codes := PackedByteArray()
+		codes.resize(_edge_width * _edge_width)
+		for y in extent.y:
+			if _stopped():
+				return
+			var odd := (y & 1) != 0
+			for x in range(0 if odd else 1, extent.x, 1 if odd else 2):
+				codes[y * _edge_width + x] = edge_answer(first + Vector2i(x, y))
+		_edge_built[id] = codes
 
 # Project the obstacle into candidate-centre space. Strict interior only;
 # round-off at boundaries is left to the native query.
@@ -312,6 +346,10 @@ func foreground_pit_code(cell: Vector2i, retained := false) -> int:
 		return 0
 	if not Rect2i(Vector2i.ZERO, Vector2i.ONE * _side).has_point(cell):
 		return 0
+	if not _edge_live.is_empty() and ((cell.x | cell.y) & 1):
+		var tile = _edge_live.get(cell / _edge_width)
+		if tile != null:
+			return tile[(cell.y % _edge_width) * _edge_width + cell.x % _edge_width]
 	return edge_answer(cell, true)
 
 func foreground_edge_blocked(cell: Vector2i) -> bool:

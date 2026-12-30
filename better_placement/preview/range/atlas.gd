@@ -350,6 +350,10 @@ func _start(mask) -> void:
 		detail.begin(_worker)
 	# The worker owns and mutates tiles after submission.
 	var queued := tiles.keys()
+	if _tool == Tool.TANKPIT and mask._background and detail != null:
+		var visible_pit: bool = front.command.build_mode and front.command.tool == _tool and front.command.team == _team
+		if not visible_pit:
+			_worker.queue_pit_edges(queued, _recheck, SIDE)
 	_task = WorkerThreadPool.add_task(_worker.run.bind(tiles), false, "Better Placement range")
 	if _task < 0:
 		_worker = null
