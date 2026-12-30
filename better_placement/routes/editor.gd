@@ -348,13 +348,13 @@ func _point_at(camera: Camera3D, cursor: Vector2) -> int:
 			best = distance
 	return index
 
-func _road_at(camera: Camera3D, cursor: Vector2, editable_count: int) -> Vector2:
+func _road_at(camera: Camera3D, cursor: Vector2, editable_count: int, radius := ROAD_RADIUS, first := 0) -> Vector2:
 	var roads: Array = _current.roads
 	var view := camera.get_camera_transform()
 	var depth := Plane(-view.basis.z, view.origin)
 	var nearest := Vector2(-1.0, 0.0)
-	var best := ROAD_RADIUS * ROAD_RADIUS
-	for i in editable_count:
+	var best := radius * radius
+	for i in range(first, editable_count):
 		var hit := _road_hit(camera, depth, cursor, roads[i])
 		if hit.y < best:
 			nearest = Vector2(i, hit.x)
@@ -485,10 +485,56 @@ func _road_hit(camera: Camera3D, depth: Plane, cursor: Vector2, road) -> Vector2
 		hit = Vector2((i + lerpf(first, last, fraction)) / count, distance)
 	return hit
 
-func _preview_join(camera: Camera3D, cursor: Vector2, points: PackedVector2Array) -> Dictionary:
+# Hit the displayed trunk once. Its segment numbers differ on the two
+# routes, since each has its own prefix ending at the junction.
+func _tail_snap(camera: Camera3D, cursor: Vector2) -> Dictionary:
+	var first: int = _current.shared_from
+	if first >= _current.editable_count or _join_from_segment < 0 or _join_from_segment >= first:
+		return {}
+	var hit := _road_at(camera, cursor, _current.editable_count, JOIN_SNAP_RADIUS, first)
+	var segment := int(hit.x)
+	if segment < first:
+		return {}
+	var road: TownPlan.Road = _current.roads[segment]
+	var at := road.a.lerp(road.b, hit.y)
+	var point := _point_at(camera, cursor)
+	if point >= 0:
+		var stations: PackedInt32Array = _network.waypoint_ends(_current.roads, _current.points,
+				_current.editable_count, _current.shared_indices)
+		if point < stations.size() and stations[point] >= first:
+			segment = stations[point]
+			at = _current.points[point]
+	var offset := segment - first
+	var targets: Array[Dictionary] = []
+	# Near X the trunk and the other incoming leg can both be in range.
+	# Give a closer hit on that leg the first attempt, without allowing an insert.
+	var view := camera.get_camera_transform()
+	var distance := _road_hit(camera, Plane(-view.basis.z, view.origin), cursor, road).y
+	if distance > 0.01:
+		for other in _join_snap_targets(camera, cursor):
+			if other.distance + 0.01 < distance:
+				targets.append(other)
+	if _current.has("_host") and first == _current.local_count:
+		var ends: PackedInt32Array = _current._host._waypoint_ends
+		var start := ends[_current._host_start - 1] + 1
+		targets.append({"owner": _current.join_owner, "at": at, "segment": start + offset})
+		return {"targets": targets}
+	var x: Vector2 = _current.roads[first - 1].b
+	for peer: Fob in command.game.supply.fobs:
+		if not is_instance_valid(peer) or peer == _fob or peer.team != _fob.team:
+			continue
+		var state: Dictionary = _network.point_state(peer)
+		if (state.get("join_owner") == _fob and not state.points.is_empty()
+				and state.points[-1].distance_to(x) <= shared.JOIN_EPSILON):
+			targets.append({"owner": peer, "at": at, "segment": state.editable_count + offset})
+	# Even an unavailable trunk must not turn into a waypoint before X.
+	return {"targets": targets}
+
+
+func _preview_join(targets: Array[Dictionary], points: PackedVector2Array) -> Dictionary:
 	var eligible := {}
 	var attempted := {}
-	for projection in _join_snap_targets(camera, cursor):
+	for projection in targets:
 		var owner: Fob = projection.owner
 		if not eligible.has(owner):
 			eligible[owner] = _network.can_snap_join(_fob, owner, _join_from_segment)
@@ -553,8 +599,12 @@ func _update_candidate(cursor: Vector2, recheck: bool = false) -> void:
 			return
 	_last_cursor = cursor
 	_last_view = view
-	var target := _ground() + _offset
-	_candidate = {}
+	_candidate = _drag_candidate(camera, cursor, _ground() + _offset)
+	var owner = _candidate.get("join_owner")
+	_hover_route_state = _read_route_state(owner) if is_instance_valid(owner) else []
+
+
+func _drag_candidate(camera: Camera3D, cursor: Vector2, target: Vector2) -> Dictionary:
 	if _snap and is_instance_valid(camera):
 		var current_points: PackedVector2Array = _current.points
 		var points := current_points.slice(0, int(_current.local_size))
@@ -562,14 +612,18 @@ func _update_candidate(cursor: Vector2, recheck: bool = false) -> void:
 			points.insert(_drag_index, target)
 		else:
 			points[_drag_index] = target
-		_candidate = _preview_join(camera, cursor, points)
-	if _candidate.is_empty() and target.is_finite():
-		if _insert:
-			_candidate = shared.preview_insert(_fob, _current, _drag_index, target)
-		else:
-			_candidate = shared.preview_move(_fob, _current, _drag_index, target)
-	var owner = _candidate.get("join_owner")
-	_hover_route_state = _read_route_state(owner) if is_instance_valid(owner) else []
+		var migration := _tail_snap(camera, cursor)
+		if not migration.is_empty():
+			return _preview_join(migration.targets, points)
+		var candidate := _preview_join(_join_snap_targets(camera, cursor), points)
+		if not candidate.is_empty():
+			return candidate
+	if not target.is_finite():
+		return {}
+	if _insert:
+		return shared.preview_insert(_fob, _current, _drag_index, target)
+	return shared.preview_move(_fob, _current, _drag_index, target)
+
 
 func _apply(candidate: Dictionary) -> bool:
 	if candidate.is_empty() or not shared.apply(_fob, candidate):

@@ -313,6 +313,11 @@ func _build_transaction(net: SupplyNet, tx: Dictionary, losing_fob: bool = false
 				progress = true
 				if owner != 0:
 					tx.dirty[id] = true
+					# A junction move only splits the retained tail. Other users
+					# follow that split without replanning their private legs.
+					var pin: Dictionary = tx.pins.get(owner, {})
+					if pin.get("preserve", false) or pin.get("retain", false):
+						tx.pins[id] = {"retain": true}
 	while true:
 		# Loss recovery can retain an otherwise dirty route after a failed plan.
 		tx.search = {} if losing_fob else {"dirty": tx.dirty, "pins": tx.pins, "ends": tx.ends,
@@ -371,7 +376,20 @@ func _build_route(net: SupplyNet, tx: Dictionary, id: int, seen: Dictionary,
 		var keep_first: bool = losing_fob and not tx.loss_edits.has(id)
 		if keep_first:
 			route = _solver.retain_branch(net, f, link, installed, target, tx.links)
-		if tx.pins.has(id) and not detached and (target.is_empty() or target.has("owner")):
+		if tx.pins.has(id) and tx.pins[id].get("retain", false):
+			route = _solver.retain_branch(net, f, link, installed, target, tx.links)
+			if route.is_empty():
+				return false
+		elif tx.pins.has(id) and tx.pins[id].get("preserve", false):
+			# A promoted branch already carries the exact road geometry past X.
+			var installed_link := link.duplicate()
+			if not target.is_empty() and not target.has("owner"):
+				installed_link.erase("spur")
+			var pin_target := target if target.has("owner") else {}
+			route = _solver.pin_route(net, f, installed_link, installed, pin_target, tx.links, tx.pins[id])
+			if route.is_empty():
+				return false
+		elif tx.pins.has(id) and not detached and (target.is_empty() or target.has("owner")):
 			route = _solver.pin_route(net, f, link, installed, target, tx.links, tx.pins[id])
 			if route.is_empty() and not losing_fob:
 				tx.pins.erase(id)

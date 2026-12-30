@@ -190,20 +190,38 @@ func request_join(net: SupplyNet, f: Fob, tx: Dictionary, edit: Dictionary,
 		return false
 	var id := f.get_instance_id()
 	var site := _join_site(net, tx.state, request.owner, at, request.segment)
-	if site.is_empty() or site.owner == id:
+	if site.is_empty():
 		return false
 	var owner_edit: Dictionary = tx.state.get(request.owner, {})
 	var group: int = edit.join if edit.join != 0 else owner_edit.get("join", 0)
 	var host: Dictionary = owner_edit if edit.join != 0 else edit
+	if site.owner == id:
+		# Dragging the host onto the branch's copied tail. Resolve the old
+		# host slot relative to X before handing that tail to the branch.
+		if not rehost or site.group == group:
+			return false
+		var anchor: int = edit.markers.find(group)
+		if site.slot <= anchor or site.at.distance_to(edit.points[anchor]) <= _join_epsilon:
+			return false
+		site.owner = request.owner
+		site.segment = request.segment
+		site.slot += owner_edit.points.size() - 1 - anchor
+		return _request_second_join(net, f, owner, tx, edit, site, request.points, group, true, true)
 	if (group != 0 and (edit.join == group or rehost) and host.get("anchors", {}).has(group)
-			and site.owner == request.owner and _before_join(net, id, edit, group, from_segment)):
+			and _before_join(net, id, edit, group, from_segment)):
+		if site.owner != request.owner:
+			# The displayed tail can pass through several joined hosts. Keep each
+			# intermediate leg intact and split only the road that actually owns Y.
+			if rehost:
+				return false
+			tx.pins[request.owner] = {"retain": true}
+			return _request_second_join(net, f, owner, tx, edit, site, request.points, group, false, true)
 		var x_slot: int = owner_edit.markers.find(group)
 		if x_slot >= 0:
 			if site.group == group or site.at.distance_to(owner_edit.points[x_slot]) <= _join_epsilon:
 				return false
 			var before_x: bool = site.slot < x_slot if site.existing else site.slot <= x_slot
-			if before_x:
-				return _request_second_join(net, f, owner, tx, edit, site, request.points, group, rehost)
+			return _request_second_join(net, f, owner, tx, edit, site, request.points, group, rehost, not before_x)
 	if not allowed:
 		return false
 	var points: PackedVector2Array = request.points.duplicate()
@@ -283,8 +301,8 @@ func _before_join(net: SupplyNet, id: int, edit: Dictionary, group: int, segment
 
 
 func _request_second_join(net: SupplyNet, f: Fob, owner: Fob, tx: Dictionary, edit: Dictionary,
-		site: Dictionary, requested_points: PackedVector2Array, group: int, rehost: bool) -> bool:
-	var host := draft(tx, site.owner)
+		site: Dictionary, requested_points: PackedVector2Array, group: int, rehost: bool, tail := false) -> bool:
+	var host := draft(tx, owner.get_instance_id())
 	if rehost:
 		_rehost_join(tx, edit, host, group)
 		tx.ends[site.owner] = {"to": _solver.link_at(net, site.owner, {}).get("to")}
@@ -301,10 +319,14 @@ func _request_second_join(net: SupplyNet, f: Fob, owner: Fob, tx: Dictionary, ed
 	var join_group: int = site.group
 	if join_group == 0:
 		join_group = _add_join_anchor(tx, site, not rehost)
-	elif not rehost:
+	elif not rehost and site.owner == owner.get_instance_id():
+		tx.pins[site.owner] = site
+	if tail and tx.dirty.has(site.owner):
+		# A migration may split a segment at Y, but must not reroute the peer.
+		site["preserve"] = true
 		tx.pins[site.owner] = site
 	_set_join(edit, points, markers, join_group)
-	return can_join(net, f, owner, {}, state_owners(tx.state))
+	return can_join(net, f, fob_from_id(site.owner), {}, state_owners(tx.state))
 
 
 func _rehost_join(tx: Dictionary, old_host: Dictionary, new_host: Dictionary, group: int) -> void:

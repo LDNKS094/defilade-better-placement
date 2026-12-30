@@ -335,7 +335,7 @@ func _shared_case(network, channel, b: Fob, a: Fob, c: Fob) -> String:
 	var anchor_error := await _anchor_only_case(network, channel, b, c, a)
 	if not anchor_error.is_empty():
 		return anchor_error
-	var count := 20
+	var count := 21
 	var host: Dictionary = network.current(c)
 	var initial := join_preview_midway(network, b, c, host.roads, PackedVector2Array(), d, int(host.editable_count * 0.5))
 	if initial.is_empty() or not network.apply(b, initial.candidate) or not await _wait_reply(channel):
@@ -433,9 +433,14 @@ func _anchor_only_case(network, channel, b: Fob, host: Fob, upstream: Fob) -> St
 			or not network._solver.same_roads(route.roads, after.roads)
 			or not await _compare(host, 160, 19) or not await _compare(b, 161, 19)):
 		return "Anchor-only host change failed to replay"
+	var moved := join_migrate_preview(network, b, host, at)
+	if (moved.is_empty() or not network.apply(b, moved.candidate) or not await _wait_reply(channel)
+			or not join_migrated(network, net, b, host, upstream, at, moved)
+			or not await _compare(host, 164, 20) or not await _compare(b, 165, 20)):
+		return "Split trunk migration failed"
 	if (not await _commit_upstream(network, channel, b, upstream)
 			or not network.current(host).shared_indices.is_empty()
-			or not await _compare(host, 162, 20) or not await _compare(b, 163, 20)):
+			or not await _compare(host, 162, 21) or not await _compare(b, 163, 21)):
 		return "Anchor-only host did not release its final user"
 	print("PROBE split anchor-only host, invalid final row atomic rejection and final user release passed")
 	return ""

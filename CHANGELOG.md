@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fixed valid supply route edits being rejected when the game omitted a short final stretch of road.
+- Dragging a private branch onto its shared road now moves the junction without doubling back through the old one.
+
 - Enforced campaign defense lines in placement previews and angled tank pit orders.
 - Aligned mine and concrete wall models with the game's placement checks.
 - Added recovery for a rejected SoloSplit supply route update when the battle route is still unchanged. The next edit refreshes the route and must be checked again.
