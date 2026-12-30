@@ -16,6 +16,7 @@ const probes = new Map([
   ['--background', 'background.gd'],
   ['--range-jobs', 'range_jobs.gd'],
   ['--range-obstacles', 'range_obstacles.gd'],
+  ['--range-defend', 'range_defend.gd'],
   ['--range-water-tools', 'range_water_tools.gd'],
   ['--range-pit-clip', 'range_water_tools.gd'],
   ['--split', 'split.gd'],
@@ -77,13 +78,28 @@ function checkFiles(game) {
   };
   check(manifest.entry);
   check('native/defilade_patch.dll');
-  check('patches/factory.patch');
-  check('patches/facility.patch');
-  check('patches/fob.patch');
-  check('patches/pit.patch');
-  check('patches/nest.patch');
-  check('patches/crossings.patch');
-  check('patches/supply_line.patch');
+  const rules = {
+    crossings: 'trench_kind blast_crossings_without_outpost',
+    facility: 'near_body near_exit pad_building pad_fob pad_trench pad_water pad_rock pad_door pad_delivery pad_lane',
+    factory: 'existing corner0 corner1 facility base building river',
+    fob: 'outpost_heads base_spacing post_spacing outpost_range_ring house_range',
+    nest: 'nest_geometry',
+    pit: 'near_pit',
+    split_facility: 'send_facility_yaw receive_facility_yaw',
+    split_fob: 'send_fob_yaw receive_fob_yaw',
+    split_pit: 'receive_pit_geometry',
+    split_routes: 'receive_route_points',
+    split_tower: 'receive_tower_yaw',
+    supply_line: 'route_editor_supply_line',
+  };
+  for (const [name, expected] of Object.entries(rules)) {
+    const file = 'patches/' + name + '.patch';
+    check(file);
+    if (missing.has(file)) continue;
+    const ids = Array.from(read(path.join(mod, file)).matchAll(/^@id\s+(\S+)/gm), m => m[1]);
+    if (ids.sort().join(' ') !== expected.split(' ').sort().join(' '))
+      throw Error('Unexpected patch IDs in ' + file + ': ' + ids.join(' '));
+  }
   for (const file of files) {
     const source = read(path.join(mod,file));
     for (const [, name] of source.matchAll(/"([\w/]+\.gd)"/g)) check(name);
@@ -109,7 +125,7 @@ function main(args) {
   const game = path.resolve(__dirname, '../../../..');
   checkFiles(game);
   if (flags.has('--static')) return;
-  if (flags.has('--one') && !['--range-jobs','--range-water-tools','--range-pit-clip'].includes(selection)) throw new Error('--one requires --range-jobs, --range-water-tools or --range-pit-clip');
+  if (flags.has('--one') && !['--range-jobs','--range-defend','--range-water-tools','--range-pit-clip'].includes(selection)) throw new Error('--one requires --range-jobs, --range-defend, --range-water-tools or --range-pit-clip');
   if (flags.has('--no-fade') && !['--follow','--range-pit-clip'].includes(selection)) throw new Error('--no-fade requires --follow or --range-pit-clip');
   const pitClip = selection === '--range-pit-clip';
   const keep = flags.has('--keep');
@@ -122,7 +138,7 @@ function main(args) {
   const save = routeSave || probe === 'save.gd';
   const bridges = probe === 'bridges.gd';
   const inflight = probe === 'inflight.gd';
-  const rangeJobs = ['range_jobs.gd', 'range_obstacles.gd', 'range_water_tools.gd'].includes(probe);
+  const rangeJobs = ['range_jobs.gd', 'range_defend.gd', 'range_obstacles.gd', 'range_water_tools.gd'].includes(probe);
   const edits = flags.has('--edits');
   const vanilla = flags.has('--vanilla');
   const outpostRocks = selection === '--outpost-rocks';
@@ -135,7 +151,7 @@ function main(args) {
   const fobFourWay = flags.has('--fob-four-way');
   const factoryFree = !flags.has('--factory-four-way');
   const previews = !flags.has('--no-previews');
-  const body = read(path.join(__dirname, probe))
+  const body = (rangeJobs ? read(path.join(__dirname, 'range_upload.gd')) + '\n' : '') + read(path.join(__dirname, probe))
     .replace('const PIT_CLIP := false', () => 'const PIT_CLIP := ' + pitClip)
     .replace('# Include split_factory_save.gd', () => read(path.join(__dirname, 'split_factory_save.gd')))
     .replace('const FACTORY_SAVE := false', () => 'const FACTORY_SAVE := ' + (selection === '--split-factory-save'))
@@ -226,6 +242,42 @@ function main(args) {
   });
   copy(path.join(game, 'mods/DefiladeSE'), 'mods/DefiladeSE');
   if (!vanilla) copy(path.join(__dirname,'../better_placement'), 'mods/better_placement');
+  if (probe === 'range_defend.gd') {
+    // Feed controlled campaign data to the native plane without running campaign AI.
+    const patch = local('mods/better_placement/patches/crossings.patch');
+    fs.appendFileSync(patch, [
+      '',
+      '@id test_defend_campaign',
+      '@target DefendLine.plane',
+      '@match g.get("campaign")',
+      '@replace (g.get_meta("bp_test_defend_campaign") if g.has_meta("bp_test_defend_campaign") else $original)',
+      '',
+    ].join('\n'));
+    if (split) {
+      const command = local('mods/better_placement/placement/split_facility.gd');
+      const anchor = 'func _commit_area() -> void:';
+      const source = read(command);
+      if (source.split(anchor).length !== 2) throw Error('Missing PIT receipt test hook');
+      write(command, source.replace(anchor, [
+        anchor,
+        '\tif tool != Tool.TANKPIT or net_mouse == null or not game.has_meta("bp_test_defend_campaign"):',
+        '\t\t_test_defend_commit_area()',
+        '\t\treturn',
+        '\tvar closed := DEFEND_LINE.closed(game, _area_at(), team)',
+        '\tvar before := budget()',
+        '\tvar count: int = game.pits.size()',
+        '\t_test_defend_commit_area()',
+        '\tvar path := "user://p7-defend-order"',
+        '\tvar file := FileAccess.open(path + ".tmp", FileAccess.WRITE)',
+        '\tfile.store_var({"closed": closed, "before": before, "after": budget(), "count": game.pits.size() - count})',
+        '\tfile.close()',
+        '\tif DirAccess.rename_absolute(path + ".tmp", path) != OK:',
+        '\t\tpush_error("P7 could not publish authoritative PIT receipt")',
+        '',
+        'func _test_defend_commit_area() -> void:',
+      ].join('\n')));
+    }
+  }
   if (pitClip) {
     const mask = local('mods/better_placement/preview/range/mask.gd');
     const anchor = 'func _clip_pit_boxes(slot: Vector2i) -> void:';
@@ -331,7 +383,7 @@ function main(args) {
     if (source.split(anchor).length !== 2) throw Error("Missing facility preheat test hook");
     write(warm, source.replace(anchor, anchor + "\n\tif has_meta(\"test_freeze_preheat\"):\n\t\treturn"));
   }
-  if (rangeJobs && probe !== 'range_water_tools.gd') {
+  if (rangeJobs && !['range_water_tools.gd', 'range_defend.gd'].includes(probe)) {
     const edge = local('mods/better_placement/preview/range/edge_view.gd');
     const upload = 'func _upload_texture(mask) -> void:';
     write(edge, read(edge).replace(upload, upload + '\n\tmask.set_meta("test_edge_pixels", _pixels.duplicate())'));

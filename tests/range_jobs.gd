@@ -47,7 +47,7 @@ func _range_phase(c, start: int, name: String) -> String:
 		if name == "after_move":
 			_track_upload(b)
 		var target := Vector2(c._test_ground.x, c._test_ground.z)
-		if b._tool == c.tool and b._pass.is_visible_in_tree() and b._published.distance_to(target) <= 8.0 and not b._walking and (b._detail == null or not b._detail.waiting):
+		if b._tool == c.tool and b._pass.is_visible_in_tree() and b._published.distance_to(target) <= 8.0 and _range_uploaded(b):
 			print("PROBE range ", name, " frames=", frame + 1, " us=", Time.get_ticks_usec() - start, " native=", b.get_meta("test_native_asks", 0))
 			await get_tree().process_frame
 			return ""

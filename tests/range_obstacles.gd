@@ -21,7 +21,7 @@ func _outpost_settle(c, at: Vector3) -> String:
 	var target := Vector2(at.x, at.z)
 	for frame in 480:
 		await RenderingServer.frame_post_draw
-		if b._tool == c.tool and b._pass.is_visible_in_tree() and b._published.distance_to(target) < 4.0 and not b._walking:
+		if b._tool == c.tool and b._pass.is_visible_in_tree() and b._published.distance_to(target) < 4.0 and _range_uploaded(b):
 			await get_tree().process_frame
 			return ""
 		await get_tree().process_frame
@@ -100,7 +100,7 @@ func _facility_value(c, at: Vector3, why: String, prior_key: int, label: String)
 	var start := Time.get_ticks_usec()
 	for frame in 480:
 		await RenderingServer.frame_post_draw
-		if b._tool == CommandLayer.Tool.BARRACKS and b._key != prior_key and b._cand[k] != 0 and not b._walking and b._pass.is_visible_in_tree() and b._asked[k] != 0:
+		if b._tool == CommandLayer.Tool.BARRACKS and b._key != prior_key and b._cand[k] != 0 and _range_uploaded(b) and b._pass.is_visible_in_tree() and b._asked[k] != 0:
 			var expected := 255 if why.is_empty() else 0
 			print("PROBE range facility ", label, " native=", native, " pixel=", b._px[k], " us=",Time.get_ticks_usec() - start)
 			if b._px[k] != expected:
@@ -183,7 +183,7 @@ func _fob_shut_value(c, at: Vector3, why: String, prior_key: int) -> String:
 	var point := Vector2(at.x, at.z)
 	for frame in 600:
 		await RenderingServer.frame_post_draw
-		if b._tool == c.tool and b._round_key != prior_key and b._published.distance_to(point) < 4.0 and not b._walking and b._pass.is_visible_in_tree() and (b._detail == null or not b._detail.waiting):
+		if b._tool == c.tool and b._round_key != prior_key and b._published.distance_to(point) < 4.0 and _range_uploaded(b) and b._pass.is_visible_in_tree():
 			var expected := 255 if why.is_empty() else 0
 			print("PROBE range FOB shut square native=", native, " pixel=", b._px[k], " frames=", frame + 1)
 			return "" if b._px[k] == expected else "FOB square range differs from native"

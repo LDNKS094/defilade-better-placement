@@ -84,9 +84,6 @@ func _wet_native(c, b, p: Vector3) -> bool:
 		return false
 	return not c.trench.blocked_at(p,r)
 
-func _wet_upload_complete(b) -> bool:
-	return not b._walking and not b._dirty and not RenderingServer.frame_pre_draw.is_connected(b._publish_move) and (b._detail == null or not b._detail.waiting)
-
 func _wet_visible_witness(b, witness: int) -> int:
 	var cell := Vector2i(witness % b._n, witness / b._n)
 	var grid := _wet_clip_grid(b)
@@ -120,7 +117,7 @@ func _wet_case(c, centre: Vector3, previous_key := -1, require_shore := true, pr
 			first = now - begin
 		# An offscreen change may advance the key without scheduling an upload.
 		var moved: bool = not previous_window.has_area() or (not b._cells.is_empty() and b._cells[0] != previous_window)
-		if visible and moved and b._key != previous_key and _wet_upload_complete(b):
+		if visible and moved and b._key != previous_key and _range_uploaded(b):
 			print("PROBE P610 phase tool=", tool, " frames=", frame+1, " centre=", centre,
 					" first_us=", first, " elapsed_us=", now-begin, " peak_range_us=", peak)
 			var witness_error := ""
@@ -522,7 +519,7 @@ func _wet_clip_edit(c, near: Vector3, witness: int, reference: int, moving: bool
 				var settled: Rect2i = b._cells[0]
 				await wait_frames(6)
 				await RenderingServer.frame_post_draw
-				if b._cells[0] != settled or not _wet_upload_complete(b):
+				if b._cells[0] != settled or not _range_uploaded(b):
 					result = "PIT B2 upload did not stay complete"
 				else:
 					result = _wet_compare(c, b, centre, false)
@@ -546,7 +543,7 @@ func _wet_clip_edit(c, near: Vector3, witness: int, reference: int, moving: bool
 	return await _wet_obstacle_transition(c, near, at, -1 if moving else key, witness, true)
 
 func _wet_clip_early(c, b, witness: int, reference: int, grid: Vector3, before: Image) -> String:
-	if _wet_upload_complete(b) or _wet_clip_grid(b) != grid:
+	if _range_uploaded(b) or _wet_clip_grid(b) != grid:
 		return "PIT clip must edit the old GPU upload while the next upload is incomplete"
 	if _wet_visible_witness(b, witness) != 0 or _wet_visible_witness(b, reference) != 1:
 		return "PIT clip must remove the blocked green and preserve the unrelated green"
@@ -633,7 +630,7 @@ func _wet_pit_lifecycle(c) -> String:
 	if witness < 0:
 		return "PIT in-view change has no legal base cell"
 	var p: Vector2 = b._origin + (Vector2(witness % b._n, witness / b._n) + Vector2.ONE * 0.5) * BuildMask.CELL_M
-	if not b._pass.is_visible_in_tree() or b._fade <= 0.0 or not _wet_upload_complete(b) or _wet_visible_witness(b, witness) != 1:
+	if not b._pass.is_visible_in_tree() or b._fade <= 0.0 or not _range_uploaded(b) or _wet_visible_witness(b, witness) != 1:
 		return "PIT in-view change requires an already-published green witness"
 	key = b._key
 	var inside: int = g.arena.add_box(Vector3(p.x, 0, p.y), Vector3(6, 3, 6), null, {})
@@ -669,7 +666,7 @@ func _wet_obstacle_transition(c, centre: Vector3, at: Vector3, previous_key: int
 	await wait_frames(6)
 	await RenderingServer.frame_post_draw
 	var stable := _wet_compare(c, b, centre, true)
-	if first != "" or stable != "" or not _wet_upload_complete(b) or b._asked[witness] != (2 if expected else 1) or _wet_visible_witness(b, witness) != int(expected):
+	if first != "" or stable != "" or not _range_uploaded(b) or b._asked[witness] != (2 if expected else 1) or _wet_visible_witness(b, witness) != int(expected):
 		return "PIT %s: first=%s stable=%s" % [stage, first, stable]
 	print("PROBE P610 PIT ", stage, " stable six frames PASS")
 	return ""
