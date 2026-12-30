@@ -74,8 +74,8 @@ func _facility_slices(c) -> String:
 	var previous := -1
 	for frame in 120:
 		await get_tree().process_frame
-		if b._tool == c.tool and b._sampling.facility_pending() and b._sampling._facility_index > 0:
-			previous = b._sampling._facility_cells[0]
+		if b._tool == c.tool and b._sampling.windows_pending() and b._sampling._window_index > 0:
+			previous = b._sampling._window_cells[0]
 			break
 	if previous < 0:
 		return "Cold factory did not expose unfinished progress"
@@ -178,7 +178,7 @@ func _wait_facility(c, label: String, prior_key: int, compare: bool) -> String:
 			peak = maxi(peak, b._range_us)
 			if g.has_meta("bp_facility_turn") or g.has_meta("bp_mask_buildings") or c._bf_sampling != null:
 				return "Facility slice left a temporary scope open"
-			if b._sampling.facility_pending():
+			if b._sampling.windows_pending():
 				pending_frames += 1
 				if b._pass.is_visible_in_tree():
 					return "Facility range displayed an unfinished window"
@@ -198,13 +198,13 @@ func _facility_extend(b, point: Vector3) -> String:
 	var clip: Vector4 = b._mat.get_shader_parameter("region")
 	var extra: Array[Vector3] = [Vector3(point.x, point.z, 18.0)]
 	b._extend(extra)
-	if not b._sampling.facility_pending():
+	if not b._sampling.windows_pending():
 		return "Facility fixture did not queue an extension"
 	for frame in 360:
 		await RenderingServer.frame_post_draw
 		if not b._pass.is_visible_in_tree():
 			return "Facility extension hid the existing mask"
-		if not b._sampling.facility_pending():
+		if not b._sampling.windows_pending():
 			print("PROBE P67 extension frames=", frame + 1)
 			return ""
 		if b._mat.get_shader_parameter("region") != clip:
@@ -320,10 +320,10 @@ func _factory_switch_pair(c, b, cold: bool) -> String:
 		c.build_mode = true
 		for frame in 120:
 			await RenderingServer.frame_post_draw
-			if b._tool == factory and b._sampling.facility_pending() and b._sampling._facility_index > 0:
+			if b._tool == factory and b._sampling.windows_pending() and b._sampling._window_index > 0:
 				break
 			await get_tree().process_frame
-		if b._tool != factory or not b._sampling.facility_pending() or b._sampling._facility_index == 0:
+		if b._tool != factory or not b._sampling.windows_pending() or b._sampling._window_index == 0:
 			return "Cold factory pair did not reach partial sampling"
 		var count: int = b._asked.size() - b._asked.count(0)
 		print("PROBE P69 checkpoint pass=",pass_id," cold=",cold," key=",b._key," answers=",count," ticks=",Time.get_ticks_usec())

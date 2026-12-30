@@ -16,9 +16,9 @@ var _crossing_window
 # Quick tools publish a complete disc. Only queue uncached cells, once each.
 var _pending := PackedInt32Array()
 var _index := 0
-var _facility_boxes: Array[Rect2i] = []
-var _facility_cells := PackedInt32Array()
-var _facility_index := 0
+var _queued_windows: Array[Rect2i] = []
+var _window_cells := PackedInt32Array()
+var _window_index := 0
 
 func prepare(mask: BuildMask, box: Rect2i) -> void:
 	var _timing = mask.command._bf_placement._measure(&"range_samples")
@@ -56,10 +56,9 @@ func prepare(mask: BuildMask, box: Rect2i) -> void:
 		_batch.sample(mask, _pending, area)
 
 func pit_dependencies_changed(mask: BuildMask, changes: Array[Rect2]) -> bool:
-	var queued: Array[Rect2i] = _facility_boxes.duplicate()
+	var queued: Array[Rect2i] = _queued_windows.duplicate()
 	if _large != null:
-		for group in _large._pit_groups:
-			queued.append(group[1])
+		_large.append_pit_windows(queued)
 	for box: Rect2i in queued:
 		var world := Rect2(mask._origin + Vector2(box.position) * BuildMask.CELL_M, Vector2(box.size) * BuildMask.CELL_M)
 		var dependency := world.grow(mask._ranges._reach + BuildMask.CELL_M)
@@ -68,28 +67,28 @@ func pit_dependencies_changed(mask: BuildMask, changes: Array[Rect2]) -> bool:
 				return true
 	return false
 
-func queue_facilities(boxes: Array) -> void:
-	_facility_boxes.append_array(boxes)
+func queue_windows(boxes: Array) -> void:
+	_queued_windows.append_array(boxes)
 
-func facility_pending() -> bool:
-	return not _facility_boxes.is_empty()
+func windows_pending() -> bool:
+	return not _queued_windows.is_empty()
 
-func cancel_facilities() -> void:
-	if facility_pending():
-		_facility_boxes.clear()
-		_facility_cells.clear()
-		_facility_index = 0
+func cancel_windows() -> void:
+	if windows_pending():
+		_queued_windows.clear()
+		_window_cells.clear()
+		_window_index = 0
 		if _large != null:
 			_large._facilities = null
 			_large.cancel_pit()
 
-func step_facilities(mask: BuildMask, until: int, paused: bool) -> void:
-	while facility_pending() and Time.get_ticks_usec() < until and (paused or not mask.game._idle_spent()):
-		_step_facility_box(mask, until, paused)
+func step_windows(mask: BuildMask, until: int, paused: bool) -> void:
+	while windows_pending() and Time.get_ticks_usec() < until and (paused or not mask.game._idle_spent()):
+		_step_window(mask, until, paused)
 
-func _step_facility_box(mask: BuildMask, until: int, paused: bool) -> void:
-	if _facility_cells.is_empty():
-		var box: Rect2i = _facility_boxes.front()
+func _step_window(mask: BuildMask, until: int, paused: bool) -> void:
+	if _window_cells.is_empty():
+		var box: Rect2i = _queued_windows.front()
 		var left := box.end.x
 		var right := box.position.x
 		for y in range(box.position.y, box.end.y):
@@ -98,40 +97,40 @@ func _step_facility_box(mask: BuildMask, until: int, paused: bool) -> void:
 				if mask._cand[k] == 0:
 					continue
 				if mask._asked[k] == 0:
-					_facility_cells.append(k)
+					_window_cells.append(k)
 					left = mini(left, x)
 					right = maxi(right, x)
 				else:
 					mask._px[k] = 255 if mask._asked[k] == 2 else 0
-		if _facility_cells.is_empty():
-			_facility_boxes.pop_front()
+		if _window_cells.is_empty():
+			_queued_windows.pop_front()
 			return
 		if not mask._background and mask.command._bf_placement._diagnostics != null:
-			mask.command._bf_placement._diagnostics.samples(_facility_cells.size())
-		var top := _facility_cells[0] / mask._n
-		var bottom := _facility_cells[-1] / mask._n
+			mask.command._bf_placement._diagnostics.samples(_window_cells.size())
+		var top := _window_cells[0] / mask._n
+		var bottom := _window_cells[-1] / mask._n
 		if _batch == null:
 			_batch = mask.command._bf_placement._range_batch.new()
 		if _large == null:
 			_large = mask.command._bf_placement._large_range.new()
 		var area := Rect2i(left, top, right - left + 1, bottom - top + 1)
 		if mask._tool == Tool.TANKPIT:
-			_large.begin_pit(mask, _batch, _facility_cells, area)
+			_large.begin_pit(mask, _batch, _window_cells, area)
 		else:
 			_large.prepare_facility(mask, _batch, area)
-		_facility_index = 0
+		_window_index = 0
 	if mask._tool == Tool.TANKPIT:
 		if _large.step_pit(mask, until, paused):
-			_facility_cells.clear()
-			_facility_boxes.pop_front()
+			_window_cells.clear()
+			_queued_windows.pop_front()
 		return
-	var advanced: int = _large._facilities.step(mask, _facility_cells, _facility_index, until, paused)
-	mask.asked += advanced - _facility_index
-	_facility_index = advanced
-	if _facility_index == _facility_cells.size():
-		_facility_cells.clear()
-		_facility_index = 0
-		_facility_boxes.pop_front()
+	var advanced: int = _large._facilities.step(mask, _window_cells, _window_index, until, paused)
+	mask.asked += advanced - _window_index
+	_window_index = advanced
+	if _window_index == _window_cells.size():
+		_window_cells.clear()
+		_window_index = 0
+		_queued_windows.pop_front()
 		_large._facilities = null
 
 func local_edges(mask) -> bool:

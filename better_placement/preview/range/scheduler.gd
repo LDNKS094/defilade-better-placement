@@ -118,7 +118,7 @@ func finish(complete: bool) -> void:
 		if tool == Tool.OUTPOST:
 			_outpost_opened[_mask._team] = true
 		if tool in _cache.base_tools:
-			_mask._sampling.cancel_facilities()
+			_mask._sampling.cancel_windows()
 		if complete:
 			var slot := Vector2i(tool, _mask._team)
 			_warmed[slot] = _signature
@@ -418,8 +418,8 @@ func step(c: CommandLayer, until: int) -> bool:
 	_mask._active = true
 	var worked := true
 	if tool in _cache.base_tools:
-		_mask._sampling.step_facilities(_mask, until, false)
-		_mask._walking = _mask._sampling.facility_pending()
+		_mask._sampling.step_windows(_mask, until, false)
+		_mask._walking = _mask._sampling.windows_pending()
 	else:
 		worked = _mask._sample_step(false)
 	_mask._active = false

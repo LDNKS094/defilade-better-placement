@@ -21,6 +21,10 @@ var _pit_groups: Array = []
 var _pit_test: Callable
 var _pit_index := 0
 
+func append_pit_windows(windows: Array[Rect2i]) -> void:
+	for group in _pit_groups:
+		windows.append(group[1])
+
 func cancel_pit() -> void:
 	_pit_groups.clear()
 	_pit_test = Callable()

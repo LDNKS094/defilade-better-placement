@@ -601,7 +601,7 @@ func _wet_pit_lifecycle(c) -> String:
 	var atlas = b._visible_atlas
 	c.tool = CommandLayer.Tool.WIRE
 	error = await _wet_case(c, near)
-	if error != "" or atlas._pit_view_key != null or b._sampling.facility_pending() or not b._sampling._large._pit_groups.is_empty():
+	if error != "" or atlas._pit_view_key != null or b._sampling.windows_pending() or not b._sampling._large._pit_groups.is_empty():
 		return "PIT switch did not release queued work and foreground ownership: " + error
 	if atlas.detail != null and atlas.detail._retained_pit != null:
 		return "PIT switch kept a detached snapshot"
@@ -679,7 +679,7 @@ func _wet_pit_pending(c, b) -> bool:
 	b._new_round(true)
 	for i in 180:
 		await get_tree().process_frame
-		if b._tool == c.tool and b._walking and not b._sampling._facility_cells.is_empty():
+		if b._tool == c.tool and b._walking and not b._sampling._window_cells.is_empty():
 			return true
 	return false
 

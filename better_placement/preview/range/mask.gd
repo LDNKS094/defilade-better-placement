@@ -156,9 +156,9 @@ func _begin(t: int, side: int) -> void:
 		_push_fade()
 
 func _new_round(fresh: bool) -> void:
-	var held_pit: bool = not _background and _tool == Tool.TANKPIT and _round_slot.x == Tool.TANKPIT and _round_slot.y == _team and _sampling.facility_pending()
+	var held_pit: bool = not _background and _tool == Tool.TANKPIT and _round_slot.x == Tool.TANKPIT and _round_slot.y == _team and _sampling.windows_pending()
 	if not held_pit:
-		_sampling.cancel_facilities()
+		_sampling.cancel_windows()
 	_facility_extension = false
 	var _timing = command._bf_placement._measure(&"invalidation")
 	_trench_update = null
@@ -227,11 +227,11 @@ func _new_round(fresh: bool) -> void:
 				_visible_atlas.retrack_pit_view(_cells)
 			return
 		if held_pit:
-			_sampling.cancel_facilities()
+			_sampling.cancel_windows()
 		_restart_walk()
 	else:
 		if held_pit:
-			_sampling.cancel_facilities()
+			_sampling.cancel_windows()
 		if local and not fresh:
 			current = _asked.duplicate()
 		super._new_round(fresh)
@@ -341,22 +341,16 @@ func _restore_pixels(boxes: Array) -> void:
 	var _timing = command._bf_placement._measure(&"range_cache")
 	if _background:
 		if _tool in _ranges.base_tools:
-			_sampling.queue_facilities(boxes)
-			_walking = _sampling.facility_pending()
+			_sampling.queue_windows(boxes)
+			_walking = _sampling.windows_pending()
 		return
 	_project_move = false
 	_visible_atlas = _scheduler.import_visible(self, boxes)
 	if _tool == Tool.TANKPIT and _visible_atlas != null:
 		_visible_atlas.bind_pit_view(self)
-	if CommandLayer.TOOL_FACILITY[_tool] >= 0:
-		_sampling.queue_facilities(boxes)
-		_walking = _sampling.facility_pending()
-		_dirty = true
-		_upload()
-		return
-	if _tool == Tool.TANKPIT:
-		_sampling.queue_facilities(boxes)
-		_walking = _sampling.facility_pending()
+	if CommandLayer.TOOL_FACILITY[_tool] >= 0 or _tool == Tool.TANKPIT:
+		_sampling.queue_windows(boxes)
+		_walking = _sampling.windows_pending()
 		_dirty = true
 		_upload()
 		return
@@ -365,10 +359,6 @@ func _restore_pixels(boxes: Array) -> void:
 		_walking = false
 		for box in boxes:
 			_sampling.prepare(self, box)
-		if _tool == Tool.TANKPIT and _projects_cursor() and _published.is_finite():
-			# Move the detail window while its new edges are still being refined.
-			var disc := _discs[0]
-			_project_move = Vector2(disc.x, disc.y) != _published
 		_dirty = true
 		_upload()
 		return
@@ -421,7 +411,7 @@ func _restore_pixels(boxes: Array) -> void:
 		_upload()
 
 func _extend(more: Array[Vector3]) -> void:
-	var first := 0 if _walking and not _sampling.facility_pending() else _cells.size()
+	var first := 0 if _walking and not _sampling.windows_pending() else _cells.size()
 	if not _background and _tool >= 0 and CommandLayer.TOOL_FACILITY[_tool] >= 0 and not _walking:
 		_facility_extension = _pass.is_visible_in_tree()
 	super._extend(more)
@@ -435,7 +425,7 @@ func _stop_range() -> void:
 	_release_pit_view()
 	_facility_extension = false
 	if _sampling != null:
-		_sampling.cancel_facilities()
+		_sampling.cancel_windows()
 	if not _background and command._bf_placement._diagnostics != null:
 		command._bf_placement._diagnostics.resolved(false)
 	_active = false
@@ -482,7 +472,7 @@ func tick(delta: float) -> void:
 	if not _active and _tool >= 0:
 		_release_pit_view()
 		_facility_extension = false
-		_sampling.cancel_facilities()
+		_sampling.cancel_windows()
 		_save_answers()
 		_tool = -1
 	if schedule:
@@ -647,7 +637,7 @@ func _cover_pointer() -> void:
 
 func _move_region(disc: Vector3) -> void:
 	if _tool == Tool.TANKPIT:
-		_sampling.cancel_facilities()
+		_sampling.cancel_windows()
 	if command._bf_placement._diagnostics != null:
 		command._bf_placement._diagnostics.pending(self, true)
 	if _detail != null:
@@ -780,14 +770,14 @@ func _background_due() -> bool:
 func due() -> bool:
 	if _scheduler != null and _scheduler.closed:
 		return false
-	return (_sampling != null and _sampling.facility_pending()) or super.due() or _background_due()
+	return (_sampling != null and _sampling.windows_pending()) or super.due() or _background_due()
 
 func idle_step(paused := false) -> bool:
 	if _scheduler != null and _scheduler.closed:
 		return false
 	var _timing = command._bf_placement._measure(&"range_idle")
 	var start := Time.get_ticks_usec()
-	if _sampling != null and _sampling.facility_pending():
+	if _sampling != null and _sampling.windows_pending():
 		var until := start + IDLE_US - (_range_us if _idle_frame == Engine.get_process_frames() else 0)
 		if (not paused and game._idle_spent()) or start >= until:
 			return false
@@ -795,8 +785,8 @@ func idle_step(paused := false) -> bool:
 			return false
 		if _tool == Tool.TANKPIT and _visible_atlas != null:
 			_visible_atlas.collect_pit_ready(self, until, paused)
-		_sampling.step_facilities(self, until, paused)
-		if not _sampling.facility_pending():
+		_sampling.step_windows(self, until, paused)
+		if not _sampling.windows_pending():
 			var current := _key_now()
 			if current != _key:
 				_key = current
