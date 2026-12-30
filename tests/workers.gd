@@ -19,6 +19,21 @@ func check_paint(worker) -> String:
 					expected[y * 23 + x] |= 16
 			if got != expected:
 				return "Range paint mismatch at x=%d width=%d" % [left, width]
+	# At y=4.5 the footprint touches the first reservation at x=2.5
+	# and x=7.5. Only strict overlaps with non-parks can bypass review.
+	worker._blocked.resize(23 * 23)
+	worker._review.resize(23 * 23)
+	worker._spawn = Vector2(0, -100)
+	worker._reservations[Rect2(3.5, 3.5, 3, 3)] = false
+	worker._reservations[Rect2(11.5, 3.5, 3, 3)] = true
+	worker._reservations[Rect2(19.5, 4.5, 0, 0)] = false
+	worker._mark_reservations(Rect2(-1, -1, 2, 2), 0)
+	for x in range(23):
+		var k := 4 * 23 + x
+		if worker._blocked[k] != int(x >= 3 and x <= 6):
+			return "Unexpected reservation block at x=%d" % x
+		if worker._review[k] != int((x >= 2 and x <= 7) or (x >= 10 and x <= 15) or (x >= 18 and x <= 20)):
+			return "Missing reservation edge or park review at x=%d" % x
 	return ""
 
 # Inject packed results into the real worker mailbox and compare against a scalar import.

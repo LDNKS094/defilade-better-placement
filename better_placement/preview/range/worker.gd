@@ -28,7 +28,7 @@ var _feet: Array[Rect2] = []
 var _spawn: Vector2
 var _easy: bool
 var _boxes: Array[Rect2]
-var _reservations: Array[Rect2]
+var _reservations := {} # Rect2 -> park exemption, captured on the main thread.
 var _ways: Array = []
 var _roads: Array = []
 var _regions: Array[Rect2] = []
@@ -82,7 +82,8 @@ func capture(mask, zones: Array[Vector3]) -> void:
 		for centre: Vector2 in mask._ranges._dig_works.values():
 			_dig_regions.append(Rect2(centre, Vector2.ZERO).grow(reach))
 		_boxes = mask._ranges._box_rects.duplicate()
-		_reservations.assign(arena._no_build)
+		for area: Rect2 in arena._no_build:
+			_reservations[area] = arena._is_park(area)
 		for sp in arena.spawns:
 			_regions.append(Rect2(Vector2(sp.x, sp.z), Vector2.ZERO).grow(reach + Arena.SPAWN_CLEAR))
 		for bounds: Rect2 in mask._ranges.pit_regions:
@@ -394,7 +395,7 @@ func _pit_obstacles() -> void:
 		_paint(_review, r.grow(EPS), DIG)
 	for rot in 4:
 		var live := _feet[rot].grow(0.5)
-		var ground := _feet[rot].grow((0.25 if _easy else 1.0) + EPS)
+		var ground := _feet[rot].grow(0.25 if _easy else 1.0)
 		for box in _boxes:
 			if _stopped():
 				return
@@ -402,16 +403,22 @@ func _pit_obstacles() -> void:
 				var rect := Rect2(box.position-live.end,box.size+live.size)
 				if _pit_sector_possible(rect.grow(EPS), rot):
 					_solid(rect, 1 << rot)
-		# Parks can permit placement inside a reservation.
-		for r in _reservations:
-			var rect := Rect2(r.position-ground.end,r.size+ground.size)
-			if _pit_sector_possible(rect, rot):
-				_paint(_review, rect, 1 << rot)
+		_mark_reservations(ground, rot)
 	for way in _ways:
 		if _stopped():
 			return
 		_paint(_review, Rect2(way[0], Vector2.ZERO).expand(way[1]).grow(_dig_reach + way[2] * 0.5), DIG)
 		_mark_way(way[0], way[1], way[2])
+
+# Keep parks and near-touching footprints on the native review path.
+func _mark_reservations(ground: Rect2, rot: int) -> void:
+	for r: Rect2 in _reservations:
+		var rect := Rect2(r.position - ground.end, r.size + ground.size)
+		var review := rect.grow(EPS)
+		if _pit_sector_possible(review, rot):
+			_paint(_review, review, 1 << rot)
+			if r.has_area() and not _reservations[r]:
+				_paint(_blocked, rect.grow(-EPS), 1 << rot)
 
 func _pit_answer(at: Vector2, k: int, foreground := false) -> int:
 	if _defense != null and _defense.closed(at):
