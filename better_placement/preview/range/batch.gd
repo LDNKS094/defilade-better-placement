@@ -25,15 +25,18 @@ var _flags := PackedByteArray()
 var _surface := PackedByteArray()
 var _stamp := -1
 var _line_rocks
+var _hall_area := Rect2()
 var _axis := PackedInt32Array()
 var outpost_ring_water := PackedByteArray()
 var _outpost_water_regions: Array[Rect2] = []
 var _outpost_water_ready := false
 
 func rock_index(mask: BuildMask):
-	if _line_rocks == null and Terraces.on and Terraces.cur != null:
+	if not Terraces.on or Terraces.cur == null:
+		return null
+	if _line_rocks == null or _line_rocks._hills != Terraces.cur:
 		# Share candidates across query radii. Each test keeps its own radius.
-		_line_rocks = mask.command._bf_placement._range_terrain.RockIndex.new(Terraces.cur, Terraces.FOOT + BuildMask.CELL_M)
+		_line_rocks = mask.command._bf_placement._range_terrain.RockIndex.new(Terraces.cur, Terraces.FOOT + TrenchNet.CELL * 0.75)
 	return _line_rocks
 
 func _window(start: Vector2, step: float, size: Vector2i) -> void:
@@ -262,12 +265,25 @@ func _mark_banks(game: Node, radius: float) -> void:
 	for region: Rect2 in terrain.point_water_regions(_bounds, radius):
 		_mark(region, BANK)
 
+# hall_shut tests the centre and four corners. Only query mountains whose
+# floor or rock raster overlaps the window, including the corner reach.
+func _hall_window(radius: float) -> Rect2:
+	var area := Rect2()
+	if TrenchNet.hall_works_on:
+		for m in HollowMountain.live:
+			var size := Vector2(m._tw, m._th).max(Vector2(m._w, m._h) * m._px)
+			var region := Rect2(m.mid + Vector2(m._x0, m._z0), size).grow(radius + EPS)
+			if region.intersects(_bounds, true):
+				area = area.merge(region) if area.has_area() else region
+	return area
+
 func _grid_window(mask: BuildMask, tr: TrenchNet, first: Vector2i, end: Vector2i) -> void:
 	var w := tr.centre_of(first)
 	var half := TrenchNet.CELL * 0.5
 	_window(Vector2(w.x, w.z), TrenchNet.CELL, end - first)
 	_obstacles(mask.game, half, half, TrenchNet.CELL * 0.75, mask._tool)
 	_mark_banks(mask.game, half + 0.3)
+	_hall_area = _hall_window(half)
 
 # BuildMask samples and TrenchNet cells are aligned to different grids.
 # Cache their axis conversion once per match, without rounding cell boundaries.
@@ -317,7 +333,7 @@ func _surface_bits(mask, tr: TrenchNet, cell: Vector2i, flags: int) -> int:
 		var w := tr.centre_of(cell)
 		if mask._ranges.defense.closed(Vector2(w.x, w.z)):
 			return BLOCK
-	return _nest_bits(tr, cell, flags) if mask._tool == Tool.HMG else _grid_bits(tr, cell, flags)
+	return _nest_bits(tr, cell, flags) if mask._tool == Tool.HMG else _grid_bits(mask, tr, cell, flags)
 
 # TrenchNet.can_place_nest checks roads and parapets but ignores ordinary boxes.
 func _nest_bits(tr: TrenchNet, cell: Vector2i, flags: int) -> int:
@@ -329,7 +345,7 @@ func _nest_bits(tr: TrenchNet, cell: Vector2i, flags: int) -> int:
 	var w := tr.centre_of(cell)
 	if maxf(absf(w.x), absf(w.z)) > tr.half - TrenchNet.CELL:
 		return BLOCK
-	if TrenchNet.hall_works_on and ((flags & BANK and OasisPool.by(w, TrenchNet.CELL * 0.5 + 0.3)) or tr.hall_shut(w, TrenchNet.CELL * 0.5)):
+	if TrenchNet.hall_works_on and ((flags & BANK and OasisPool.by(w, TrenchNet.CELL * 0.5 + 0.3)) or (_hall_area.has_point(Vector2(w.x, w.z)) and tr.hall_shut(w, TrenchNet.CELL * 0.5))):
 		return BLOCK
 	if (flags & ROAD and tr._on_way(w)) or (flags & POINT and tr._on_point(w, TrenchNet.CELL * 0.5)):
 		return BLOCK
@@ -337,7 +353,7 @@ func _nest_bits(tr: TrenchNet, cell: Vector2i, flags: int) -> int:
 		return BLOCK
 	return BLOCK if tr.parapet_near(w, 1.4) != null else 0
 
-func _grid_bits(tr: TrenchNet, cell: Vector2i, flags: int) -> int:
+func _grid_bits(mask, tr: TrenchNet, cell: Vector2i, flags: int) -> int:
 	if (flags & BLOCK) == BLOCK or tr.cells.has(cell) or tr.works.has(cell):
 		return BLOCK
 	if tr.wire.has(cell) or tr.mines.has(cell) or tr.traps.has(cell):
@@ -346,9 +362,11 @@ func _grid_bits(tr: TrenchNet, cell: Vector2i, flags: int) -> int:
 	var half := TrenchNet.CELL * 0.5
 	if maxf(absf(w.x), absf(w.z)) > tr.half - TrenchNet.CELL or tr._carve_near(w, half):
 		return BLOCK
-	if (flags & POINT and tr._on_point(w, half)) or (flags & ROCK and Terraces.rock_near(w, TrenchNet.CELL * 0.75)):
+	if flags & POINT and tr._on_point(w, half):
 		return BLOCK
-	if (flags & BANK and OasisPool.by(w, half + 0.3)) or (not HollowMountain.live.is_empty() and tr.hall_shut(w, half)):
+	if flags & ROCK and rock_index(mask).near(Vector2(w.x, w.z), TrenchNet.CELL * 0.75 + Terraces.FOOT):
+		return BLOCK
+	if (flags & BANK and OasisPool.by(w, half + 0.3)) or (_hall_area.has_point(Vector2(w.x, w.z)) and tr.hall_shut(w, half)):
 		return BLOCK
 	if flags & RUN and not _clear_tile(tr.runs, w) and not tr._runs_clear(cell, TrenchNet.RUNS_SURFACE_CLEAR):
 		return BLOCK
@@ -458,7 +476,7 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 	if not hesco:
 		for stone: Rect2 in mask._ranges.lying_stones:
 			_mark(stone.grow(radius * sqrt(2.0)), SLAB)
-	var halls := not hesco and not HollowMountain.live.is_empty()
+	var halls := Rect2() if hesco else _hall_window(radius)
 	var rocks = rock_index(mask)
 	var road_pad := radius - TrenchNet.WAY_SHOULDER
 	var water: WaterNet = mask.game.arena.water if hesco else null
@@ -483,7 +501,7 @@ func _sample_lines(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByt
 				ok = not OasisPool.by(w, bank_radius)
 			if ok and flags & SLAB:
 				ok = not StoneMonuments.stone_lies(mask.game.arena, w, radius)
-			if ok and halls:
+			if ok and halls.has_point(p):
 				ok = not tr.hall_shut(w, radius)
 			if ok and stamp:
 				var dist: float = tr.runs.sdf(p.x, p.y)
