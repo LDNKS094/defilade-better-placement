@@ -50,6 +50,7 @@ const modifiers = new Map([
   ['--static', null],
   ['--one', '--range-jobs'],
   ['--facility-slices', '--range-jobs'],
+  ['--facility-switch', '--range-jobs'],
   ['--facility-sites', '--range-jobs'],
   ['--facility-river', '--range-jobs'],
   ['--keep', null],
@@ -144,7 +145,8 @@ function main(args) {
     .replace('const FACILITY_RIVER := false', () => 'const FACILITY_RIVER := ' + flags.has('--facility-river'))
     .replace('const FACILITY_SITES := false', () => 'const FACILITY_SITES := ' + flags.has('--facility-sites'))
     .replace('# Include range_facilities.gd', () => read(path.join(__dirname, 'range_facilities.gd')))
-    .replace('const FACILITY_SLICES := false', () => 'const FACILITY_SLICES := ' + flags.has('--facility-slices'))
+    .replace('const FACILITY_SLICES := false', () => 'const FACILITY_SLICES := ' + (flags.has('--facility-slices') || flags.has('--facility-switch')))
+    .replace('const FACILITY_SWITCH := false', () => 'const FACILITY_SWITCH := ' + flags.has('--facility-switch'))
     .replace('# Include ranges.gd', () => read(path.join(__dirname, 'ranges.gd')))
     .replace('# Include inflight helpers', () => {
       const source = read(path.join(__dirname, 'inflight.gd'));
@@ -301,6 +303,13 @@ function main(args) {
       '\t\tsource.set_meta("test_reads", source.get_meta("test_reads", 0) + 1)',
       apply,
     ].join('\n')));
+  }
+  if (flags.has("--facility-switch")) {
+    const warm = local("mods/better_placement/preview/range/facility_warm.gd");
+    const anchor = "func step(mask: BuildMask, until: int) -> void:";
+    const source = read(warm);
+    if (source.split(anchor).length !== 2) throw Error("Missing facility preheat test hook");
+    write(warm, source.replace(anchor, anchor + "\n\tif has_meta(\"test_freeze_preheat\"):\n\t\treturn"));
   }
   if (rangeJobs) {
     const edge = local('mods/better_placement/preview/range/edge_view.gd');
