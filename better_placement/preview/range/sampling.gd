@@ -325,12 +325,12 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 	var flags := _outpost_flags[index]
 	var water_ring := not _outpost_ring_water.is_empty() and _outpost_ring_water[index] != 0
 	# A centre check cannot rule out a cave or a fallen slab on the ring.
-	var full_ring: bool = water_ring or (flags & _batch.RUN) != 0
+	# Box candidates only cover the grid centre and its rounding margin.
+	var centre := _point(mask, cell.y * mask._n + cell.x)
+	if p.distance_to(centre) >= _batch.EPS * 0.5:
+		return GroundResult.WATER_RING
 	if flags & _batch.OUTPOST_HOUSE:
-		var centre := _point(mask, cell.y * mask._n + cell.x)
-		if p.distance_to(centre) < _batch.EPS * 0.5:
-			return GroundResult.BLOCKED
-		return GroundResult.WATER_RING if full_ring else GroundResult.NATIVE
+		return GroundResult.BLOCKED
 	var at := Vector3(p.x, 0, p.y)
 	if flags & _batch.ROAD:
 		var margin: float = SupplyNet.ROAD_CLEAR + mask._ranges.OUTPOST_FOOT_RADIUS * 0.75
@@ -362,7 +362,9 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 			if result == _batch._outpost_water.FULL_REVIEW:
 				return GroundResult.WATER_RING
 	if flags != 0:
-		return GroundResult.WATER_RING if full_ring else GroundResult.NATIVE
+		# All nominated bank samples passed. RUN can still hide a cave,
+		# trench or fallen stone that a centre test would miss.
+		return GroundResult.WATER_RING if flags & _batch.RUN else GroundResult.NATIVE
 	var water: WaterNet = mask.game.arena.water
 	if water != null and water.has_water() and not water.rect_dry(
 			Rect2(p, Vector2.ZERO).grow(OutpostPlan.PIT_MAX + 2.0), WaterNet.HULL_KEEP):

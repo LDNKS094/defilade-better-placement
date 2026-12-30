@@ -167,7 +167,9 @@ func _obstacles(game: Node, radius: float, road_pad: float, rock_pad: float, too
 	var arena: Arena = game.arena
 	var grid := tool == Tool.MINE or tool == Tool.CWALL or tool == Tool.HMG
 	if tool != Tool.HMG:
-		_boxes(arena, radius, tool, grid)
+		# Outpost ring centres reach PIT_MAX - 0.6 and test 0.6 m boxes.
+		# The independent pit clearance also reaches exactly PIT_MAX.
+		_boxes(arena, OutpostPlan.PIT_MAX + EPS if tool == Tool.OUTPOST else radius, tool, grid)
 	if game.supply.points != null:
 		for post in game.supply.points.points:
 			var at := Vector2(post.at.x, post.at.z)
