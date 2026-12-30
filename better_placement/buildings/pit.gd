@@ -1,10 +1,12 @@
 extends TankPit
 
 # Only free rotation needs a custom oblique placement and commit.
-const COMMAND := """
+const ANGLE := """
 func _bf_oblique_pit(yaw: float) -> bool:
 	return is_finite(yaw) and not is_zero_approx(sin(yaw)) and not is_zero_approx(cos(yaw))
+"""
 
+const COMMAND := ANGLE + """
 func _commit_area() -> void:
 	var yaw := _pit_yaw() if _bf_local_pit() else INF
 	if not _bf_oblique_pit(yaw):

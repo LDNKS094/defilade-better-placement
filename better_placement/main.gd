@@ -195,8 +195,7 @@ func _attach_command(command: CommandLayer, window_preview := false) -> void:
 	var free_rotation: bool = _restore.free_rotation()
 	if free_rotation:
 		_pit = _extensions.persistent_script("buildings/pit.gd")
-		if not window_preview:
-			extra += _pit.COMMAND
+		extra += _pit.ANGLE if window_preview else _pit.COMMAND
 	if models or ranges:
 		extra += _extensions.methods("preview/grid.gd")
 	if models:

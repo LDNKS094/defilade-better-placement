@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed stuttering when previewing tank trenches in SoloSplit on maps with many buildings.
+
 - Fixed valid supply route edits being rejected when the game omitted a short final stretch of road.
 - Dragging a private branch onto its shared road now moves the junction without doubling back through the old one.
 
