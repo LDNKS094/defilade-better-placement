@@ -140,6 +140,30 @@ func _save_split_routes() -> String:
 	var join := route_save_join_candidate(network, branch, host)
 	if not await _apply_save_route(branch, join):
 		return "Could not commit ordinary point and shared junction"
+	# Move X farther along the shared tail, keeping the branch's private point.
+	var moved := {}
+	var installed: Dictionary = network.current(branch)
+	var trunk: Dictionary = network.current(host)
+	var x: Vector2 = join.points[-1]
+	var past_x := false
+	for i in trunk.editable_count:
+		var road: TownPlan.Road = trunk.roads[i]
+		if not past_x:
+			past_x = road.b.distance_to(x) <= 0.05
+			continue
+		if road.a.distance_to(road.b) < 2.0:
+			continue
+		var y := road.a.lerp(road.b, 0.5)
+		var points := PackedVector2Array([join.points[0], y])
+		moved = network.preview_join(branch, points, 1, host, y, i, installed.editable_count - 1)
+		if not moved.is_empty():
+			break
+	if moved.is_empty() or not await _apply_save_route(branch, moved):
+		return "Could not migrate the saved junction"
+	if network.current(branch).points != moved.points or moved.points[0] != join.points[0] or moved.points.has(x):
+		return "Migration retained X or changed the private waypoint"
+	print("PROBE saved route migration X=", x, " Y=", moved.points[-1])
+	join = moved
 	var crossing_base := await _save_route_base(Vector3(-420, 0, -220))
 	if crossing_base == null:
 		return "Could not prepare a separate FOB for the trench detour"
@@ -170,7 +194,7 @@ func _save_split_routes() -> String:
 	if not saved.ok:
 		return "Native route save failed: " + str(saved)
 	_publish_crossing("roundtrip", {"id": slot, "team": branch.team, "routes": routes,
-		"witnesses": join.points, "trench": trench, "save_role": save_role, "save_config": cfg})
+		"witnesses": join.points, "host_points": PackedVector2Array([x]), "trench": trench, "save_role": save_role, "save_config": cfg})
 	print("PROBE saved routes role=", save_role, " config=", cfg, " group=", group,
 		" objects=", saved.get("objects", 0), " slot=", slot)
 	return ""

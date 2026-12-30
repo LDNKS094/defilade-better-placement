@@ -81,7 +81,8 @@ func route_save_same_path(before: PackedVector3Array, after: PackedVector3Array)
 	return true
 
 
-func route_save_edit(network, shared, net: SupplyNet, host: Fob, branch: Fob) -> String:
+func route_save_edit(network, shared, net: SupplyNet, host: Fob, branch: Fob,
+		host_points: PackedVector2Array) -> String:
 	var route: Dictionary = shared.current(branch)
 	var points: PackedVector2Array = route.points
 	var revision: int = network._revision
@@ -94,7 +95,7 @@ func route_save_edit(network, shared, net: SupplyNet, host: Fob, branch: Fob) ->
 	var detached: Dictionary = shared.current(branch)
 	var on_host: Dictionary = shared.current(host)
 	if (detached.get("points") != points.slice(0, 1) or not detached.shared_indices.is_empty()
-			or detached.get("join_owner") != null or not on_host.points.is_empty()
+			or detached.get("join_owner") != null or on_host.points != host_points
 			or not on_host.shared_indices.is_empty() or net.links[branch.get_instance_id()].has("spur")
 			or net.haul_path(branch) != candidate.path or not net.is_live(host)):
 		return "Editing the restored junction did not detach the branch and preserve its ordinary point"
@@ -146,7 +147,8 @@ func route_save_verify(saved: Dictionary) -> String:
 		" manual=", points_ok, " shared=", shared_ok)
 	if not (links_ok and paths_ok and published and points_ok and shared_ok):
 		return "Save round trip changed route state; see restored routes flags"
-	return route_save_edit(bp._route_network, bp._route_editor.shared, net, restored[0], restored[1])
+	return route_save_edit(bp._route_network, bp._route_editor.shared, net, restored[0], restored[1],
+		saved.get("host_points", PackedVector2Array()))
 
 
 func probe() -> String:
