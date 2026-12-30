@@ -22,10 +22,12 @@ var pit_candidates: Array[Rect2] = []
 var dig_candidates: Array[Rect2] = []
 var _water_samples: Rect2
 var _pool_reach: float
+var _rock_sample_reach: float
 var _stream_reach: float
 var _ponds := {}
 var _causeways: Array[Rect2] = []
 var _stream_bins := {}
+var _stream_centres := {}
 var _stream_points := PackedVector2Array()
 var _stream_normals := PackedVector2Array()
 var _stream_widths := PackedFloat32Array()
@@ -69,6 +71,7 @@ func _prepare_water_samples(pad := 0.5) -> void:
 	var count := Vector2i((_base.size / 3.0).ceil().max(Vector2.ONE))
 	var step := _base.size / Vector2(count)
 	_pool_reach = step.length() * 0.5 + pad
+	_rock_sample_reach = 0.5 + Terraces.FOOT + step.length() * 0.5
 	_stream_reach = _pool_reach + 0.5
 	for y in count.y:
 		for x in count.x:
@@ -290,7 +293,15 @@ func _capture_stream(bounds: Rect2, candidates_only := false) -> Array[Rect2]:
 			if bucket is int and bucket == 2:
 				continue
 			_stream_bins[key] = bucket
-			regions.append(_review_centres(Rect2(origin, square), samples))
+			var region := _review_centres(Rect2(origin, square), samples)
+			regions.append(region)
+			# _main_stream also examines adjacent squares at floating-point ties.
+			var margin := Vector2.ONE * (2.0 * WATER_EPS)
+			var lo := Vector2i(((region.position - margin) / WATER_BUCKET).floor())
+			var hi := Vector2i(((region.end + margin) / WATER_BUCKET).floor())
+			for y in range(lo.y, hi.y + 1):
+				for x in range(lo.x, hi.x + 1):
+					_stream_centres[Vector2i(x, y)] = true
 	for brook: Array in DesertStream.brooks:
 		if not brook[3]:
 			continue
@@ -430,10 +441,13 @@ func _sample_banks(at: Vector2, origin: Vector2, offsets: PackedVector2Array, ca
 	var key := Vector2i((at / WATER_BUCKET).floor())
 	var ponds: Array = _ponds.get(key, [])
 	var brooks: Array = _brook_segments.get(key, [])
+	var stream_near := _stream_centres.has(key)
+	if not stream_near and ponds.is_empty() and brooks.is_empty() and _causeways.is_empty():
+		return result
 	var start := at + origin
 	for offset in offsets:
 		var p := start + offset
-		if not _stream_bins.is_empty():
+		if stream_near:
 			var stream := _main_stream(p)
 			if stream == 1:
 				return stream
@@ -553,9 +567,9 @@ class RockIndex:
 					return true
 		return false
 
-# The fort sampler stays on the main thread. Bind the live terrain once per
+# The live range sampler stays on the main thread. Bind the live terrain once per
 # arena instead of copying its rasters for each base and edge window.
-func fort_rock(r: Rect2) -> bool:
+func ground_rock(r: Rect2) -> bool:
 	if not Terraces.on or Terraces.cur == null:
 		return false
 	if _hills != Terraces.cur:
@@ -573,6 +587,12 @@ func _rock(r: Rect2, foreground := false) -> bool:
 		return false
 	if _old_rect:
 		return true
+	if _rock_sample_reach > 0.0 and r.size == _base.size and _pit_offsets.is_empty():
+		# The fixed footprint uses the same 3 m subdivision and 0.5 m clearance.
+		for offset in _water_offsets:
+			if rocks.near(r.position + offset, _rock_sample_reach):
+				return true
+		return false
 	var cells := Vector2i((r.size / 3.0).ceil())
 	var step := r.size / Vector2(cells)
 	var reach := pad + step.length() * 0.5

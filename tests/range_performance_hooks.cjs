@@ -53,7 +53,7 @@ module.exports = function instrumentRangePerformance(mod, {profile = false} = {}
     for (const [statement, kind] of [
       ['\t\t\t\tok = net.ground_y(Vector3(p.x, 0, p.y)) <= 0.1', 'ground_y'],
       ['\t\t\t\tok = not Terraces.rect_on_rock(Rect2(p + foot.position, foot.size), 0.5)', 'rock'],
-      ['\t\t\t\tok = not _fort_water.fort_rock(Rect2(p + foot.position, foot.size))', 'rock'],
+      ['\t\t\t\tok = not _fort_water.ground_rock(Rect2(p + foot.position, foot.size))', 'rock'],
       ['\t\t\t\tvar water: int = _fort_water.basin_water(p)', 'water_index'],
       ['\t\t\t\t\tok = mask.command._area_error(Vector3(p.x, 0, p.y)) in ["", "NOT ENOUGH SUPPLY"]', 'water_full_review'],
     ]) {

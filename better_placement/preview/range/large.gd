@@ -120,30 +120,34 @@ func _overlap(rect: Rect2, foot: Rect2) -> Rect2i:
 	return _clip(Rect2(rect.position - foot.end, rect.size + foot.size))
 
 func _block(rect: Rect2, foot: Rect2) -> void:
-	var q := _overlap(rect, foot)
-	for y in range(q.position.y, q.end.y):
-		for x in range(q.position.x, q.end.x):
-			var k := y * _width + x
-			if not (_flags[k] & BLOCK) and rect.intersects(Rect2(_origin + Vector2(x, y) * _step + foot.position, foot.size)):
-				_flags[k] |= BLOCK
+	_mark_overlap(rect, foot, false)
 
 func _point(at: Vector2, foot: Rect2) -> void:
-	# Rect2.has_point includes the near side only. Clip once per axis.
-	var q := _overlap(Rect2(at, Vector2.ZERO), foot)
+	_mark_overlap(Rect2(at, Vector2.ZERO), foot, true)
+
+# _clip rounds out by EPS, less than one grid step. Resolve the two
+# boundary samples per axis once, then every interior footprint intersects.
+func _mark_overlap(rect: Rect2, foot: Rect2, point: bool, blocked: BitMap = null) -> void:
+	var q := _overlap(rect, foot)
 	if not q.has_area():
 		return
 	var lo := q.position
 	var hi := q.end
-	var first := _origin + Vector2(lo) * _step + foot.position
+	var first_end := _origin + Vector2(lo) * _step + foot.position + foot.size
 	var last := _origin + Vector2(hi - Vector2i.ONE) * _step + foot.position
-	if at.x >= first.x + foot.size.x:
+	if rect.position.x >= first_end.x:
 		lo.x += 1
-	if at.y >= first.y + foot.size.y:
+	if rect.position.y >= first_end.y:
 		lo.y += 1
-	if at.x < last.x:
+	# Rect2.has_point includes the near side. Rect2.intersects excludes touching.
+	if rect.end.x < last.x or (not point and rect.end.x == last.x):
 		hi.x -= 1
-	if at.y < last.y:
+	if rect.end.y < last.y or (not point and rect.end.y == last.y):
 		hi.y -= 1
+	if blocked != null:
+		if hi.x > lo.x and hi.y > lo.y:
+			blocked.set_bit_rect(Rect2i(lo, hi - lo), true)
+		return
 	for y in range(lo.y, hi.y):
 		for k in range(y * _width + lo.x, y * _width + hi.x):
 			_flags[k] |= BLOCK
@@ -221,7 +225,7 @@ func _fort(mask: BuildMask, pending: PackedInt32Array, pixels: PackedByteArray, 
 			if ok and hills:
 				ok = net.ground_y(Vector3(p.x, 0, p.y)) <= 0.1
 			if ok and (flags & GROUND):
-				ok = not _fort_water.fort_rock(Rect2(p + foot.position, foot.size))
+				ok = not _fort_water.ground_rock(Rect2(p + foot.position, foot.size))
 			if ok and (flags & BANK):
 				var water: int = _fort_water.basin_water(p)
 				if water == 1:
@@ -325,6 +329,11 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 	var ground := foot.grow(0.25) if TankPit.easy_place else rect
 	var live := rect.grow(-0.5)
 	var reach: float = mask._ranges._reach
+	# Native rectangle fills avoid stamping overlapping box and road pixels in script.
+	var blocked := BitMap.new()
+	var digging := BitMap.new()
+	blocked.create(box.size)
+	digging.create(box.size)
 	if not detail:
 		_flags.fill(BLOCK)
 		for k in pending:
@@ -332,8 +341,10 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 	for id in arena.box_indices_in(_bounds.grow(reach)):
 		var obstacle: Rect2 = mask._ranges._box_rects[id]
 		if obstacle.has_area():
-			_block(obstacle, live)
-			_grid._mark(obstacle.grow(reach), DIG)
+			_mark_overlap(obstacle, live, false, blocked)
+			var cells: Rect2i = _grid._clip(obstacle.grow(reach))
+			if cells.has_area():
+				digging.set_bit_rect(cells, true)
 	for slab: Rect2 in mask._ranges.lying_stones:
 		_grid._mark(slab.grow(reach), DIG)
 	for centre: Vector2 in mask._ranges._dig_works.values():
@@ -363,7 +374,7 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 			if _overlap(Rect2(road.a, delta).abs(), area).has_area():
 				var steps := maxi(1, ceili(delta.length() / maxf(0.5, pad)))
 				for i in steps + 1:
-					_point(road.a + delta * (float(i) / steps), area)
+					_mark_overlap(Rect2(road.a + delta * (float(i) / steps), Vector2.ZERO), area, true, blocked)
 	var way := arena.way
 	if way != null and way.live():
 		for seg in way.segs:
@@ -388,7 +399,7 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 		var x := k % stride - box.position.x
 		var y := k / stride - box.position.y
 		var flags := _flags[y * _width + x]
-		var ok := not (flags & BLOCK)
+		var ok := not (flags & BLOCK) and not blocked.get_bit(x, y)
 		if ok:
 			var p := _origin + Vector2(x, y) * _step
 			var base := Rect2(p + ground.position, ground.size)
@@ -411,7 +422,7 @@ func _pit_prepare(mask: BuildMask, pending: PackedInt32Array, box: Rect2i, foot:
 				ok = _way_clear(way, p, foot)
 			if ok and flags & CELL:
 				ok = not mask.game.supply._on_trench(Rect2(p + rect.position, rect.size))
-			if ok and (flags & (DIG | CELL | WAY | POINT | GROUND) or maxf(far.x, far.y) > arena.half - TrenchNet.CELL * 1.5):
+			if ok and (flags & (DIG | CELL | WAY | POINT | GROUND) or digging.get_bit(x, y) or maxf(far.x, far.y) > arena.half - TrenchNet.CELL * 1.5):
 				ok = mask._sampling.dig_clear(mask, Vector3(p.x, 0, p.y), rot * PI * 0.5)
 		if not detail:
 			mask._asked[k] = 2 if ok else 1

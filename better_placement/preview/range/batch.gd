@@ -226,11 +226,22 @@ func _rocks(hills: TerraceSet, radius: float) -> void:
 	var area := _bounds.grow(pad)
 	var lo := Vector2i(((area.position - hills._lo) / TerraceSet.CCELL).floor()).max(Vector2i.ZERO)
 	var hi := Vector2i(((area.end - hills._lo) / TerraceSet.CCELL).floor()).min(Vector2i.ONE * (hills._cpx - 1))
+	# Neighbouring coarse cells have overlapping padded footprints. Paint
+	# each horizontal run once, keeping gaps between separate runs.
+	var size := Vector2.ONE * TerraceSet.CCELL
 	for y in range(lo.y, hi.y + 1):
-		for x in range(lo.x, hi.x + 1):
-			if hills._c[y * hills._cpx + x] != 0:
-				var tile := Rect2(hills._lo + Vector2(x, y) * TerraceSet.CCELL, Vector2.ONE * TerraceSet.CCELL)
-				_mark(tile.grow(pad), ROCK)
+		var x := lo.x
+		while x <= hi.x:
+			if not hills._c[y * hills._cpx + x]:
+				x += 1
+				continue
+			var first := x
+			x += 1
+			while x <= hi.x and hills._c[y * hills._cpx + x]:
+				x += 1
+			var tile := Rect2(hills._lo + Vector2(first, y) * size, size)
+			tile.size.x *= x - first
+			_mark(tile.grow(pad), ROCK)
 
 func _sync_surface(mask: BuildMask, tr: TrenchNet) -> void:
 	if _surface.is_empty():

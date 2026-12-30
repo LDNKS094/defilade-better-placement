@@ -227,8 +227,6 @@ func _write(x: int, y: int, bits: int) -> void:
 	_pixels[k + _width * 2 + 1] = 255 if bits & 16 else 0
 
 func pit_fallback(mask, point: Vector2i, at: Vector3) -> bool:
-	if _pit_test.is_valid():
-		return _pit_test.call(point.y * (2 * mask._n) + point.x)
 	_pit_misses += 1
 	return mask._sampling._pit_clear(mask, at, mask._team)
 
@@ -247,6 +245,7 @@ func _sample(mask, atlas) -> void:
 	var n: int = mask._n
 	var offsets: Array = mask.command._bf_placement._edge_warm.OFFSETS
 	var remaining := _pending.size()
+	var local_pit := _pit_test.is_valid()
 	while not _pending.is_empty() and Time.get_ticks_usec() < until:
 		var k := _pending[_pending.size() - 1]
 		_pending.resize(_pending.size() - 1)
@@ -263,8 +262,14 @@ func _sample(mask, atlas) -> void:
 			for i in offsets.size():
 				var point: Vector2i = pos * 2 + offsets[i]
 				if not _used.has(point):
-					var previous := (2 if old & (1 << i) else 1) if old else 0
-					_used[point] = _recent[point] if _recent.has(point) else atlas.edge_clear(mask, point, 0, previous, id, self)
+					if _recent.has(point):
+						_used[point] = _recent[point]
+					elif local_pit:
+						# This exact grid covers all remaining points in one sector.
+						_used[point] = _pit_test.call(point.y * (2 * n) + point.x)
+					else:
+						var previous := (2 if old & (1 << i) else 1) if old else 0
+						_used[point] = atlas.edge_clear(mask, point, 0, previous, id, self)
 				if _used[point]:
 					bits |= 1 << i
 			# Retain exact foreground work across moves and tool switches.

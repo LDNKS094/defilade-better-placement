@@ -259,7 +259,7 @@ func _perf_fort_parity(c: CommandLayer, near: Vector3, stage: String) -> void:
 	if RANGE_PERFORMANCE_BASELINE:
 		return
 	var terrain = b._sampling._large._fort_water if b._sampling != null and b._sampling._large != null else null
-	if terrain == null or not terrain.has_method("fort_rock"):
+	if terrain == null or not terrain.has_method("ground_rock"):
 		_perf_fail(stage + " has no fort rock snapshot", {})
 		return
 	var grid: Vector3 = b._mat.get_shader_parameter("bp_grid")
@@ -290,7 +290,7 @@ func _perf_fort_parity(c: CommandLayer, near: Vector3, stage: String) -> void:
 				var rect := Rect2(foot.position + Vector2(at.x, at.z), foot.size)
 				var wet := OasisPool.in_way(rect, 0.5)
 				var rock := Terraces.rect_on_rock(rect, 0.5)
-				var fast_rock: bool = terrain.fort_rock(rect)
+				var fast_rock: bool = terrain.ground_rock(rect)
 				var why := c._area_error(at)
 				var legal := why in ["", "NOT ENOUGH SUPPLY"]
 				var uploaded := image.get_pixelv(pixel).r > 0.0

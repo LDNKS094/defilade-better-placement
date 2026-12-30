@@ -5,6 +5,7 @@ const Tool = CommandLayer.Tool
 const STEP := BuildMask.CELL_M
 const BLOCK := 1
 const CELL := 2
+const BANK := 8
 const ROCK := 16
 const TURN := 32
 const DEFAULT_CLEAR := 64
@@ -20,6 +21,8 @@ var _near: Array = []
 var _single: Fob
 var _solo: bool
 var _water_review: bool
+var _terrain
+var _banks_ready := false
 var _banks
 var _min_side: float
 var _reach: float
@@ -152,6 +155,8 @@ func _prepare(mask: BuildMask) -> void:
 			_r._block(house.rect.grow(1.0), foot)
 	_common(mask, h, SupplyNet.ROAD_CLEAR + h)
 	var shed := Facility.shed_ground(Vector3.ZERO, kind)
+	_terrain = null
+	_banks_ready = false
 	mask._scheduler.sites.apply(mask, grid, reach, shed, self)
 	if factory:
 		_banks = factory_banks(mask, grid, shed)
@@ -261,7 +266,7 @@ func mark_terrain(mask: BuildMask, grid, reach: float, shed: Rect2) -> void:
 	var envelope := Rect2(-Vector2.ONE * radius, Vector2.ONE * (2.0 * radius))
 	var water = mask.command._bf_placement._range_terrain.new(null, false, envelope)
 	for rect: Rect2 in water.capture_facility_water(grid._bounds.grow(0.05)):
-		grid._mark(rect.grow(0.05), TURN)
+		grid._mark(rect.grow(0.05), BANK)
 
 func step(mask: BuildMask, pending: PackedInt32Array, index: int, until: int, paused: bool) -> int:
 	var _timing = mask.command._bf_placement._measure(&"footprint_cells")
@@ -313,7 +318,7 @@ func _answer(mask: BuildMask, k: int, factory: bool, kind: int, h: float) -> boo
 		return false
 	if edge > _min_side:
 		return false
-	var review := _water_review or _solo or (flags & (CELL | TURN | ROCK)) != 0
+	var review := _water_review or _solo or (flags & (CELL | TURN)) != 0
 	if not _solo:
 		var host := _single if is_instance_valid(_single) else Facility.host_for(mask.game, w, mask._team, Facility.NEAR_BASE, _force_id)
 		if host == null or Facility.base_gap(host, w) > Facility.NEAR_BASE:
@@ -328,6 +333,23 @@ func _answer(mask: BuildMask, k: int, factory: bool, kind: int, h: float) -> boo
 		if ((flags & DEFAULT_CLEAR) and (_exits[offset] & 2)) or ((flags & RIGHT_CLEAR) and (_exits[offset] & 1)):
 			review = true
 		review = review or _exits[offset] == 15 or edge + _reach >= _arena_half
+	if not review and flags & (ROCK | BANK):
+		# A single, unturned lowland pad only has its terrain gate left.
+		# Tops require the native room, slope and access checks.
+		if not factory and Terraces.on and SupplyNet.rock_rule_on and Terraces.cur != null and Terraces.cur.terrace_at(p) == null:
+			var ground := Facility.shed_ground(w, kind)
+			if _terrain == null:
+				var shed := Facility.shed_ground(Vector3.ZERO, kind)
+				_terrain = mask.command._bf_placement._range_terrain.new(null, false, shed)
+			if flags & BANK:
+				if not _banks_ready:
+					_terrain.capture_basin_water()
+					_banks_ready = true
+				var water: int = _terrain.basin_water(p)
+				if water == 1 or (water == _terrain.FULL_REVIEW and OasisPool.in_way(ground, 0.5)):
+					return false
+			return not (flags & ROCK) or not _terrain.ground_rock(ground)
+		review = true
 	if not review:
 		return true
 	return mask._angles.query(w, mask, _banks) if factory else Facility.placement_error(mask.game, w, mask._team, kind).is_empty()

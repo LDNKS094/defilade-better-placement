@@ -143,6 +143,9 @@ func _save_answers() -> void:
 			command._bf_placement._diagnostics.resolved(false)
 	if _tool >= 0:
 		_ranges.save(_round_slot, _round_key, _asked)
+		# Only the last completed fort window has exact local midpoint answers.
+		if not _background and _round_slot.x == Tool.BUNKER_FORT and _detail != null and not _detail._recent.is_empty():
+			_ranges.answers[_round_slot].append(_detail._recent)
 
 func _begin(t: int, side: int) -> void:
 	_save_answers()
@@ -217,7 +220,12 @@ func _new_round(fresh: bool) -> void:
 	var monitor = command._bf_placement._diagnostics
 	if monitor != null and _managed(_tool):
 		monitor.round_started(self, fresh, reuse, local, changes)
-	if _detail != null:
+	if clear_window and not _background and _tool == Tool.BUNKER_FORT and command._bf_range_fade and saved.size() == 3 and (reuse or local):
+		_detail = command._bf_placement._edge_view.new()
+		_detail._recent = saved[2]
+		if not reuse:
+			_detail.invalidate(changes, _origin)
+	elif _detail != null:
 		_detail.invalidate(changes if local else [], _origin)
 	var current: PackedByteArray = saved[1] if fresh and not saved.is_empty() else _asked
 	if local and not fresh and CommandLayer.TOOL_FACILITY[_tool] < 0 and (_tool != Tool.OUTPOST or _cursor.is_finite()):
