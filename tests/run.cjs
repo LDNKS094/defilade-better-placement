@@ -15,6 +15,7 @@ const probes = new Map([
   ['--native-edge', 'native_edge.gd'],
   ['--background', 'background.gd'],
   ['--range-jobs', 'range_jobs.gd'],
+  ['--range-performance', 'range_performance.gd'],
   ['--range-obstacles', 'range_obstacles.gd'],
   ['--range-defend', 'range_defend.gd'],
   ['--range-water-tools', 'range_water_tools.gd'],
@@ -54,6 +55,8 @@ const probes = new Map([
 const modifiers = new Map([
   ['--static', null],
   ['--one', null],
+  ['--range-performance-loading', '--range-performance'],
+  ['--range-performance-profile', '--range-performance'],
   ['--pit-preview-four-way', '--pit-preview'],
   ['--facility-slices', '--range-jobs'],
   ['--facility-switch', '--range-jobs'],
@@ -70,6 +73,7 @@ const modifiers = new Map([
 ]);
 
 function checkFiles(game) {
+  require('./range_coverage.cjs')();
   const mod = path.resolve(__dirname, '../better_placement');
   const manifest = JSON.parse(read(path.join(mod, 'mod.json')));
   const api = read(path.join(game, 'mods/DefiladeSE/core/DefiladeAPI.gd'));
@@ -128,7 +132,7 @@ function main(args) {
   const game = path.resolve(__dirname, '../../../..');
   checkFiles(game);
   if (flags.has('--static')) return;
-  if (flags.has('--one') && !['--range-jobs','--range-defend','--range-water-tools','--range-pit-clip','--pit-preview'].includes(selection)) throw new Error('--one requires a range probe or --pit-preview');
+  if (flags.has('--one') && !['--range-jobs','--range-defend','--range-water-tools','--range-pit-clip','--pit-preview','--range-performance'].includes(selection)) throw new Error('--one requires a range probe or --pit-preview');
   if (flags.has('--no-fade') && !['--follow','--range-pit-clip'].includes(selection)) throw new Error('--no-fade requires --follow or --range-pit-clip');
   const pitClip = selection === '--range-pit-clip';
   const keep = flags.has('--keep');
@@ -142,7 +146,8 @@ function main(args) {
   const bridges = probe === 'bridges.gd';
   const inflight = probe === 'inflight.gd';
   const routeEndpoints = probe === 'route_endpoints.gd';
-  const rangeJobs = ['range_jobs.gd', 'range_defend.gd', 'range_obstacles.gd', 'range_water_tools.gd'].includes(probe);
+  const rangeJobs = ['range_jobs.gd', 'range_defend.gd', 'range_obstacles.gd', 'range_water_tools.gd', 'range_performance.gd'].includes(probe);
+  const rangePerformance = probe === 'range_performance.gd';
   const edits = flags.has('--edits');
   const vanilla = flags.has('--vanilla');
   const outpostRocks = selection === '--outpost-rocks';
@@ -157,6 +162,9 @@ function main(args) {
   const factoryFree = !flags.has('--factory-four-way');
   const previews = !flags.has('--no-previews');
   const body = (rangeJobs ? read(path.join(__dirname, 'range_upload.gd')) + '\n' : '') + read(path.join(__dirname, probe))
+    .replace('# Include range_performance_facility', () => read(path.join(__dirname, 'range_facilities.gd')).split('func _facility_river(')[0].replace('range_api.get_game()', 'perf_api.get_game()'))
+    .replace('const RANGE_PERFORMANCE_LOADING := false', () => 'const RANGE_PERFORMANCE_LOADING := ' + flags.has('--range-performance-loading'))
+    .replace('const RANGE_PERFORMANCE_ONE := false', () => 'const RANGE_PERFORMANCE_ONE := ' + flags.has('--one'))
     .replace('const PIT_PREVIEW_ONE := false', () => 'const PIT_PREVIEW_ONE := ' + flags.has('--one'))
     .replace('const PIT_PREVIEW_FOUR_WAY := false', () => 'const PIT_PREVIEW_FOUR_WAY := ' + flags.has('--pit-preview-four-way'))
     .replace('const PIT_CLIP := false', () => 'const PIT_CLIP := ' + pitClip)
@@ -249,6 +257,9 @@ function main(args) {
   });
   copy(path.join(game, 'mods/DefiladeSE'), 'mods/DefiladeSE');
   if (!vanilla) copy(path.join(__dirname,'../better_placement'), 'mods/better_placement');
+  if (rangePerformance) require('./range_performance_hooks.cjs')(local('mods/better_placement'), {
+    profile: flags.has('--range-performance-profile'),
+  });
   if (probe === 'range_defend.gd') {
     // Feed controlled campaign data to the native plane without running campaign AI.
     const patch = local('mods/better_placement/patches/crossings.patch');
@@ -309,6 +320,8 @@ function main(args) {
     write(entry, read(entry).replace('func _on_layer_added(node: Node) -> void:',
       'func _on_layer_added(node: Node) -> void:\n\tif node is CommandLayer or node is TacticalMap or node is SupplyNet or node is Arena:\n\t\tnode.set_meta("test_role", Role.keys()[_placement_role()])'));
   }
+  if (rangePerformance) fixture = fixture.replace('await wait_frames(60)', 'await wait_frames(1)')
+    .replace('button.pressed.emit()', 'if label == "START MATCH": perf_begin_us = Time.get_ticks_usec()\n\t\t\t\tbutton.pressed.emit()');
   if (splitRouteSave) {
     fixture = fixture.replace('var problem = await start_match()', [
       'var problem := ""',
@@ -404,7 +417,7 @@ function main(args) {
     if (source.split(anchor).length !== 2) throw Error("Missing facility preheat test hook");
     write(warm, source.replace(anchor, anchor + "\n\tif has_meta(\"test_freeze_preheat\"):\n\t\treturn"));
   }
-  if (rangeJobs && !['range_water_tools.gd', 'range_defend.gd'].includes(probe)) {
+  if (rangeJobs && !['range_water_tools.gd', 'range_defend.gd', 'range_performance.gd'].includes(probe)) {
     const edge = local('mods/better_placement/preview/range/edge_view.gd');
     const upload = 'func _upload_texture(mask) -> void:';
     write(edge, read(edge).replace(upload, upload + '\n\tmask.set_meta("test_edge_pixels", _pixels.duplicate())'));
@@ -444,7 +457,7 @@ function main(args) {
       '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
       '--quit-after', rangeJobs || pitPreview ? '22000' : splitInflight ? '50000' : split || inflight || bridges ? '11000' : '4600', '--log-file', log,
       ...(inflight || splitInflight || pitPreview || bridges || splitDynamics || rangeJobs || routeEndpoints ? ['--mapseed=173547560'] : [])
-    ], {cwd: work, windowsHide: true, timeout: splitRouteSave ? 335000 : splitInflight ? 510000 : 235000, stdio: 'ignore',
+    ], {cwd: work, windowsHide: true, timeout: splitRouteSave ? 335000 : splitInflight ? 510000 : rangePerformance ? 330000 : 235000, stdio: 'ignore',
       env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700',
         BP_BRIDGES_VANILLA: vanilla ? '1' : '0'}});
     if (run.error) throw run.error;
