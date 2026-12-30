@@ -2,6 +2,7 @@ extends RefCounted
 
 const JOIN_EPSILON := 0.05
 const SPUR_GAP := 1.05
+const BOW_MIN_SPAN := 2.0
 
 var _route_warning_at: Dictionary = {}
 
@@ -224,7 +225,34 @@ func _search_leg(start: Vector2, finish: Vector2, net: SupplyNet, state: Diction
 		if state.view == null:
 			return {"reason": "missing road graph"}
 		roads = _leg(net, state.view, start, finish, obstacles)
-	return {"roads": roads, "reason": _branch_failure(net, roads, start, finish, obstacles, half)}
+	var reason := _branch_failure(net, roads, start, finish, obstacles, half)
+	if grid != null and reason == "road misses endpoint":
+		if _finish_grid_leg(net, grid, roads, start, finish, obstacles, half):
+			reason = _branch_failure(net, roads, start, finish, obstacles, half)
+	return {"roads": roads, "reason": reason}
+
+
+func _finish_grid_leg(net: SupplyNet, grid: RiverRoads, roads: Array,
+		start: Vector2, finish: Vector2, obstacles: Array, half: float) -> bool:
+	var tail: TownPlan.Road = roads.back()
+	var gap := tail.b.distance_to(finish)
+	if gap <= JOIN_EPSILON or gap >= BOW_MIN_SPAN:
+		return false
+	# _grid_road can lose its final land hop because _bowed omits spans under 2 m.
+	# Recover only a real land destination and apply the same native segment checks.
+	var legs: Array = grid.route(start, finish, obstacles)
+	if legs.is_empty():
+		return false
+	var land: PackedVector2Array = legs.back().get("land", PackedVector2Array())
+	if land.size() < 2 or land[-1] != finish or not _inside(finish, half):
+		return false
+	if not grid.dry_line(tail.b, finish) or SupplyNet._hits(tail.b, finish, SupplyNet._unpack(obstacles)):
+		return false
+	var keep = net.road_keep
+	if keep != null and keep.asks(grid) and not keep.clear(tail.b, finish):
+		return false
+	roads.append(TownPlan.Road.new(tail.b, finish, SupplyNet.ROAD_W, false, -1))
+	return true
 
 
 func _delivery_obstacles(net: SupplyNet, team: int, obstacles: Array) -> Dictionary:
@@ -359,7 +387,7 @@ func _leg(net: SupplyNet, view, start: Vector2, finish: Vector2, obstacles: Arra
 	var at := start
 	for i in range(first, last + 1):
 		var goal := finish if i == last else goals[i]
-		if at.distance_to(goal) >= 2.0:
+		if at.distance_to(goal) >= BOW_MIN_SPAN:
 			roads.append_array(net._bowed(at, goal, SupplyNet.ROAD_W, obstacles,
 					Callable(), view.is_flat(goal)))
 		elif at != goal:

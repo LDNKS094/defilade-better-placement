@@ -40,6 +40,7 @@ const probes = new Map([
   ['--join', 'join.gd'],
   ['--upstream', 'upstream.gd'],
   ['--routes', 'routes.gd'],
+  ['--route-endpoints', 'route_endpoints.gd'],
   ['--merge', 'merge.gd'],
   ['--follow', 'follow.gd'],
   ['--diagnostics', 'diagnostics.gd'],
@@ -138,6 +139,7 @@ function main(args) {
   const save = routeSave || probe === 'save.gd';
   const bridges = probe === 'bridges.gd';
   const inflight = probe === 'inflight.gd';
+  const routeEndpoints = probe === 'route_endpoints.gd';
   const rangeJobs = ['range_jobs.gd', 'range_defend.gd', 'range_obstacles.gd', 'range_water_tools.gd'].includes(probe);
   const edits = flags.has('--edits');
   const vanilla = flags.has('--vanilla');
@@ -226,7 +228,7 @@ function main(args) {
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
   const split = (rangeJobs && !flags.has('--one')) || splitRouteSave || probe === 'split_crossings.gd' || splitDynamics || splitInflight || probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
   let fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
-    .replaceAll('SOVIET CITY', (bridges || splitDynamics || flags.has('--facility-river')) ? 'DESERT RIVER' : outpostRocks || splitInflight || rangeJobs || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
+    .replaceAll('SOVIET CITY', (bridges || splitDynamics || flags.has('--facility-river')) ? 'DESERT RIVER' : outpostRocks || splitInflight || rangeJobs || routeEndpoints || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
     throw Error('Close Defilade before starting the isolated match');
   const dev = fs.realpathSync(path.join(game, 'dev'));
@@ -399,7 +401,7 @@ function main(args) {
   }
   const profile = local('Godot/app_userdata/Defilade');
   fs.mkdirSync(profile,{recursive:true});
-  if (['routes.gd', 'upstream.gd', 'join.gd', 'road_planks.gd'].includes(probe) || inflight || splitInflight || bridges || rangeJobs) {
+  if (['routes.gd', 'upstream.gd', 'join.gd', 'road_planks.gd'].includes(probe) || inflight || splitInflight || bridges || rangeJobs || routeEndpoints) {
     write(path.join(profile, 'display.cfg'), '[reports]\nguide_seen=true\n');
     write(path.join(profile, 'help.cfg'), '[help]\nsupply_seen=true\n');
   }
@@ -422,7 +424,7 @@ function main(args) {
       '--windowed', '--position', '-2500,-2500', '--resolution', '1280x720',
       '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
       '--quit-after', rangeJobs ? '22000' : splitInflight ? '17000' : split || inflight || bridges ? '11000' : '4600', '--log-file', log,
-      ...(inflight || splitInflight || bridges || splitDynamics || rangeJobs ? ['--mapseed=173547560'] : [])
+      ...(inflight || splitInflight || bridges || splitDynamics || rangeJobs || routeEndpoints ? ['--mapseed=173547560'] : [])
     ], {cwd: work, windowsHide: true, timeout: splitRouteSave ? 335000 : splitInflight ? 345000 : 235000, stdio: 'ignore',
       env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700',
         BP_BRIDGES_VANILLA: vanilla ? '1' : '0'}});
