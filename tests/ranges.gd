@@ -15,7 +15,10 @@ func paused_range(c):
 		b.tick(0.016)
 		if tool == Tool.FACTORY:
 			check(is_instance_valid(b._pass) and b._pass == initial_pass, "first tool replaced the preallocated range pass")
-		check(not b._walking, "unfinished first tick " + Tool.find_key(tool))
+		if b._sampling.windows_pending():
+			check(not b._pass.visible, "partial paused range " + Tool.find_key(tool))
+			finish_mask(b)
+		check(not b._walking, "unfinished paused range " + Tool.find_key(tool))
 		check(b._px.count(255) == b._asked.count(2), "incomplete first upload " + Tool.find_key(tool))
 		check(b._active and b._tool == tool and b.asked > before, "paused samples " + str(tool))
 		check(c._bf_sampling == null, "sampling context leaked")
@@ -59,9 +62,26 @@ func publish_complete(b):
 				check(false, "base centre changed by detail")
 				return
 
+# Queued windows don't use the quick sampler's _pending list.
+func batch_samples(b) -> PackedInt32Array:
+	if b._tool not in b._ranges.LARGE:
+		return b._sampling._pending
+	var samples := PackedInt32Array()
+	for box: Rect2i in b._cells:
+		for y in range(box.position.y, box.end.y):
+			for x in range(box.position.x, box.end.x):
+				var k: int = y * b._n + x
+				if b._cand[k]:
+					samples.append(k)
+	check(not samples.is_empty(), "missing large window candidates")
+	return samples
+
 func finish_mask(b):
 	for i in 200:
 		if not b._walking: return
+		# This synchronous fixture must advance the simulated frame budget.
+		if b._sampling.windows_pending():
+			b._idle_frame = -1
 		b.idle_step(true)
 	check(not b._walking, "mask did not finish")
 
@@ -84,6 +104,7 @@ func steady_range(c, b):
 		check(b._px == pixels, "changed while invalidating " + str(c.tool))
 		for i in 200:
 			if not b._walking: break
+			b._idle_frame = -1
 			b.idle_step(true)
 			if b._px != pixels:
 				check(false, "unstable scan " + str(c.tool))
@@ -97,9 +118,11 @@ func range_cache(c):
 	b.tick(0.016)
 	finish_mask(b)
 	b._new_round(false)
+	finish_mask(b)
 	check(not b._walking, "factory pending after refresh")
 	steady_range(c, b)
 	var initial = b._px.duplicate()
+	print("PROBE factory candidates=",b._cand.count(1)," clear=",b._asked.count(2)," blocked=",b._asked.count(1)," discs=",b._discs.size())
 	check(b._asked.has(2), "no valid factory positions")
 	check(b._mat.get_shader_parameter("mask") == b._tex, "native texture")
 	c.tool = Tool.BARRACKS
@@ -354,7 +377,8 @@ func obstacle_removal(c):
 	var centre = Vector2(320, 0)
 	b._cursor = centre
 	b._new_round(false)
-	check(not b._walking and not b._sampling._pending.is_empty(), "cold pit batch")
+	check(b._walking and b._sampling.windows_pending(), "cold pit queue")
+	finish_mask(b)
 	check_batch(c, b)
 	check_pit_preview(c, b)
 	publish_complete(b)
@@ -365,6 +389,7 @@ func obstacle_removal(c):
 	b._detail.invalidate([], b._origin)
 	b._visible_atlas.edges.clear()
 	b._move_region(b._discs[0])
+	finish_mask(b)
 	publish_complete(b)
 	var sample = b._discs[0]
 	var before = b.asked
@@ -391,6 +416,7 @@ func obstacle_removal(c):
 		check(b._asked[cell] == expected, "pit cache after obstacle change")
 	# Switch with another detail pass queued, before frame_pre_draw runs.
 	b._move_region(b._discs[0])
+	finish_mask(b)
 	check(RenderingServer.frame_pre_draw.is_connected(b._publish_move), "missing queued pit redraw")
 	c.tool = Tool.FACTORY
 	b.tick(0.016)
@@ -407,7 +433,7 @@ func _bf_near_pit(live: Rect2) -> Array:
 
 func check_pit_preview(c, b):
 	# Observe the patched lookup on a real placement, then straddle its boundary.
-	for k in b._sampling._pending:
+	for k in batch_samples(b):
 		if b._asked[k] != 2:
 			continue
 		var p = b._sampling._point(b, k)
@@ -488,7 +514,7 @@ func check_batch(c, b):
 	var mismatches = 0
 	if c.tool in b._ranges.LARGE:
 		g.arena.plan.batch_begin()
-	for k in b._sampling._pending:
+	for k in batch_samples(b):
 		var p = b._sampling._point(b, k)
 		var ok = reference_sample(c, b, tr, handler, p)
 		if ok != (b._px[k] == 255) or b._asked[k] != (2 if ok else 1):

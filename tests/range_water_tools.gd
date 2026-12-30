@@ -304,15 +304,22 @@ func _wet_pit_worker(c, b, centre: Vector3) -> String:
 	var peak := 0
 	var total := 0
 	var slices := 0
-	for frame in 480:
+	var review_done := false
+	for frame in maxi(1, review_count):
+		var before: int = atlas._remaining.get(tile, []).size()
 		start = Time.get_ticks_usec()
 		var more: bool = atlas.step(walker)
 		var used := Time.get_ticks_usec()-start
 		peak = maxi(peak,used)
 		total += used
 		slices += 1
-		if not more:
+		var remaining: int = atlas._remaining.get(tile, []).size()
+		if not more and remaining == 0:
+			review_done = true
 			break
+		if remaining >= before or not more:
+			walker.free()
+			return "Pit worker review did not advance: tile=%s slice=%d remaining=%d→%d more=%s" % [tile, slices, before, remaining, more]
 		await get_tree().process_frame
 	var mismatches := 0
 	for y in range(box.position.y,box.end.y):
@@ -330,7 +337,7 @@ func _wet_pit_worker(c, b, centre: Vector3) -> String:
 	if shared != "":
 		return shared
 	print("PROBE P610 imported tile=",tile," reviews=",review_count," worker_wall_us=",worker_time[0]," import_us=",import_us," review_slices=",slices," review_total_us=",total," review_peak_us=",peak," final_differences=",mismatches)
-	if not imported or review_count != count[0] or mismatches != 0:
+	if not imported or not review_done or review_count != count[0] or mismatches != 0:
 		return "Pit worker import/review parity failed"
 	if count[1]+count[2]+count[3] != 0:
 		return "Pit worker water parity %s" % [count]

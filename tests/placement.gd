@@ -69,7 +69,11 @@ func previews(c):
 		check(b._active and b._tool == tool, "mask " + str(tool))
 		if b._quick and b._cursor_range():
 			check(not b._pass.visible, "partial range visible")
-			check(not b._walking, "batch missed first frame " + str(tool))
+			if tool in b._ranges.LARGE:
+				check(b._sampling.windows_pending(), "missing large window queue")
+				finish_mask(b)
+			else:
+				check(not b._walking, "batch missed first frame " + str(tool))
 			publish_complete(b)
 			check_batch(c, b)
 			check(b._pass.visible and b._img.get_data() == b._px, "incomplete quick range")
@@ -96,6 +100,8 @@ func previews(c):
 	b.tick(0.31)
 	c.tool = Tool.FACTORY
 	b.tick(0.016)
+	check(not RenderingServer.frame_pre_draw.is_connected(b._publish_move), "wire upload survived factory switch")
+	finish_mask(b)
 	check(b._pass.visible, "pending wire hid factory")
 	c.build_mode = false
 	print("PROBE previews models=",c._bf_models.size())
@@ -247,12 +253,14 @@ func compare_facility_samples(c):
 		b._new_round(false)
 		finish_mask(b)
 		var expected = b._px.duplicate()
-		# Facility batches finish synchronously, even when input has already switched.
+		# A detached batch must keep using its own tool after input switches.
 		check(not b._walking and b._asked.has(2), "empty facility reference")
 		c.build_mode = false
 		c.tool = Tool.MINE
 		b._new_round(false)
-		check(not b._walking and b._px == expected, "facility samples depend on player tool")
+		var before = b.asked
+		b._sampling.step_windows(b, Time.get_ticks_usec() + 1000000, true)
+		check(not b._sampling.windows_pending() and b.asked > before and b._px == expected, "facility samples depend on player tool")
 	c.build_mode = false
 	b.tick(0.016)
 
