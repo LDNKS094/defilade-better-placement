@@ -2,9 +2,12 @@ func split_setup(api) -> bool:
 	return api.where() == "battle"
 
 var _wet_rows := []
+const PIT_CLIP := false
 
 func probe() -> String:
 	var c = g.command
+	if PIT_CLIP:
+		return await _wet_pit_clip(c)
 	var centre := Vector3(-489.4, 0, -153.4)
 	g.look_at_ground(centre)
 	c._test_ground = centre
@@ -86,7 +89,7 @@ func _wet_upload_complete(b) -> bool:
 
 func _wet_visible_witness(b, witness: int) -> int:
 	var cell := Vector2i(witness % b._n, witness / b._n)
-	var grid: Vector3 = b._mat.get_shader_parameter("bp_grid")
+	var grid := _wet_clip_grid(b)
 	var texture: Texture2D
 	if grid.z > 0:
 		texture = b._mat.get_shader_parameter("bp_detail")
@@ -149,7 +152,7 @@ func _wet_compare(c, b, centre: Vector3, require_shore: bool) -> String:
 	var nest_lip := [0,0]
 	var examples := []
 	var reasons := {}
-	var grid: Vector3 = b._mat.get_shader_parameter("bp_grid")
+	var grid := _wet_clip_grid(b)
 	var base: Texture2D = b._mat.get_shader_parameter("mask")
 	if base == null:
 		return "Range base texture is missing after completion"
@@ -204,9 +207,13 @@ func _wet_compare(c, b, centre: Vector3, require_shore: bool) -> String:
 					var half_why: String = c._area_error(half_at,TankPit._yaw_for(g,half_at,c.team)) if c.tool == CommandLayer.Tool.TANKPIT else ""
 					_record_half_witness(c,b,half_at,k,half_fast,half_native,half_why)
 	print("PROBE P610 tool=",c.tool," brush=",b._brush_kind," wet,dry,green,red,half,half_diff,native_clear,fast_clear=",counts," nest_lip_rejected_accepted=",nest_lip," reasons=",reasons," examples=",examples)
-	var covered: bool = counts[0] > 0 and counts[1] > 0 if require_shore else counts[0] + counts[1] > 0 and counts[4] > 0
-	if c.tool == CommandLayer.Tool.TANKPIT:
+	var covered: bool = counts[0] > 0 and counts[1] > 0 if require_shore else counts[0] + counts[1] > 0
+	if c.tool == CommandLayer.Tool.TANKPIT and c._bf_range_fade:
 		covered = covered and counts[4] == counts[0] + counts[1]
+	elif PIT_CLIP:
+		covered = covered and counts[4] == 0
+	elif not require_shore:
+		covered = covered and counts[4] > 0
 	return "" if covered and counts[2]+counts[3]+counts[5]==0 else "tool %d water parity %s" % [c.tool,counts]
 
 func _record_wet(c,b,at: Vector3,sample: String,fast: bool,native: bool,reason: String) -> void:
@@ -418,6 +425,153 @@ func _failed_dig_cells(c,at: Vector3) -> Array:
 			"box":tr._box_near(w,half+0.3)}
 		out.append({"cell":[cell.x,cell.y],"at":[w.x,w.z],"gates":flags})
 	return out
+
+func _wet_pit_clip(c) -> String:
+	if not c.tool_available(CommandLayer.Tool.TANKPIT):
+		return "PIT clip tool unavailable"
+	var near := Vector3(-459.4, 0, -153.4)
+	c.tool = CommandLayer.Tool.TANKPIT
+	c.build_mode = true
+	c._test_ground = near
+	g.look_at_ground(near)
+	var error := await _wet_case(c, near)
+	if error != "":
+		return error
+	var b = c.build_mask
+	var witness := _wet_pit_open_cell(b, near)
+	if witness < 0 or _wet_visible_witness(b, witness) != 1:
+		return "PIT clip needs an already-published green witness"
+	var at := _wet_clip_world(b, witness)
+	var width: int = b._n
+	var reference := -1
+	for cell: Rect2i in b._cells:
+		for y in range(cell.position.y, cell.end.y):
+			for x in range(cell.position.x, cell.end.x):
+				var k := y * width + x
+				var point := _wet_clip_world(b, k)
+				if b._asked[k] != 2 or not b._cand[k] or point.distance_to(at) < 18.0:
+					continue
+				if c._bf_range_fade and Vector2(point.x, point.z).distance_to(Vector2(near.x, near.z)) >= b.RADIUS_M - 4.0:
+					continue
+				if _wet_visible_witness(b, k) == 1 and _wet_native(c, b, point):
+					reference = k
+					break
+			if reference >= 0:
+				break
+		if reference >= 0:
+			break
+	if reference < 0:
+		return "PIT clip needs an unrelated visible green witness"
+
+	# An add and removal in the same frame must not black out the other witness.
+	var transient: int = g.arena.add_box(_wet_clip_world(b, reference), Vector3(6, 3, 6), null, {})
+	if transient < 0:
+		return "PIT transient box could not be added"
+	g.arena.remove_box(transient)
+	error = await _wet_clip_edit(c, near, witness, reference, false)
+	if error != "":
+		return error
+	return await _wet_clip_edit(c, near, witness, reference, true)
+
+func _wet_clip_world(b, k: int) -> Vector3:
+	var p: Vector2 = b._origin + (Vector2(k % b._n, k / b._n) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+	return Vector3(p.x, 0, p.y)
+
+func _wet_clip_grid(b) -> Vector3:
+	return b._mat.get_shader_parameter("bp_grid") if b.command._bf_range_fade else Vector3.ZERO
+
+func _wet_clip_image(b) -> Image:
+	var name := &"bp_detail" if _wet_clip_grid(b).z > 0 else &"mask"
+	var texture: Texture2D = b._mat.get_shader_parameter(name)
+	return texture.get_image() if texture != null else null
+
+func _wet_clip_edit(c, near: Vector3, witness: int, reference: int, moving: bool) -> String:
+	var b = c.build_mask
+	var at := _wet_clip_world(b, witness)
+	var old: Rect2i = b._cells[0]
+	var grid := _wet_clip_grid(b)
+	var before := _wet_clip_image(b)
+	if before == null or _wet_visible_witness(b, witness) != 1 or _wet_visible_witness(b, reference) != 1:
+		return "PIT clip witnesses are not both green before the edit"
+	var centre := near
+	if moving:
+		centre += Vector3(105, 0, 0)
+		c._test_ground = centre
+		g.look_at_ground(centre)
+		# Start the real move synchronously so the box arrives before B2 can publish.
+		b._move_region(b._sample_disc(Vector3(centre.x, centre.z, b.RADIUS_M)))
+		var cell := Vector2i(witness % b._n, witness / b._n)
+		if b._cells[0] == old or b._cells[0].has_point(cell) or not b._walking or _wet_clip_grid(b) != grid:
+			return "PIT move fixture needs the B1 upload and an unfinished B2 outside the witness"
+	var key: int = b._key
+	var id: int = g.arena.add_box(at, Vector3(6, 3, 6), null, {})
+	if id < 0:
+		return "PIT clip box could not be added"
+	# Run the normal key refresh before pre-draw can replace the displayed image.
+	b._key_t = 0.0
+	var started := Time.get_ticks_usec()
+	b.tick(0.0)
+	var refresh_us := Time.get_ticks_usec() - started
+	var clip_us: int = b.get_meta("test_pit_clip_us", -1)
+	var early := _wet_clip_early(c, b, witness, reference, grid, before)
+	var result := ""
+	if early == "":
+		if moving:
+			result = await _wet_case(c, centre, key, false, old)
+			if result == "":
+				var settled: Rect2i = b._cells[0]
+				await wait_frames(6)
+				await RenderingServer.frame_post_draw
+				if b._cells[0] != settled or not _wet_upload_complete(b):
+					result = "PIT B2 upload did not stay complete"
+				else:
+					result = _wet_compare(c, b, centre, false)
+		else:
+			result = await _wet_obstacle_transition(c, near, at, key, witness, false)
+	else:
+		result = early
+	print("PROBE P622 ", "move" if moving else "stationary", " key_refresh_us=", refresh_us,
+			" clip_us=", clip_us, " mode=", "detail" if c._bf_range_fade else "base")
+	key = b._key
+	var abandoned: Rect2i = b._cells[0]
+	g.arena.remove_box(id)
+	if result != "":
+		return result
+	if moving:
+		c._test_ground = near
+		g.look_at_ground(near)
+		result = await _wet_case(c, near, key, true, abandoned)
+		if result != "":
+			return "PIT clip return to B1: " + result
+	return await _wet_obstacle_transition(c, near, at, -1 if moving else key, witness, true)
+
+func _wet_clip_early(c, b, witness: int, reference: int, grid: Vector3, before: Image) -> String:
+	if _wet_upload_complete(b) or _wet_clip_grid(b) != grid:
+		return "PIT clip must edit the old GPU upload while the next upload is incomplete"
+	if _wet_visible_witness(b, witness) != 0 or _wet_visible_witness(b, reference) != 1:
+		return "PIT clip must remove the blocked green and preserve the unrelated green"
+	if _wet_native(c, b, _wet_clip_world(b, witness)) or not _wet_native(c, b, _wet_clip_world(b, reference)):
+		return "PIT clip witnesses disagree with native placement"
+	var after := _wet_clip_image(b)
+	if after == null or after.get_size() != before.get_size():
+		return "PIT clip changed the dimensions of the displayed upload"
+	var prior := before.get_data()
+	var shown := after.get_data()
+	var width := before.get_width()
+	var step := BuildMask.CELL_M * (0.5 if grid.z > 0 else 1.0)
+	var origin: Vector2 = b._origin + (Vector2(grid.x, grid.y) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+	var cleared := 0
+	for i in prior.size():
+		if shown[i] == prior[i]:
+			continue
+		if prior[i] == 0 or shown[i] != 0:
+			return "PIT clip changed a pixel without removing green"
+		var point := origin + Vector2(i % width, i / width) * step
+		if _wet_native(c, b, Vector3(point.x, 0, point.y)):
+			return "PIT clip removed a legal green pixel at %s" % point
+		cleared += 1
+	print("PROBE P622 changed_pixels=", cleared, " grid=", grid, " unrelated_green=true")
+	return "" if cleared > 0 else "PIT clip did not change the displayed upload"
 
 func _wet_pit_lifecycle(c) -> String:
 	var shore := Vector3(-489.4, 0, -153.4)

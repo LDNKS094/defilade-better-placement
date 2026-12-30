@@ -17,6 +17,7 @@ const probes = new Map([
   ['--range-jobs', 'range_jobs.gd'],
   ['--range-obstacles', 'range_obstacles.gd'],
   ['--range-water-tools', 'range_water_tools.gd'],
+  ['--range-pit-clip', 'range_water_tools.gd'],
   ['--split', 'split.gd'],
   ['--split-pit', 'split_pit.gd'],
   ['--split-tower', 'split_tower.gd'],
@@ -55,7 +56,7 @@ const modifiers = new Map([
   ['--facility-sites', '--range-jobs'],
   ['--facility-river', '--range-jobs'],
   ['--keep', null],
-  ['--no-fade', '--follow'],
+  ['--no-fade', null],
   ['--factory-four-way', '--split-factory'],
   ['--fob-four-way', '--split-fob'],
   ['--tower-four-way', '--split-tower'],
@@ -108,7 +109,9 @@ function main(args) {
   const game = path.resolve(__dirname, '../../../..');
   checkFiles(game);
   if (flags.has('--static')) return;
-  if (flags.has('--one') && !['--range-jobs','--range-water-tools'].includes(selection)) throw new Error('--one requires --range-jobs or --range-water-tools');
+  if (flags.has('--one') && !['--range-jobs','--range-water-tools','--range-pit-clip'].includes(selection)) throw new Error('--one requires --range-jobs, --range-water-tools or --range-pit-clip');
+  if (flags.has('--no-fade') && !['--follow','--range-pit-clip'].includes(selection)) throw new Error('--no-fade requires --follow or --range-pit-clip');
+  const pitClip = selection === '--range-pit-clip';
   const keep = flags.has('--keep');
   const factoryOnly = selection === '--save-factory';
   const fourWay = selection === '--save-four-way';
@@ -133,6 +136,7 @@ function main(args) {
   const factoryFree = !flags.has('--factory-four-way');
   const previews = !flags.has('--no-previews');
   const body = read(path.join(__dirname, probe))
+    .replace('const PIT_CLIP := false', () => 'const PIT_CLIP := ' + pitClip)
     .replace('# Include split_factory_save.gd', () => read(path.join(__dirname, 'split_factory_save.gd')))
     .replace('const FACTORY_SAVE := false', () => 'const FACTORY_SAVE := ' + (selection === '--split-factory-save'))
     .replace('# Include split_facilities.gd', () => read(path.join(__dirname, 'split_facilities.gd')))
@@ -222,6 +226,20 @@ function main(args) {
   });
   copy(path.join(game, 'mods/DefiladeSE'), 'mods/DefiladeSE');
   if (!vanilla) copy(path.join(__dirname,'../better_placement'), 'mods/better_placement');
+  if (pitClip) {
+    const mask = local('mods/better_placement/preview/range/mask.gd');
+    const anchor = 'func _clip_pit_boxes(slot: Vector2i) -> void:';
+    const source = read(mask);
+    if (!source.includes(anchor)) throw Error('Missing pit clip timing hook');
+    write(mask, source.replace(anchor, [
+      anchor,
+      '\tvar started := Time.get_ticks_usec()',
+      '\t_test_clip_pit_boxes(slot)',
+      '\tset_meta("test_pit_clip_us", Time.get_ticks_usec() - started)',
+      '',
+      'func _test_clip_pit_boxes(slot: Vector2i) -> void:',
+    ].join('\n')));
+  }
   if (split || rangeJobs) {
     // The window can have a current camera before the initial world replay.
     fixture = fixture.replace('g = api.get_game()', 'if split_setup(api): return\n\tg = api.get_game()')
@@ -345,7 +363,7 @@ function main(args) {
     const processMode = (reverseRouteSave && phase === 'save') || (rangeJobs && !split) ? 'one' : split ? 'two' : undefined;
     write(path.join(profile,'defiladese_config.json'),JSON.stringify({battle_process: processMode, mod_settings:{better_placement:{
       free_rotation: splitTower ? !towerFourWay : splitFob ? !fobFourWay : splitFactory ? factoryFree : factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
-      building_ghost:previews && phase !== 'restore', placement_range:previews, range_fade:selection !== '--native-edge' && (probe !== 'follow.gd' || !flags.has('--no-fade'))
+      building_ghost:previews && phase !== 'restore', placement_range:previews, range_fade:selection !== '--native-edge' && !flags.has('--no-fade')
     }}}));
     const log = local(phase + '.log');
     const run = cp.spawnSync(local('Defilade.exe'), [
