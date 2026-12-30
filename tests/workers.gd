@@ -293,7 +293,7 @@ class EdgeBudget:
 		checks_left -= 1
 		return false
 
-	func _pit_clear(_mask, _at: Vector3) -> bool:
+	func _pit_clear(_mask, _at: Vector3, _team: int) -> bool:
 		return true
 
 # Use a mixed cell that crosses both tile boundaries after the base snapshot is gone.

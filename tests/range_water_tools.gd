@@ -50,6 +50,9 @@ func probe() -> String:
 				error = await _wet_pit_worker(c, c.build_mask, shore)
 				if not error.is_empty():
 					failures.append("%s: %s" % [shore,error])
+	var lifecycle := await _wet_pit_lifecycle(c)
+	if lifecycle != "":
+		failures.append(lifecycle)
 	var out := FileAccess.open("user://p610-differences.json",FileAccess.WRITE)
 	out.store_string(JSON.stringify(_wet_rows))
 	out.close()
@@ -78,26 +81,89 @@ func _wet_native(c, b, p: Vector3) -> bool:
 		return false
 	return not c.trench.blocked_at(p,r)
 
-func _wet_case(c, centre: Vector3) -> String:
+func _wet_upload_complete(b) -> bool:
+	return not b._walking and not b._dirty and not RenderingServer.frame_pre_draw.is_connected(b._publish_move) and (b._detail == null or not b._detail.waiting)
+
+func _wet_visible_witness(b, witness: int) -> int:
+	var cell := Vector2i(witness % b._n, witness / b._n)
+	var grid: Vector3 = b._mat.get_shader_parameter("bp_grid")
+	var texture: Texture2D
+	if grid.z > 0:
+		texture = b._mat.get_shader_parameter("bp_detail")
+		cell = (cell - Vector2i(grid.x, grid.y)) * 2
+	else:
+		texture = b._mat.get_shader_parameter("mask")
+	if texture == null or cell.x < 0 or cell.y < 0 or cell.x >= texture.get_width() or cell.y >= texture.get_height():
+		return -1
+	return int(texture.get_image().get_pixelv(cell).r > 0.0)
+
+func _wet_case(c, centre: Vector3, previous_key := -1, require_shore := true, previous_window := Rect2i(), witness := -1, expected := false) -> String:
 	var b = c.build_mask
 	var tool: int = c.tool
 	var begin := Time.get_ticks_usec()
+	var begin_frame := Engine.get_process_frames()
+	var first := -1
 	var peak := 0
+	var old_frames := 0
+	var first_old_us := -1
+	var last_old_us := -1
 	for frame in 600:
 		await RenderingServer.frame_post_draw
-		peak = maxi(peak,b._range_us)
-		if b._tool == tool and not b._walking and b._pass.is_visible_in_tree() and (b._detail == null or not b._detail.waiting):
-			print("PROBE P610 phase tool=",tool," frames=",frame+1," centre=",centre," elapsed_us=",Time.get_ticks_usec()-begin," peak_range_us=",peak)
-			return _wet_compare(c,b,centre)
+		var now := Time.get_ticks_usec()
+		var visible: bool = b._tool == tool and b._pass.is_visible_in_tree() and b._fade > 0.0
+		if b._tool == tool and b._idle_frame >= begin_frame:
+			peak = maxi(peak, b._range_us)
+		if visible and first < 0:
+			first = now - begin
+		# An offscreen change may advance the key without scheduling an upload.
+		var moved: bool = not previous_window.has_area() or (not b._cells.is_empty() and b._cells[0] != previous_window)
+		if visible and moved and b._key != previous_key and _wet_upload_complete(b):
+			print("PROBE P610 phase tool=", tool, " frames=", frame+1, " centre=", centre,
+					" first_us=", first, " elapsed_us=", now-begin, " peak_range_us=", peak)
+			var witness_error := ""
+			if witness >= 0:
+				print("PROBE P610 PIT ", "removal" if expected else "addition",
+						" old_frames=", old_frames, " first_old_us=", first_old_us, " last_old_us=", last_old_us)
+				if _wet_visible_witness(b, witness) != int(expected):
+					witness_error = "PIT witness disagreed in the first complete upload"
+			if tool == CommandLayer.Tool.TANKPIT:
+				for box: Rect2i in b._cells:
+					for y in range(box.position.y, box.end.y):
+						for x in range(box.position.x, box.end.x):
+							var k: int = y * b._n + x
+							if b._cand[k] and not b._asked[k]:
+								return "PIT published with an unresolved base cell at %s" % Vector2i(x, y)
+			var parity := _wet_compare(c, b, centre, require_shore)
+			return parity if witness_error == "" else witness_error + " " + parity
+		if visible and b._fade > 0.0 and witness >= 0 and _wet_visible_witness(b, witness) == int(not expected):
+			old_frames += 1
+			if first_old_us < 0:
+				first_old_us = now - begin
+			last_old_us = now - begin
 		await get_tree().process_frame
 	return "range did not settle for %d" % tool
 
-func _wet_compare(c, b, centre: Vector3) -> String:
+func _wet_compare(c, b, centre: Vector3, require_shore: bool) -> String:
 	var cell := Vector2i(((Vector2(centre.x,centre.z)-b._origin)/BuildMask.CELL_M).floor())
 	var counts := [0,0,0,0,0,0,0,0]
 	var nest_lip := [0,0]
 	var examples := []
 	var reasons := {}
+	var grid: Vector3 = b._mat.get_shader_parameter("bp_grid")
+	var base: Texture2D = b._mat.get_shader_parameter("mask")
+	if base == null:
+		return "Range base texture is missing after completion"
+	var base_data := base.get_image().get_data()
+	if base_data.size() != b._n * b._n:
+		return "Range base texture does not match the base grid"
+	var data := PackedByteArray()
+	if b._detail != null:
+		var texture: Texture2D = b._mat.get_shader_parameter("bp_detail")
+		if texture == null or texture != b._detail._texture or Vector2i(grid.x, grid.y) != b._cells[0].position or int(grid.z) != texture.get_width():
+			return "Range detail texture or grid is from a different window"
+		data = texture.get_image().get_data()
+		if data != b._detail._pixels:
+			return "Range detail upload differs from its completed pixel buffer"
 	for y in range(cell.y-12,cell.y+13):
 		for x in range(cell.x-12,cell.x+13):
 			var k: int = y*b._n+x
@@ -118,13 +184,13 @@ func _wet_compare(c, b, centre: Vector3) -> String:
 			var reason: String = c._area_error(at, TankPit._yaw_for(g, at, c.team)) if c.tool == CommandLayer.Tool.TANKPIT else ""
 			if c.tool == CommandLayer.Tool.TANKPIT:
 				reasons[reason] = reasons.get(reason,0)+1
+			if (base_data[k] > 0) != fast or base_data[k] != b._px[k]:
+				return "Range base upload differs from its completed cell at %s" % at
 			if fast != native:
 				counts[2+int(not fast)] += 1
 				if examples.size()<4:
 					_record_wet(c,b,at,"base",fast,native,reason)
 					examples.append([p,wet,fast,native,reason])
-			var grid: Vector3 = b._mat.get_shader_parameter("bp_grid")
-			var data: PackedByteArray = b.get_meta("test_edge_pixels", PackedByteArray())
 			var ix := (x-int(grid.x))*2+1
 			var iy := (y-int(grid.y))*2+1
 			var width := int(grid.z)
@@ -138,7 +204,10 @@ func _wet_compare(c, b, centre: Vector3) -> String:
 					var half_why: String = c._area_error(half_at,TankPit._yaw_for(g,half_at,c.team)) if c.tool == CommandLayer.Tool.TANKPIT else ""
 					_record_half_witness(c,b,half_at,k,half_fast,half_native,half_why)
 	print("PROBE P610 tool=",c.tool," brush=",b._brush_kind," wet,dry,green,red,half,half_diff,native_clear,fast_clear=",counts," nest_lip_rejected_accepted=",nest_lip," reasons=",reasons," examples=",examples)
-	return "" if counts[0]>0 and counts[1]>0 and counts[2]+counts[3]+counts[5]==0 else "tool %d water parity %s" % [c.tool,counts]
+	var covered: bool = counts[0] > 0 and counts[1] > 0 if require_shore else counts[0] + counts[1] > 0 and counts[4] > 0
+	if c.tool == CommandLayer.Tool.TANKPIT:
+		covered = covered and counts[4] == counts[0] + counts[1]
+	return "" if covered and counts[2]+counts[3]+counts[5]==0 else "tool %d water parity %s" % [c.tool,counts]
 
 func _record_wet(c,b,at: Vector3,sample: String,fast: bool,native: bool,reason: String) -> void:
 	var tr: TrenchNet = c.trench
@@ -177,6 +246,8 @@ func _wet_pit_worker(c, b, centre: Vector3) -> String:
 	while not WorkerThreadPool.is_task_completed(task):
 		await get_tree().process_frame
 	WorkerThreadPool.wait_for_task_completion(task)
+	if worker.can_query or not worker.refresh_pit_query() or not worker.can_query:
+		return "PIT published tile did not make the snapshot readable before import"
 	var data: PackedByteArray = worker.drain().get(tile,PackedByteArray())
 	if data.size() != box.get_area():
 		return "Pit worker tile was incomplete"
@@ -212,6 +283,7 @@ func _wet_pit_worker(c, b, centre: Vector3) -> String:
 	var walker = b.get_script().new()
 	walker.game = g
 	walker.command = c
+	walker._ranges = b._ranges
 	walker._background = true
 	walker._tool = c.tool
 	walker._team = c.team
@@ -249,11 +321,41 @@ func _wet_pit_worker(c, b, centre: Vector3) -> String:
 				mismatches += 1
 				if mismatches <= 4:
 					_record_wet(c,b,at,"worker_resolved",value == 2,native,"unresolved" if value == 0 else "")
+	var shared := _wet_dig_sharing(c, b, walker, atlas, mid)
 	walker.free()
+	if shared != "":
+		return shared
 	print("PROBE P610 imported tile=",tile," reviews=",review_count," worker_wall_us=",worker_time[0]," import_us=",import_us," review_slices=",slices," review_total_us=",total," review_peak_us=",peak," final_differences=",mismatches)
 	if not imported or review_count != count[0] or mismatches != 0:
 		return "Pit worker import/review parity failed"
-	return "" if count[1]+count[2]+count[3] == 0 else "Pit worker water parity %s" % [count]
+	if count[1]+count[2]+count[3] != 0:
+		return "Pit worker water parity %s" % [count]
+	if worker._scale == 2:
+		return _wet_pit_edge_lifetime(c, worker, tile, box, atlas.SIDE)
+	return ""
+
+func _wet_pit_edge_lifetime(c, worker, tile: Vector2i, box: Rect2i, stride: int) -> String:
+	var detail = c._bf_placement._edge_warm.new()
+	detail.begin(worker)
+	for y in range(box.position.y * 2, box.end.y * 2):
+		var point := Vector2i(box.end.x * 2, y)
+		var code: int = worker.foreground_pit_code(point)
+		if code == 0:
+			continue
+		detail._retain_pit_source()
+		worker.cancel()
+		detail.retire_source()
+		if worker.refresh_pit_query() or detail.foreground_pit_code(tile, point, stride) != code:
+			return "PIT retirement lost an unaffected fenced snapshot or reopened the cancelled worker"
+		detail.invalidate(point / (2 * stride))
+		if detail.foreground_pit_code(tile, point, stride) != 0:
+			return "PIT edge reused a revoked neighbour"
+		detail.reset()
+		if detail._retained_pit != null:
+			return "PIT full reset kept a detached snapshot"
+		print("PROBE P610 PIT early read and retired neighbour PASS ", tile)
+		return ""
+	return "PIT worker fixture had no half-cell crossing the adjacent tile"
 
 func _wet_pending(worker, code: int) -> bool:
 	return code == worker.REVIEW or code == worker.DIG_ONLY
@@ -316,3 +418,278 @@ func _failed_dig_cells(c,at: Vector3) -> Array:
 			"box":tr._box_near(w,half+0.3)}
 		out.append({"cell":[cell.x,cell.y],"at":[w.x,w.z],"gates":flags})
 	return out
+
+func _wet_pit_lifecycle(c) -> String:
+	var shore := Vector3(-489.4, 0, -153.4)
+	var near := shore + Vector3(30, 0, 0)
+	var b = c.build_mask
+	c._test_ground = shore
+	g.look_at_ground(shore)
+	c.tool = CommandLayer.Tool.TANKPIT
+	c.build_mode = true
+	var error := await _wet_case(c, shore)
+	if error != "":
+		return error
+	error = _wet_dig_order(c, b)
+	if error != "":
+		return error
+	error = await _wet_pit_suspend(c, shore)
+	if error != "":
+		return error
+	var old: Rect2i = b._cells[0]
+	c._test_ground = near
+	error = await _wet_case(c, near, -1, true, old)
+	if error != "" or b._cells[0] == old:
+		return "PIT warm move did not settle in a new window: " + error
+
+	if not await _wet_pit_pending(c, b):
+		return "PIT switch did not start with queued base work"
+	var atlas = b._visible_atlas
+	c.tool = CommandLayer.Tool.WIRE
+	error = await _wet_case(c, near)
+	if error != "" or atlas._pit_view_key != null or b._sampling.facility_pending() or not b._sampling._large._pit_groups.is_empty():
+		return "PIT switch did not release queued work and foreground ownership: " + error
+	if atlas.detail != null and atlas.detail._retained_pit != null:
+		return "PIT switch kept a detached snapshot"
+	error = await _wet_dig_invalidation(c, b, near, atlas)
+	if error != "":
+		return error
+	c.tool = CommandLayer.Tool.TANKPIT
+	error = await _wet_case(c, near)
+	if error != "":
+		return error
+
+	# These controlled world changes use the real obstacle revision and range reset.
+	if not await _wet_pit_pending(c, b):
+		return "PIT offscreen change did not start with queued base work"
+	var key: int = b._key
+	var far: int = g.arena.add_box(near + Vector3(180, 0, 0), Vector3(6, 3, 6), null, {})
+	if far < 0:
+		return "PIT offscreen obstacle could not be added"
+	error = await _wet_case(c, near, key)
+	key = b._key
+	g.arena.remove_box(far)
+	if error != "":
+		return "PIT offscreen change: " + error
+	error = await _wet_case(c, near, key)
+	if error != "":
+		return "PIT offscreen removal: " + error
+
+	var witness := _wet_pit_open_cell(b, near)
+	if witness < 0:
+		return "PIT in-view change has no legal base cell"
+	var p: Vector2 = b._origin + (Vector2(witness % b._n, witness / b._n) + Vector2.ONE * 0.5) * BuildMask.CELL_M
+	if not b._pass.is_visible_in_tree() or b._fade <= 0.0 or not _wet_upload_complete(b) or _wet_visible_witness(b, witness) != 1:
+		return "PIT in-view change requires an already-published green witness"
+	key = b._key
+	var inside: int = g.arena.add_box(Vector3(p.x, 0, p.y), Vector3(6, 3, 6), null, {})
+	if inside < 0:
+		return "PIT in-view obstacle could not be added"
+	var at := Vector3(p.x, 0, p.y)
+	error = await _wet_obstacle_transition(c, near, at, key, witness, false)
+	key = b._key
+	g.arena.remove_box(inside)
+	var restored := await _wet_obstacle_transition(c, near, at, key, witness, true)
+	if error != "" or restored != "":
+		return "PIT in-view obstacle: %s %s" % [error, restored]
+
+	old = b._cells[0]
+	var edge: Vector2 = b._origin + Vector2(old.end.x, old.get_center().y) * BuildMask.CELL_M
+	var across := Vector3(edge.x + BuildMask.CELL_M, 0, edge.y)
+	c._test_ground = across
+	g.look_at_ground(across)
+	error = await _wet_case(c, across, -1, false, old)
+	if error != "" or b._cells[0] == old:
+		return "PIT cross-boundary move did not settle: " + error
+	print("PROBE P610 PIT lifecycle PASS")
+	return ""
+
+func _wet_obstacle_transition(c, centre: Vector3, at: Vector3, previous_key: int, witness: int, expected: bool) -> String:
+	var b = c.build_mask
+	var native := _wet_native(c, b, at)
+	var stage := "removal" if expected else "addition"
+	print("PROBE P610 PIT ", stage, " witness=", at, " native_clear=", native, " reason=", c._area_error(at, TankPit._yaw_for(g, at, c.team)))
+	if native != expected:
+		return "PIT %s did not change the native witness" % stage
+	var first := await _wet_case(c, centre, previous_key, true, Rect2i(), witness, expected)
+	await wait_frames(6)
+	await RenderingServer.frame_post_draw
+	var stable := _wet_compare(c, b, centre, true)
+	if first != "" or stable != "" or not _wet_upload_complete(b) or b._asked[witness] != (2 if expected else 1) or _wet_visible_witness(b, witness) != int(expected):
+		return "PIT %s: first=%s stable=%s" % [stage, first, stable]
+	print("PROBE P610 PIT ", stage, " stable six frames PASS")
+	return ""
+
+func _wet_pit_pending(c, b) -> bool:
+	b._ranges.answers.erase(b._round_slot)
+	b._new_round(true)
+	for i in 180:
+		await get_tree().process_frame
+		if b._tool == c.tool and b._walking and not b._sampling._facility_cells.is_empty():
+			return true
+	return false
+
+func _wet_pit_open_cell(b, near: Vector3) -> int:
+	var local := Vector2i(((Vector2(near.x, near.z) - b._origin) / BuildMask.CELL_M).floor())
+	for y in range(local.y - 12, local.y + 13):
+		for x in range(local.x - 12, local.x + 13):
+			var k: int = y * b._n + x
+			if b._cand[k] and b._asked[k] == 2:
+				return k
+	return -1
+
+func _wet_pit_suspend(c, near: Vector3) -> String:
+	var b = c.build_mask
+	var bp = c._bf_placement
+	var atlas = b._visible_atlas
+	for i in 240:
+		if atlas != null and atlas.detail != null and atlas.detail._source != null and atlas.detail._source.live_pit_snapshot():
+			break
+		await wait_frames(1)
+	if atlas == null or atlas.detail == null:
+		return "PIT drag fixture has no visible snapshot"
+	atlas.detail._retain_pit_source()
+	if atlas.detail._retained_pit == null:
+		return "PIT drag fixture did not hold a readable snapshot"
+
+	# Exercise the preview's drag gate without sending a placement command.
+	bp._anchor = near
+	bp._direction = Vector3.BACK
+	if not c._bf_has_anchor():
+		bp._end_drag()
+		return "PIT drag fixture did not enter the same-tool anchor path"
+	b.tick(0.0)
+	var released: bool = not b._active and atlas._pit_view_key == null and atlas.detail._retained_pit == null
+	bp._end_drag()
+	if not released or c.tool != CommandLayer.Tool.TANKPIT or not c.build_mode:
+		return "PIT drag did not release foreground ownership without switching tools"
+	var error := await _wet_case(c, near)
+	if error == "":
+		print("PROBE P610 PIT same-tool drag release and resume PASS")
+	return error
+
+func _wet_dig_order(c, b) -> String:
+	var forward := {Vector2i(1, 2): true, Vector2i(3, 4): true}
+	var reverse := {Vector2i(3, 4): true, Vector2i(1, 2): true}
+	var works: Dictionary = c.trench.works
+	var original := works.duplicate()
+	var cache = b._ranges.get_script().new()
+	var stamps: Array[int] = []
+	var keys: Array[int] = []
+	# Restore the live work orders before yielding a frame.
+	for ordered: Dictionary in [forward, reverse]:
+		works.clear()
+		works.merge(ordered)
+		cache.capture(c, CommandLayer.Tool.TANKPIT)
+		stamps.append(cache._dig_stamp)
+		keys.append(cache.key(CommandLayer.Tool.TANKPIT))
+	works.clear()
+	works.merge(original)
+	print("PROBE P610 PIT work order dict=", [hash(forward), hash(reverse)],
+			" wrapped=", [hash([forward]), hash([reverse])], " dig=", stamps, " key=", keys)
+	if stamps[0] != stamps[1] or keys[0] != keys[1]:
+		return "PIT excavation signature changed when only work insertion order changed"
+	return ""
+
+func _wet_dig_sharing(c, b, walker, atlas, cell: Vector2i) -> String:
+	var p: Vector2 = atlas._at(cell)
+	var at := Vector3(p.x, 0, p.y)
+	var side: int = atlas._team
+	var yaw := TankPit._yaw_for(g, at, side)
+	var plan = TankPit._site_plan(c.trench, at, yaw, TankPit.dims_for(side, g))
+	if plan.is_empty():
+		return "PIT shared-dig fixture needs a snapped trench cell"
+	var first = plan[0]
+	var accepted: bool = c.trench.can_place(first)
+	var failed := 0
+	for trench_cell in plan:
+		failed += int(not c.trench.can_place(trench_cell))
+	var cache: Dictionary = b._ranges.dig_cells
+	cache.erase(first)
+	if b._sampling.dig_clear(b, at, yaw) != (failed <= 1) or cache.get(first) != accepted:
+		return "PIT foreground did not populate the shared excavation cell"
+	cache.erase(first)
+	# An atlas review can run using a mask for a different tool or side.
+	walker._team = (side + 1) % 2
+	var answer: bool = atlas.edge_clear(walker, cell * 2, atlas._codes.DIG_ONLY)
+	walker._team = side
+	if answer != (failed <= 1) or cache.get(first) != accepted:
+		return "PIT background did not use the atlas side and shared excavation cell"
+	var original := {}
+	var forced := failed > 1
+	for trench_cell in plan:
+		if not original.has(trench_cell):
+			original[trench_cell] = cache.get(trench_cell, null)
+		cache[trench_cell] = forced
+	var front_hit: bool = b._sampling.dig_clear(b, at, yaw)
+	var back_hit: bool = atlas.edge_clear(walker, cell * 2, atlas._codes.DIG_ONLY)
+	for trench_cell in original:
+		if original[trench_cell] == null:
+			cache.erase(trench_cell)
+		else:
+			cache[trench_cell] = original[trench_cell]
+	if front_hit != forced or back_hit != forced:
+		return "PIT foreground or atlas recomputed cells marked in the shared cache"
+	print("PROBE P610 PIT shared foreground/background dig cache hit PASS ", cell)
+	return ""
+
+func _wet_dig_invalidation(c, b, near: Vector3, atlas) -> String:
+	var cache = b._ranges
+	var scheduler = b._scheduler
+	var slot := Vector2i(CommandLayer.Tool.TANKPIT, c.team)
+	var cell := Vector2i(((Vector2(near.x, near.z) - b._origin) / BuildMask.CELL_M).floor())
+	var ready := false
+	for i in 300:
+		if atlas.detail != null and atlas._task < 0 and not atlas.detail.pending(atlas):
+			atlas.detail.changed()
+		var last: int = scheduler._edge_last
+		scheduler._edge_last = CommandLayer.Tool.FOB
+		ready = scheduler.edge_slot(c) == slot
+		scheduler._edge_last = last
+		if ready:
+			break
+		await wait_frames(1)
+	if not ready:
+		return "PIT off-tool fixture never had a ready edge slot"
+	atlas.edge_clear(b, cell * 2, atlas._codes.DIG_ONLY)
+	if cache.dig_cells.is_empty():
+		return "PIT excavation cache was not populated before the off-tool edit"
+	# The marker cannot be repopulated by another background tile.
+	const MARKER := &"water_test_dig_revision"
+	cache.dig_cells[MARKER] = true
+	var stamp: int = cache._dig_stamp
+	var id: int = g.arena.add_box(near + Vector3(180, 0, 0), Vector3(6, 3, 6), null, {})
+	if id < 0:
+		cache.dig_cells.erase(MARKER)
+		return "PIT off-tool obstacle could not be added"
+	cache.capture(c, c.tool)
+	var last: int = scheduler._edge_last
+	scheduler._edge_last = CommandLayer.Tool.FOB
+	var blocked: bool = scheduler.edge_slot(c) != slot
+	scheduler._edge_last = last
+	var immediate: bool = cache._dig_stamp != stamp and not cache.dig_cells.has(MARKER) and atlas.dig_stamp == stamp
+	var recovered := false
+	for i in 480:
+		await wait_frames(1)
+		var current = scheduler._maps.get(slot)
+		if current == null or current.dig_stamp != cache._dig_stamp:
+			continue
+		if current.detail != null and current._task < 0 and not current.detail.pending(current):
+			current.detail.changed()
+		last = scheduler._edge_last
+		scheduler._edge_last = CommandLayer.Tool.FOB
+		recovered = scheduler.edge_slot(c) == slot
+		scheduler._edge_last = last
+		if recovered:
+			break
+	var cleared: bool = cache._dig_stamp != stamp and not cache.dig_cells.has(MARKER)
+	cache.dig_cells.erase(MARKER)
+	g.arena.remove_box(id)
+	if not immediate or not blocked:
+		return "PIT off-tool capture failed to clear the cache or block the stale edge slot in the same frame"
+	if not cleared or c.tool != CommandLayer.Tool.WIRE:
+		return "PIT obstacle change did not invalidate excavation while WIRE stayed selected"
+	if not recovered:
+		return "PIT off-tool atlas did not resynchronize and reenter the edge slot"
+	print("PROBE P610 PIT off-tool capture blocked stale edge slot and resynchronized PASS")
+	return ""

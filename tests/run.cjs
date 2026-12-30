@@ -313,7 +313,7 @@ function main(args) {
     if (source.split(anchor).length !== 2) throw Error("Missing facility preheat test hook");
     write(warm, source.replace(anchor, anchor + "\n\tif has_meta(\"test_freeze_preheat\"):\n\t\treturn"));
   }
-  if (rangeJobs) {
+  if (rangeJobs && probe !== 'range_water_tools.gd') {
     const edge = local('mods/better_placement/preview/range/edge_view.gd');
     const upload = 'func _upload_texture(mask) -> void:';
     write(edge, read(edge).replace(upload, upload + '\n\tmask.set_meta("test_edge_pixels", _pixels.duplicate())'));
