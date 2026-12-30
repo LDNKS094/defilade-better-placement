@@ -298,7 +298,7 @@ function main(args) {
     // The window can have a current camera before the initial world replay.
     fixture = fixture.replace('g = api.get_game()', 'if split_setup(api): return\n\tg = api.get_game()')
       .replace('func press(label):\n\tfor i in 100:', 'func press(label):\n\tfor i in (600 if label == "SINGLE PLAYER" else 100):')
-      .replace('for i in 500:', rangeJobs && split ? 'for i in 15000:' : 'for i in 5400:')
+      .replace('for i in 500:', splitInflight || (rangeJobs && split) ? 'for i in 15000:' : 'for i in 5400:')
       .replace('return "" if units.size() else "No soldiers"', 'return ""');
     const entry = local('mods/better_placement/main.gd');
     write(entry, read(entry).replace('func _on_layer_added(node: Node) -> void:',
@@ -423,9 +423,9 @@ function main(args) {
     const run = cp.spawnSync(local('Defilade.exe'), [
       '--windowed', '--position', '-2500,-2500', '--resolution', '1280x720',
       '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
-      '--quit-after', rangeJobs ? '22000' : splitInflight ? '17000' : split || inflight || bridges ? '11000' : '4600', '--log-file', log,
+      '--quit-after', rangeJobs ? '22000' : splitInflight ? '50000' : split || inflight || bridges ? '11000' : '4600', '--log-file', log,
       ...(inflight || splitInflight || bridges || splitDynamics || rangeJobs || routeEndpoints ? ['--mapseed=173547560'] : [])
-    ], {cwd: work, windowsHide: true, timeout: splitRouteSave ? 335000 : splitInflight ? 345000 : 235000, stdio: 'ignore',
+    ], {cwd: work, windowsHide: true, timeout: splitRouteSave ? 335000 : splitInflight ? 510000 : 235000, stdio: 'ignore',
       env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700',
         BP_BRIDGES_VANILLA: vanilla ? '1' : '0'}});
     if (run.error) throw run.error;

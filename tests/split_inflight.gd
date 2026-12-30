@@ -18,8 +18,10 @@ func _trip_report(key: String, value: Dictionary) -> void:
 	if DirAccess.rename_absolute(path + ".tmp", path) != OK:
 		push_error("Could not publish in-flight " + key)
 
-func _wait_trip(key: String, frames := 3300) -> Dictionary:
-	for frame in frames:
+# Battle simulation and window rendering advance at different rates.
+func _wait_trip(key: String, timeout_ms := 90000) -> Dictionary:
+	var deadline := Time.get_ticks_msec() + timeout_ms
+	while Time.get_ticks_msec() < deadline:
 		if FileAccess.file_exists(_trip_path(key)):
 			return FileAccess.open(_trip_path(key), FileAccess.READ).get_var()
 		await wait_frames(1)
@@ -218,7 +220,7 @@ func probe() -> String:
 	var restored := await _trip_edit(f, returning, 2)
 	if restored.has("error"):
 		return restored.error
-	var end := await _wait_trip("end", 6500)
+	var end := await _wait_trip("end", 150000)
 	if end.is_empty() or end.error != "" or end.edits.size() != 2:
 		return "Battle trip incomplete: %s (commits=%d gate_m=%s)" % [
 			end.get("error", "no report"), end.get("edits", []).size(), end.get("gate_m")]
