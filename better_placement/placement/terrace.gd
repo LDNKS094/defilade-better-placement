@@ -5,6 +5,24 @@ class BankProbe:
 	var hit := Vector2.INF
 	var bounds: Rect2
 	var areas: Array[Rect2] = []
+	var _terrain_script: GDScript
+	var _banks
+	var _reach := -1.0
+
+	func _init(terrain_script: GDScript) -> void:
+		_terrain_script = terrain_script
+
+	# The rotated footprint already checked canals. Only index _by_banks
+	# samples, and keep the native test at ambiguous shore boundaries.
+	func wet(point: Vector2, reach: float) -> bool:
+		if _reach != reach:
+			_banks = _terrain_script.new(null, false)
+			_banks.capture_ring_water(reach, false)
+			_reach = reach
+		var result: int = _banks.basin_water(point)
+		if result == _banks.FULL_REVIEW:
+			return OasisPool._by_banks(Vector3(point.x, 0, point.y), reach)
+		return result == 1
 
 	func dry(rect: Rect2) -> bool:
 		if not bounds.encloses(rect):
@@ -93,7 +111,8 @@ static func _lowland(ts: TerraceSet, ground: Rect2, frame: Transform2D, geometry
 				if j == first.y and i == first.x:
 					continue
 				var pt := frame * (ground.position + Vector2(i + 0.5, j + 0.5) * step)
-				if OasisPool._by_banks(Vector3(pt.x, 0, pt.y), reach):
+				var wet: bool = probe.wet(pt, reach) if probe != null else OasisPool._by_banks(Vector3(pt.x, 0, pt.y), reach)
+				if wet:
 					if probe != null:
 						probe.hit = pt
 					return "IN THE WATER"

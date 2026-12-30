@@ -235,7 +235,7 @@ func _has_house_room(host: Fob) -> bool:
 # testing other headings even when one heading already passed preheating.
 static func factory_banks(mask: BuildMask, grid, shed: Rect2):
 	var bp = mask.command._bf_placement
-	var probe = bp._checks.terrace.BankProbe.new()
+	var probe = bp._checks.terrace.BankProbe.new(bp._range_terrain)
 	var rivers: WaterNet = mask.game.arena.water
 	if not Terraces.on or not SupplyNet.rock_rule_on or Terraces.cur == null or (rivers != null and rivers.has_water()):
 		return probe

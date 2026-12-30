@@ -352,14 +352,17 @@ func _open_ground(mask: BuildMask, p: Vector2) -> GroundResult:
 			if rocks.near(pt, Terraces.FOOT + 0.6):
 				return GroundResult.BLOCKED
 		flags &= ~_batch.ROCK
-	if flags != 0:
-		return GroundResult.WATER_RING if full_ring else GroundResult.NATIVE
 	if water_ring:
-		# Only automatic, unsnapped sites reach here. Keep the native boundary test.
+		# A wet ring sample rules out an unsnapped site even when other
+		# obstacles still need review. A dry ring only settles water.
 		for pt: Vector2 in mask.game.supply._ring_points(at, OutpostPlan.PIT_MAX - 0.6):
 			var result: int = _batch._outpost_water.basin_water(pt)
-			if result != 2:
+			if result == 1:
+				return GroundResult.BLOCKED
+			if result == _batch._outpost_water.FULL_REVIEW:
 				return GroundResult.WATER_RING
+	if flags != 0:
+		return GroundResult.WATER_RING if full_ring else GroundResult.NATIVE
 	var water: WaterNet = mask.game.arena.water
 	if water != null and water.has_water() and not water.rect_dry(
 			Rect2(p, Vector2.ZERO).grow(OutpostPlan.PIT_MAX + 2.0), WaterNet.HULL_KEEP):

@@ -146,7 +146,7 @@ func _outpost_ring_case(c) -> String:
 	if not b._sampling._outpost_auto or b._ranges.selected != 0:
 		return "Outpost used the linked rather than automatic range path"
 	var k := _cell_index(b, at)
-	if route != b._sampling.GroundResult.WATER_RING or why in ["", "NOT ENOUGH SUPPLY"] or b._px[k] != 0:
+	if route != b._sampling.GroundResult.BLOCKED or why != "NO ROOM HERE" or b._asked[k] != 1 or b._px[k] != 0:
 		return "Controlled outpost ring differed: route=%s why=%s pixel=%s" % [route, why, b._px[k]]
 	print("PROBE range automatic outpost ring rejects with a dry centre")
 	return ""

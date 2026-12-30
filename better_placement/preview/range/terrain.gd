@@ -175,13 +175,14 @@ func point_water_regions(bounds: Rect2, radius: float) -> Array[Rect2]:
 	return regions
 
 # TrenchNet.blocked_at tests a point against banks and an unshrunk canal square.
-func capture_ring_water(radius: float) -> Array[Rect2]:
+func capture_ring_water(radius: float, include_canals := true) -> Array[Rect2]:
 	_pool_reach = radius
 	_stream_reach = radius + 0.5
 	_water_offsets.append(Vector2.ZERO)
 	var regions := _capture_pools(false)
 	regions.append_array(_capture_stream(Rect2()))
-	regions.append_array(_capture_canals(Rect2(), Rect2().grow(radius)))
+	if include_canals:
+		regions.append_array(_capture_canals(Rect2(), Rect2().grow(radius)))
 	return regions
 
 func capture_basin_water(bounds := Rect2()) -> Array[Rect2]:
