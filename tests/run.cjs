@@ -21,6 +21,7 @@ const probes = new Map([
   ['--range-pit-clip', 'range_water_tools.gd'],
   ['--split', 'split.gd'],
   ['--split-pit', 'split_pit.gd'],
+  ['--pit-preview', 'pit_preview.gd'],
   ['--split-tower', 'split_tower.gd'],
   ['--split-fob', 'split_fob.gd'],
   ['--split-routes', 'split_routes.gd'],
@@ -53,6 +54,7 @@ const probes = new Map([
 const modifiers = new Map([
   ['--static', null],
   ['--one', null],
+  ['--pit-preview-four-way', '--pit-preview'],
   ['--facility-slices', '--range-jobs'],
   ['--facility-switch', '--range-jobs'],
   ['--facility-sites', '--range-jobs'],
@@ -126,7 +128,7 @@ function main(args) {
   const game = path.resolve(__dirname, '../../../..');
   checkFiles(game);
   if (flags.has('--static')) return;
-  if (flags.has('--one') && !['--range-jobs','--range-defend','--range-water-tools','--range-pit-clip'].includes(selection)) throw new Error('--one requires --range-jobs, --range-defend, --range-water-tools or --range-pit-clip');
+  if (flags.has('--one') && !['--range-jobs','--range-defend','--range-water-tools','--range-pit-clip','--pit-preview'].includes(selection)) throw new Error('--one requires a range probe or --pit-preview');
   if (flags.has('--no-fade') && !['--follow','--range-pit-clip'].includes(selection)) throw new Error('--no-fade requires --follow or --range-pit-clip');
   const pitClip = selection === '--range-pit-clip';
   const keep = flags.has('--keep');
@@ -149,11 +151,14 @@ function main(args) {
   const towerFourWay = flags.has('--tower-four-way');
   const splitDynamics = probe === 'split_dynamics.gd';
   const splitInflight = probe === 'split_inflight.gd';
+  const pitPreview = probe === 'pit_preview.gd';
   const splitFob = probe === 'split_fob.gd';
   const fobFourWay = flags.has('--fob-four-way');
   const factoryFree = !flags.has('--factory-four-way');
   const previews = !flags.has('--no-previews');
   const body = (rangeJobs ? read(path.join(__dirname, 'range_upload.gd')) + '\n' : '') + read(path.join(__dirname, probe))
+    .replace('const PIT_PREVIEW_ONE := false', () => 'const PIT_PREVIEW_ONE := ' + flags.has('--one'))
+    .replace('const PIT_PREVIEW_FOUR_WAY := false', () => 'const PIT_PREVIEW_FOUR_WAY := ' + flags.has('--pit-preview-four-way'))
     .replace('const PIT_CLIP := false', () => 'const PIT_CLIP := ' + pitClip)
     .replace('# Include split_factory_save.gd', () => read(path.join(__dirname, 'split_factory_save.gd')))
     .replace('const FACTORY_SAVE := false', () => 'const FACTORY_SAVE := ' + (selection === '--split-factory-save'))
@@ -226,9 +231,9 @@ function main(args) {
     .replace('# Include join_rejoin.gd', () => read(path.join(__dirname, 'join_rejoin.gd')))
     .replace('const FOLLOW_EDITS := false', () => edits ? 'const FOLLOW_EDITS := true' : 'const FOLLOW_EDITS := false');
   const fixtureDir = path.join(game, 'dev/defilade-ea-test/scripts');
-  const split = (rangeJobs && !flags.has('--one')) || splitRouteSave || probe === 'split_crossings.gd' || splitDynamics || splitInflight || probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
+  const split = ((rangeJobs || pitPreview) && !flags.has('--one')) || splitRouteSave || probe === 'split_crossings.gd' || splitDynamics || splitInflight || probe === 'split_routes.gd' || probe === 'split.gd' || probe === 'split_pit.gd' || splitFactory || splitFob || splitTower;
   let fixture = read(path.join(fixtureDir,'fixture.gd')).replace('TPS_ENABLED','false')
-    .replaceAll('SOVIET CITY', (bridges || splitDynamics || flags.has('--facility-river')) ? 'DESERT RIVER' : outpostRocks || splitInflight || rangeJobs || routeEndpoints || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
+    .replaceAll('SOVIET CITY', (bridges || splitDynamics || flags.has('--facility-river')) ? 'DESERT RIVER' : outpostRocks || splitInflight || pitPreview || rangeJobs || routeEndpoints || ['rocks.gd', 'slopes.gd', 'inflight.gd'].includes(probe) ? 'DESERT' : 'SOVIET CITY');
   if (cp.execFileSync('tasklist.exe',['/FI','IMAGENAME eq Defilade.exe'],{encoding:'utf8',windowsHide:true}).toLowerCase().includes('defilade.exe'))
     throw Error('Close Defilade before starting the isolated match');
   const dev = fs.realpathSync(path.join(game, 'dev'));
@@ -294,11 +299,11 @@ function main(args) {
       'func _test_clip_pit_boxes(slot: Vector2i) -> void:',
     ].join('\n')));
   }
-  if (split || rangeJobs) {
+  if (split || rangeJobs || pitPreview) {
     // The window can have a current camera before the initial world replay.
     fixture = fixture.replace('g = api.get_game()', 'if split_setup(api): return\n\tg = api.get_game()')
       .replace('func press(label):\n\tfor i in 100:', 'func press(label):\n\tfor i in (600 if label == "SINGLE PLAYER" else 100):')
-      .replace('for i in 500:', splitInflight || (rangeJobs && split) ? 'for i in 15000:' : 'for i in 5400:')
+      .replace('for i in 500:', splitInflight || pitPreview || (rangeJobs && split) ? 'for i in 15000:' : 'for i in 5400:')
       .replace('return "" if units.size() else "No soldiers"', 'return ""');
     const entry = local('mods/better_placement/main.gd');
     write(entry, read(entry).replace('func _on_layer_added(node: Node) -> void:',
@@ -359,7 +364,7 @@ function main(args) {
     write(entry, read(entry).replace(receive, receive +
       '\n\tfacility.set_meta("test_fac_event", [event.size(), event.size() == 8 and event[6] is Dictionary and event[6].has("bp_yaw"), event.back() is PackedInt32Array])'));
   }
-  if (split || rangeJobs || probe === 'follow.gd' || probe === 'placement.gd') {
+  if (split || rangeJobs || pitPreview || probe === 'follow.gd' || probe === 'placement.gd') {
     const command = local('mods/better_placement/preview/command.gd');
     fs.appendFileSync(command, [
       '', 'var _test_ground := Vector3.INF', '',
@@ -367,6 +372,20 @@ function main(args) {
       '\treturn _test_ground if _test_ground.is_finite() else super._ground_under_mouse()',
       ''
     ].join('\n'));
+  }
+  if (pitPreview) {
+    const command = local('mods/better_placement/preview/command.gd');
+    const area = 'func _area_error(at: Vector3, pit_yaw := INF, bk_flip := -1) -> String:';
+    const near = 'func _bf_near_pit(live: Rect2) -> Array:';
+    const source = read(command);
+    if (source.split(area).length !== 2 || source.split(near).length !== 2)
+      throw Error('Missing PIT preview test hooks');
+    write(command, source.replace(area, area +
+      '\n\tif has_meta("test_pit_reason_reads"):' +
+      '\n\t\tset_meta("test_pit_reason_reads", get_meta("test_pit_reason_reads") + 1)')
+      .replace(near, near +
+        '\n\tif has_meta("test_pit_near"):' +
+        '\n\t\tset_meta("test_pit_near", get_meta("test_pit_near") + 1)'));
   }
   if (flags.has('--facility-sites')) {
     const warm = local('mods/better_placement/preview/range/facility_warm.gd');
@@ -401,7 +420,7 @@ function main(args) {
   }
   const profile = local('Godot/app_userdata/Defilade');
   fs.mkdirSync(profile,{recursive:true});
-  if (['routes.gd', 'upstream.gd', 'join.gd', 'road_planks.gd'].includes(probe) || inflight || splitInflight || bridges || rangeJobs || routeEndpoints) {
+  if (['routes.gd', 'upstream.gd', 'join.gd', 'road_planks.gd'].includes(probe) || inflight || splitInflight || pitPreview || bridges || rangeJobs || routeEndpoints) {
     write(path.join(profile, 'display.cfg'), '[reports]\nguide_seen=true\n');
     write(path.join(profile, 'help.cfg'), '[help]\nsupply_seen=true\n');
   }
@@ -414,17 +433,17 @@ function main(args) {
   write(local('mods/ai_test/main.gd'), fixture + '\n' + body);
   for (const phase of save ? ['save', 'restore'] : ['test']) {
     const splitSavePhase = splitRouteSave && phase === 'save' && !reverseRouteSave;
-    const processMode = (reverseRouteSave && phase === 'save') || (rangeJobs && !split) ? 'one' : split ? 'two' : undefined;
+    const processMode = (reverseRouteSave && phase === 'save') || ((rangeJobs || pitPreview) && !split) ? 'one' : split ? 'two' : undefined;
     write(path.join(profile,'defiladese_config.json'),JSON.stringify({battle_process: processMode, mod_settings:{better_placement:{
-      free_rotation: splitTower ? !towerFourWay : splitFob ? !fobFourWay : splitFactory ? factoryFree : factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
+      free_rotation: pitPreview ? !flags.has('--pit-preview-four-way') : splitTower ? !towerFourWay : splitFob ? !fobFourWay : splitFactory ? factoryFree : factoryOnly ? phase === 'restore' : !(fourWay && phase === 'restore'),
       building_ghost:previews && phase !== 'restore', placement_range:previews, range_fade:selection !== '--native-edge' && !flags.has('--no-fade')
     }}}));
     const log = local(phase + '.log');
     const run = cp.spawnSync(local('Defilade.exe'), [
       '--windowed', '--position', '-2500,-2500', '--resolution', '1280x720',
       '--audio-driver', 'Dummy', '--disable-vsync', '--fixed-fps', '60',
-      '--quit-after', rangeJobs ? '22000' : splitInflight ? '50000' : split || inflight || bridges ? '11000' : '4600', '--log-file', log,
-      ...(inflight || splitInflight || bridges || splitDynamics || rangeJobs || routeEndpoints ? ['--mapseed=173547560'] : [])
+      '--quit-after', rangeJobs || pitPreview ? '22000' : splitInflight ? '50000' : split || inflight || bridges ? '11000' : '4600', '--log-file', log,
+      ...(inflight || splitInflight || pitPreview || bridges || splitDynamics || rangeJobs || routeEndpoints ? ['--mapseed=173547560'] : [])
     ], {cwd: work, windowsHide: true, timeout: splitRouteSave ? 335000 : splitInflight ? 510000 : 235000, stdio: 'ignore',
       env: {...process.env, APPDATA: work, SteamAppId: '5246700', SteamGameId: '5246700',
         BP_BRIDGES_VANILLA: vanilla ? '1' : '0'}});
