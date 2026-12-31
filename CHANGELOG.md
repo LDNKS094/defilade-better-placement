@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.4.1 - 2026-12-31
 
 - Added support for Defilade’s new multithreaded single-player mode (SoloSplit).
 - Placement previews update faster and stutter less.
